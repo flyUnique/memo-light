@@ -4,6 +4,8 @@ import BackupStorage
 import CryptoKit
 import Darwin
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 
 final class RepositoryTests: XCTestCase {
@@ -73,6 +75,57 @@ final class RepositoryTests: XCTestCase {
         }
         let records = try await repository.list().records
         XCTAssertTrue(records.isEmpty)
+    }
+
+    func testJPEGRequiresTheMainImageEndMarkerAndPreservesTrailingBytes() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let jpeg = Self.jpeg
+
+        // Pad the embedded thumbnail so the main end marker straddles a read boundary.
+        let thumbnail = jpeg + Data(repeating: 0, count: photoChunkSize - 3 - 2 * jpeg.count)
+        let segmentSize = thumbnail.count + 2
+        let appSegment = Data([0xff, 0xef, UInt8(segmentSize >> 8), UInt8(truncatingIfNeeded: segmentSize)]) + thumbnail
+        let withThumbnail = jpeg.prefix(2) + appSegment + jpeg.dropFirst(2)
+        let truncated = Data(withThumbnail.dropLast(2))
+        do {
+            _ = try await repository.commit(descriptor(bytes: truncated), body: TestBody(truncated))
+            XCTFail("a truncated main JPEG image was accepted")
+        } catch let error as BackupError {
+            XCTAssertEqual(error, .unsupportedFormat)
+        }
+
+        let original = withThumbnail + Data([0x01, 0x02])
+        _ = try await repository.commit(descriptor(bytes: original), body: TestBody(original))
+        let records = try await repository.list().records
+        XCTAssertEqual(records.count, 1)
+        let record = try XCTUnwrap(records.first)
+        XCTAssertEqual(record.fileURL.pathExtension, "jpg")
+        XCTAssertEqual(try Data(contentsOf: record.fileURL), original)
+    }
+
+    func testHEICWithTruncatedContainerIsNotPublished() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(Self.jpeg as CFData, nil))
+        let encoded = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, UTType.heic.identifier as CFString, 1, nil))
+        CGImageDestinationAddImageFromSource(destination, source, 0, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let original = encoded as Data
+        let truncated = Data(original.dropLast())
+        do {
+            _ = try await repository.commit(descriptor(bytes: truncated), body: TestBody(truncated))
+            XCTFail("a truncated HEIC box was accepted")
+        } catch let error as BackupError {
+            XCTAssertEqual(error, .unsupportedFormat)
+        }
+        _ = try await repository.commit(descriptor(bytes: original), body: TestBody(original))
+        let records = try await repository.list().records
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(records.first).fileURL), original)
     }
 
     func testDamagedRecordDoesNotHideHealthyPhotos() async throws {
@@ -146,6 +199,31 @@ final class RepositoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: metadataURL), originalMetadata)
     }
 
+    func testProbePreservesAndReportsATruncatedJPEGFromAnOlderLibrary() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let truncated = Data(Self.jpeg.dropLast(2))
+        let photo = descriptor(name: "old.jpg", bytes: truncated)
+        let folder = root.appendingPathComponent(photo.digest)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let metadata = try JSONSerialization.data(withJSONObject: [
+            "photo": ["digest": photo.digest, "byteCount": photo.byteCount, "displayName": photo.displayName],
+            "fileExtension": "jpg"
+        ])
+        try metadata.write(to: folder.appendingPathComponent("metadata.json"))
+        let payload = folder.appendingPathComponent("photo.jpg")
+        try truncated.write(to: payload)
+
+        do {
+            _ = try await repository.probe(photo)
+            XCTFail("an incomplete legacy photo was acknowledged")
+        } catch let error as BackupError {
+            XCTAssertEqual(error, .corruptBackup)
+        }
+        XCTAssertEqual(try Data(contentsOf: payload), truncated)
+    }
+
     func testUnknownLibraryVersionPreservesContents() throws {
         let location = temporaryLibrary()
         defer { try? FileManager.default.removeItem(at: location) }
@@ -157,6 +235,50 @@ final class RepositoryTests: XCTestCase {
             XCTAssertEqual(error as? BackupError, .incompatibleLibrary)
         }
         XCTAssertEqual(try Data(contentsOf: marker), futureVersion)
+    }
+
+    func testOpeningLibraryRequiresARealRootDirectory() throws {
+        let base = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let target = base.appendingPathComponent("existing", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let root = base.appendingPathComponent("Memolight", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: target)
+
+        XCTAssertThrowsError(try FileBackupRepository(root: root))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+
+    func testOpeningLibraryRequiresItsOwnRegularVersionMarker() throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let other = root.appendingPathComponent("other")
+        let version = Data("1\n".utf8)
+        try version.write(to: other)
+        let marker = root.appendingPathComponent(".memolight-format")
+        try FileManager.default.createSymbolicLink(at: marker, withDestinationURL: other)
+
+        XCTAssertThrowsError(try FileBackupRepository(root: root))
+        XCTAssertEqual(try Data(contentsOf: other), version)
+    }
+
+    func testOpenLibraryStopsUsingAReplacedRootDirectory() async throws {
+        let base = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Memolight", isDirectory: true)
+        let repository = try FileBackupRepository(root: root)
+        let moved = base.appendingPathComponent("moved", isDirectory: true)
+        try FileManager.default.moveItem(at: root, to: moved)
+        let replacement = base.appendingPathComponent("replacement", isDirectory: true)
+        try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: replacement)
+
+        do {
+            _ = try await repository.commit(descriptor(), body: TestBody(Self.png))
+            XCTFail("stored a photo after the library was replaced")
+        } catch BackupError.storage {}
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: replacement.path).isEmpty)
     }
 
     func testOversizedMetadataIsReportedAsUnreadableAndLeftIntact() async throws {
@@ -254,6 +376,7 @@ final class RepositoryTests: XCTestCase {
 
     static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")!
     static let widePNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII=")!
+    static let jpeg = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AA3//2Q==")!
 }
 
 private actor TestBody: PhotoBody {

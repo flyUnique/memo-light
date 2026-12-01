@@ -2,7 +2,7 @@ import Foundation
 
 /// A sequential reader owned and closed by the caller who opened it.
 public protocol PhotoBody: Sendable {
-    /// Pulls at most `maxBytes` bytes. Returns `nil` only at the end of the body.
+    /// Pulls one nonempty chunk of at most `maxBytes` bytes, or `nil` at the end of the body.
     func read(maxBytes: Int) async throws -> Data?
 
     /// Releases the reader's resources after reading succeeds, fails, or is cancelled.

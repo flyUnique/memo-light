@@ -20,13 +20,14 @@ public actor FileBackupRepository: BackupReceiver {
     /// Opens or creates a version-one backup library within the caller's authorized folder.
     public init(root: URL) throws {
         self.root = root
-        self.layout = BackupLibraryLayout(root: root)
+        self.layout = try BackupLibraryLayout(root: root)
         try layout.prepare()
     }
 
     /// Verifies the committed original before reporting it as already backed up.
     public func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
+        try layout.checkRoot()
         let folder = layout.directory(for: photo.digest)
         guard FileManager.default.fileExists(atPath: folder.path) else { return .missing }
         let existing = try layout.record(in: folder)
@@ -43,6 +44,13 @@ public actor FileBackupRepository: BackupReceiver {
             hash.update(data: chunk)
         }
         guard count == photo.byteCount, sha256Hex(hash.finalize()) == photo.digest else {
+            throw BackupError.corruptBackup
+        }
+        do {
+            guard try PhotoFileFormat.identify(existing.fileURL).rawValue == existing.fileURL.pathExtension else {
+                throw BackupError.corruptBackup
+            }
+        } catch BackupError.unsupportedFormat {
             throw BackupError.corruptBackup
         }
         return .alreadyPresent

@@ -4,11 +4,28 @@ import Foundation
 
 struct BackupLibraryLayout: Sendable {
     let root: URL
+    private let device: dev_t
+    private let inode: ino_t
     private static let stagingPrefix = ".pending-"
     private static let metadataLimit = 16 * 1024
+    private static let unavailableRoot = BackupError.storage("无法打开备份目录。请重新选择备份位置。")
+
+    init(root: URL) throws {
+        self.root = root
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var status = stat()
+        guard lstat(root.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { throw Self.unavailableRoot }
+        device = status.st_dev
+        inode = status.st_ino
+    }
+
+    func checkRoot() throws {
+        var current = stat()
+        guard lstat(root.path, &current) == 0, current.st_dev == device, current.st_ino == inode,
+              current.st_mode & S_IFMT == S_IFDIR else { throw Self.unavailableRoot }
+    }
 
     func prepare() throws {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let marker = root.appendingPathComponent(".memolight-format")
         let version = Data("1\n".utf8)
         if !FileManager.default.fileExists(atPath: marker.path) {
@@ -18,9 +35,16 @@ struct BackupLibraryLayout: Sendable {
             try version.write(to: proposedMarker)
             _ = try publish(proposedMarker, to: marker)
         }
-        let handle = try FileHandle(forReadingFrom: marker)
+        let descriptor = open(marker.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            if errno == ELOOP { throw BackupError.incompatibleLibrary }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
-        guard try handle.read(upToCount: version.count + 1) == version else {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              try handle.read(upToCount: version.count + 1) == version else {
             throw BackupError.incompatibleLibrary
         }
         removeAbandonedStages()
@@ -31,6 +55,7 @@ struct BackupLibraryLayout: Sendable {
     }
 
     func makeStage() throws -> BackupStage {
+        try checkRoot()
         let folder = root.appendingPathComponent(Self.stagingPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         guard let lock = Self.lockStage(folder) else {
@@ -41,6 +66,7 @@ struct BackupLibraryLayout: Sendable {
     }
 
     func finishStage(_ stage: BackupStage, payload: URL, photo: PhotoDescriptor) throws {
+        try checkRoot()
         let format = try PhotoFileFormat.identify(payload)
         let file = stage.directory.appendingPathComponent("photo.\(format.rawValue)")
         try FileManager.default.moveItem(at: payload, to: file)
@@ -50,6 +76,7 @@ struct BackupLibraryLayout: Sendable {
 
     /// Publishes an item within this library without replacing an existing destination.
     func publish(_ staged: URL, to destination: URL) throws -> Bool {
+        try checkRoot()
         if renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 { return true }
         let failure = errno
         if failure == EEXIST { return false }
@@ -57,7 +84,8 @@ struct BackupLibraryLayout: Sendable {
     }
 
     func publishedDirectories() throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        try checkRoot()
+        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             .filter { PhotoDescriptor.isDigest($0.lastPathComponent) }
     }
 
@@ -127,7 +155,10 @@ struct BackupStage: Sendable {
     let lock: Int32
 
     func remove() {
+        defer { close(lock) }
+        var locked = stat(), current = stat()
+        guard fstat(lock, &locked) == 0, lstat(directory.path, &current) == 0,
+              current.st_dev == locked.st_dev, current.st_ino == locked.st_ino else { return }
         try? FileManager.default.removeItem(at: directory)
-        close(lock)
     }
 }

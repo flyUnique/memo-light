@@ -43,11 +43,17 @@ public struct BackupRunner: Sendable {
         let digest: String
         do {
             var hash = SHA256()
+            var remaining = snapshot.byteCount
             while true {
                 try Task.checkCancellation()
                 guard let chunk = try await hashReader.read(maxBytes: photoChunkSize) else { break }
+                guard !chunk.isEmpty, chunk.count <= photoChunkSize, Int64(chunk.count) <= remaining else {
+                    throw BackupError.sourceUnavailable
+                }
+                remaining -= Int64(chunk.count)
                 hash.update(data: chunk)
             }
+            guard remaining == 0 else { throw BackupError.sourceUnavailable }
             digest = sha256Hex(hash.finalize())
         } catch {
             await hashReader.close()

@@ -4,6 +4,30 @@ import os
 import Testing
 
 struct BackupRunnerTests {
+    private static let invalidReads: [(Int, [Data])] = [
+        (2, [Data([1])]),
+        (1, [Data([1, 2])]),
+        (1, [Data(), Data([1])]),
+        (photoChunkSize + 1, [Data(repeating: 1, count: photoChunkSize + 1)])
+    ]
+
+    @Test(arguments: Self.invalidReads)
+    func invalidSnapshotReadFailsBeforeLookup(byteCount: Int, chunks: [Data]) async {
+        let source = DeferredSource { _ in
+            try PreparedPhoto(
+                displayName: "photo.jpg", byteCount: Int64(byteCount),
+                open: { ChunkReader(chunks) }, discard: {}
+            )
+        }
+        let receiver = TestReceiver { _ in
+            Issue.record("Invalid snapshot reached the receiver")
+            return .alreadyPresent
+        }
+        let result = await BackupRunner().run(items: [SourceItemID("photo")], source: source, receiver: receiver)
+        #expect(result.failures == [BackupError.sourceUnavailable.errorDescription])
+        #expect(result.skipped == 0)
+    }
+
     @Test
     func unexpectedFailureIsSanitizedAndReportedOnce() async {
         let source = MemorySource()
@@ -150,6 +174,16 @@ private struct DeferredSource: PhotoSource {
     let load: @Sendable (SourceItemID) async throws -> PreparedPhoto
 
     func prepare(_ item: SourceItemID) async throws -> PreparedPhoto { try await load(item) }
+}
+
+private actor ChunkReader: PhotoBody {
+    private var chunks: ArraySlice<Data>
+
+    init(_ chunks: [Data]) { self.chunks = chunks[...] }
+
+    func read(maxBytes: Int) -> Data? { chunks.popFirst() }
+
+    func close() {}
 }
 
 private actor ProgressLog {
