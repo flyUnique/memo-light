@@ -69,7 +69,9 @@ Memolight 用于在同一局域网内手动备份 Mac 与 iPhone 的照片。每
 
 原生 Mac 工作台在 1040 × 720 pt 浅色窗口和 640 × 610 pt 深色窗口完成渲染检查，并在窄窗用侧栏进入备份库。图库另以七张样片核验实际文件的缩略图、文件名和容量。[Mac 浅色工作台](previews/macos-workspace.png) · [Mac 深色备份库](previews/macos-library.jpg)
 
-浏览器原型在 Chrome 核验了 1200、640、390 和 320 CSS px 布局，覆盖双向备份、接收端拒绝、两类模拟中断、重复备份、两份演示备份库，以及刷新后保留记录。iOS 完成设备和模拟器目标构建。iPhone 真机配对、系统权限、VoiceOver 及辅助功能大字号仍需在设备上验收。[iPhone 原型截图](previews/iphone-prototype.png)
+浏览器原型在 Chrome 核验了 1200、640、390 和 320 CSS px 布局，覆盖双向备份、接收端拒绝、两类模拟中断、重复备份、两份演示备份库，以及刷新后保留记录。[iPhone 原型截图](previews/iphone-prototype.png)
+
+iOS 原生应用在 iPhone 17 模拟器上核验了备份页、图库预览，以及深色模式与最大辅助字号下的导航和操作。iPhone 17e 模拟器核验了拒绝相机权限后的手工输入入口。实体相机扫码、实体设备间的 Wi-Fi 传输和 VoiceOver 朗读仍待验收。[iPhone 原生备份页](previews/iphone-workspace.png) · [本地实测记录](audits/2026-12-01-local-acceptance.md)
 
 ## 演示与原生数据
 

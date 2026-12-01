@@ -6,7 +6,7 @@
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPhone 用底部标签栏切换这两个页面。[Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型截图](docs/previews/iphone-prototype.png)
+Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPhone 用底部标签栏切换这两个页面。[Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
@@ -61,3 +61,4 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | [工程约束](AGENTS.md) | 产品边界、模块约束和每次改动的验证要求 |
 | [语言审计](docs/audits/2026-12-01-language-audit.md) | 当前实现差异、证据位置与验证结果 |
 | [代码与架构审查](docs/audits/2026-12-01-code-architecture-audit.md) | 本轮发现、已修复的边界问题及跨模块重试验证 |
+| [本地实测记录](docs/audits/2026-12-01-local-acceptance.md) | 本机原生应用、双向传输、中断重试与接收文件的实际核对结果 |
