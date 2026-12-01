@@ -10,6 +10,8 @@ struct BackupPairingView: View {
     #if os(macOS)
     let direction: BackupDirection
     let chooseFolder: () -> Void
+    @State private var copiedAt: Date?
+    @State private var copyFailed = false
     #else
     let openScanner: () -> Void
     @State private var showsManualEntry = false
@@ -38,7 +40,7 @@ struct BackupPairingView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 26) {
                     invitationControls
-                        .frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
+                        .frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
                     ticket(for: invitation.qrPayload, until: invitation.expiresAt)
                 }
                 VStack(alignment: .leading, spacing: 18) {
@@ -48,6 +50,15 @@ struct BackupPairingView: View {
                 }
             }
             .backupPanel()
+            .task(id: copiedAt) {
+                guard copiedAt != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { copiedAt = nil }
+            }
+            .onDisappear {
+                copiedAt = nil
+                copyFailed = false
+            }
         } else {
             MemolightHero(
                 title: reconnecting ? "重新连接 iPhone" : "连接你的 iPhone",
@@ -66,22 +77,67 @@ struct BackupPairingView: View {
     }
 
     private var invitationControls: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            BackupStageTitle(
-                "等待 iPhone 扫码", icon: "qrcode.viewfinder",
-                detail: "在 iPhone 上打开 Memolight，扫描此码后，在两端确认备份方向。"
-            )
-            Button {
-                guard let invitation = model.invitation else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(invitation.qrPayload, forType: .string)
-                model.showNotice("已复制配对码。")
-            } label: {
-                Label("复制配对码", systemImage: "doc.on.doc")
+        BackupStageTitle(
+            "等待 iPhone 扫码", icon: "qrcode.viewfinder",
+            detail: "用 iPhone 上的 Memolight 扫码，然后在两端确认备份方向。"
+        ) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { invitationActions }
+                VStack(alignment: .leading, spacing: 8) { invitationActions }
             }
-            .buttonStyle(.bordered)
-            Button("取消配对") { model.disconnect() }
-                .buttonStyle(.link)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.top, 11)
+            if copyFailed {
+                Text("复制失败，请重试或用 iPhone 扫码。")
+                    .font(.callout)
+                    .foregroundStyle(BackupPalette.warning)
+            }
+        }
+    }
+
+    @ViewBuilder private var invitationActions: some View {
+        Button(action: copyInvitation) {
+            ZStack {
+                Label("复制配对码", systemImage: "doc.on.doc")
+                    .opacity(copiedAt == nil ? 1 : 0)
+                if copiedAt != nil {
+                    Label("已复制", systemImage: "checkmark")
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(minHeight: 20)
+        }
+        .tint(BackupPalette.actionFill)
+        .accessibilityIdentifier("copyPairingCode")
+        .accessibilityLabel(copiedAt == nil ? "复制配对码" : "已复制")
+        .help("复制后，可在 iPhone 上展开「使用配对码连接」并粘贴。")
+
+        Button { model.disconnect() } label: {
+            Text("取消配对")
+                .font(.body.weight(.medium))
+                .foregroundStyle(BackupPalette.ink)
+                .frame(minHeight: 20)
+        }
+        .tint(BackupPalette.canvas)
+        .overlay {
+            RoundedRectangle(cornerRadius: 9).strokeBorder(BackupPalette.line)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func copyInvitation() {
+        guard let invitation = model.invitation else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        copyFailed = !pasteboard.setString(invitation.qrPayload, forType: .string)
+        copiedAt = copyFailed ? nil : Date()
+        if copyFailed {
+            AccessibilityNotification.Announcement("复制失败，请重试或用 iPhone 扫码。").post()
+        } else {
+            AccessibilityNotification.Announcement("已复制配对码").post()
         }
     }
 

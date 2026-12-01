@@ -46,15 +46,18 @@ struct BackupDisconnectButton: View {
     }
 }
 
-struct BackupStageTitle: View {
+struct BackupStageTitle<Accessory: View>: View {
     let title: String
     let icon: String
     let detail: String?
+    let accessory: Accessory
 
-    init(_ title: String, icon: String, detail: String? = nil) {
+    init(_ title: String, icon: String, detail: String? = nil,
+         @ViewBuilder accessory: () -> Accessory = { EmptyView() }) {
         self.title = title
         self.icon = icon
         self.detail = detail
+        self.accessory = accessory()
     }
 
     var body: some View {
@@ -72,6 +75,7 @@ struct BackupStageTitle: View {
                     Text(detail).font(.callout).foregroundStyle(BackupPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                accessory
             }
         }
     }
