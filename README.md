@@ -19,6 +19,8 @@ Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPho
 
 在本机体验发行版时，打开本次打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「备份方向」和「生成配对码」。两端均使用局域网协议 v2 完成逐批确认。
 
+Mac 会记住上次选择的备份方向和已授权的接收目录。首次默认从 iPhone 备份到 Mac。升级时，已有的目录授权会自动迁入本机 SQLite 配置库。
+
 首次生成配对码时，Mac 将本机的证书和私钥保存在应用沙盒中，重启后复用。配对无需钥匙串授权。由钥匙串版升级时，首次生成新的本机身份，用 iPhone 扫描新码即可。照片备份仍在原来选择的位置。
 
 最低版本为 macOS 14 和 iOS 17。构建依赖需要 Swift 6.2 或更新工具链。首版支持 JPEG、HEIC 和 PNG 静态照片。Mac 的备份在选定目录下的 `Memolight` 文件夹。iPhone 的备份在应用内，可通过系统分享导出。删除 iPhone 应用会同时移除其本地备份库。
@@ -45,7 +47,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 
 - `BackupCore` 定义 `PhotoSource`、`PhotoBody` 和 `BackupReceiver`，编排按照片校验与备份。
 - `BackupSources` 实现文件来源和稳定的本地快照。引用 `FilePhotoSource` 时导入此模块。
-- `BackupStorage` 实现文件备份库，负责内容校验、原子提交和去重。
+- `BackupStorage` 负责照片库的内容校验、原子提交和去重，并通过独立接口管理本机 SQLite 配置。
 - `BackupLAN` 封装局域网发现、配对和传输。
 - `Apps` 按入口、备份状态、展示和平台适配组织两个原生目标。
 

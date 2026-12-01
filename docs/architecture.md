@@ -21,7 +21,7 @@ flowchart TD
 | --- | --- |
 | `BackupCore` | `BackupRunner` 编排快照、摘要、查询、提交与进度。`PhotoSource` 封装原件准备，`PhotoBody` 提供异步分块读取与关闭，`BackupReceiver` 定义 `probe` 和 `commit`。依赖 Foundation 和 CryptoKit。 |
 | `BackupSources` | `FilePhotoSource` 读用户授权的文件并创建快照。`PreparedPhoto(ownedSnapshot:displayName:)` 是 Mac 和 iPhone 共用的文件快照适配器，读取器与清理实现封装在此。 |
-| `BackupStorage` | `FileBackupRepository` 实现 `BackupReceiver` 并协调文件事务。`BackupLibraryLayout` 管理布局、存储版本、暂存和独占发布。`PhotoFileFormat` 检查图像类型。 |
+| `BackupStorage` | `FileBackupRepository` 实现 `BackupReceiver` 并协调文件事务。`BackupLibraryLayout` 管理布局、存储版本、暂存和独占发布。`PhotoFileFormat` 检查图像类型。`LocalConfigurationStore` 管理独立的本机配置数据库。 |
 | `BackupLAN` | `Pairing` 负责 Bonjour、邀请与 TLS 身份。`Session` 分开处理发送端请求、接收端批次和入站字节流。`Transport` 管理消息格式与有界帧。 |
 | `Apps` | `App` 持有入口，`Backup` 持有 `@MainActor` 界面模型，`Presentation` 按工作台、配对、批次和图库组织视图，`Platform` 用于 iOS PhotoKit 与相机适配。 |
 
@@ -48,6 +48,14 @@ flowchart TD
 - `BackupRunner` 逐张读取快照来计算 SHA-256，需要传输时重新打开同一快照，处理结束后关闭读取器并清理快照。已取消的任务会丢弃迟到的快照，并在读取、查重和发送边界检查取消。iPhone 正在读取系统原件时可能要等 PhotoKit 回调后才能清理。`PhotoDescriptor` 包含小写十六进制摘要、字节数与展示名。接收端检查 JPEG、HEIC 和 PNG 静态格式并保留原始字节。
 - 连接串行处理请求。消息帧带类型及长度，JSON 控制帧限 16 KiB，照片数据帧限 64 KiB。接收端校验帧、请求 ID、批次状态及数据长度，收齐后才接受结束标记。照片写入按块处理，内存开销不随单张文件大小增长。可恢复的单张错误有独立应答。破坏帧边界或断线会结束会话。
 - Bonjour 只用于找到服务，TLS 证书指纹、单次凭证和双方确认共同约束对端。接收端独立校验摘要、长度和图片格式。远端展示名只存入元数据，本地路径由校验后的摘要和识别出的扩展名生成。
+
+### 本机配置的事实来源
+
+Mac 在沙盒 `Application Support/MemolightState/settings.sqlite3` 中保存安全作用域书签和上次选择的备份方向。应用通过 `LocalConfigurationStore` 读写具有明确类型的字段。数据库使用独立的模式版本，每次修改只更新对应字段。窗口重新打开时从数据库恢复选择。配对仍需手动发起，会话方向由双方当次确认。
+
+升级时读取旧的 `UserDefaults.backupFolder`。数据库中缺少书签时才导入已有授权，事务成功后再清理旧偏好。数据库已有书签时以数据库为准。系统提示书签过期且仍能解析时续写授权，无法解析时提示重新选择目录。数据库损坏或版本过新时保留原文件并显示本地配置错误。降级到仅支持旧偏好的版本时，需重新选择原备份目录，库内的照片和元数据仍可使用。
+
+本机设置以 SQLite 为准。判断照片是否已备份时，接收端仍校验所选库中的原件和摘要。Mac 的长期配对身份由专用身份文件保存。iPhone 继续从当前连接取得备份方向。
 
 ## 提交、重试与恢复
 

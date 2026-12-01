@@ -19,7 +19,7 @@ Apps/
 Sources/
   BackupCore/      领域类型、接口、进度与备份编排
   BackupSources/   文件来源与可重复读取的临时快照
-  BackupStorage/   仓储事务、磁盘布局和图像检测
+  BackupStorage/   照片库事务、磁盘布局、图像检测与本机 SQLite 配置
   BackupLAN/       Pairing、Session 和 Transport
 Tests/            共享模块单测、App 会话状态测试、跨模块回环集成测试
 ```
@@ -34,9 +34,9 @@ Tests/            共享模块单测、App 会话状态测试、跨模块回环�
 | --- | --- |
 | `BackupCoreTests` | 混合成功与失败、跳过不打开正文、进度发射、取消与断线、输入边界 |
 | `BackupSourcesTests` | 快照字节、原文件保留、读取器与临时快照的生命周期 |
-| `BackupStorageTests` | v1 旧记录、并发初始化和去重、同名异内容、损坏副本、超限元数据 |
+| `BackupStorageTests` | v1 照片记录、并发初始化和去重、同名异内容、损坏副本、超限元数据；SQLite 配置的迁移、并发写入、事务回滚与版本兼容 |
 | `BackupLANTests` | QR v1 与协议 v2 编码、双向已批准会话、无效照片描述拒绝与下一帧、截断与断线 |
-| `BackupAppModelTests` | 通过实际会话触发等待接收确认时断线、旧来源迟到和重新配对，检查新批次的进度与选片 |
+| `BackupAppModelTests` | 用实际会话检查断线、重试和选片。验证旧书签迁移、方向恢复及多个窗口中已确认的会话方向 |
 | `BackupIntegrationTests` | 在两个方向组合文件来源、备份编排、TLS 和磁盘库。落盘后、回执前断线，重开同一库并重新配对，验证第一份副本和下一张原件的字节 |
 
 Bonjour 用例使用本机系统广播，本地配对身份用例使用独立的临时目录和真实 TLS 握手。模拟器和真机目标的构建证明代码可编译；跨设备扫码、系统权限与实际传输需要设备验收。 [技术选型与验证命令](technology.md)

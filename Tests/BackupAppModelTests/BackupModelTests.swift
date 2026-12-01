@@ -2,14 +2,21 @@
 @testable import BackupAppModel
 import BackupCore
 @testable import BackupLAN
+import BackupStorage
 import Foundation
 import Testing
 
 @MainActor
 struct BackupModelTests {
+    private let settings: TestSettings
+
+    init() throws {
+        settings = try TestSettings()
+    }
+
     @Test
     func disconnectWhileAwaitingApprovalPreservesPendingSelection() async throws {
-        let model = BackupModel()
+        let model = settings.makeModel()
         let review = BatchReview()
         let peer = try await pairSender(model) { await review.decide($0) }
         model.select(items: [SourceItemID("one")], source: DelayedSource())
@@ -24,7 +31,7 @@ struct BackupModelTests {
 
     @Test
     func delayedOriginalFromDisconnectedSessionDoesNotBlockTheNextBatch() async throws {
-        let model = BackupModel()
+        let model = settings.makeModel()
         let source = DelayedSource()
         let peer = try await pairSender(model) { _ in true }
         model.select(items: [SourceItemID("one")], source: source)
@@ -53,14 +60,10 @@ struct BackupModelTests {
 
     @Test
     func closingReceiverDuringReviewReleasesItsFolderAndRestoresTheAuthorizedLocation() async throws {
-        let modelID = "MemolightTest." + UUID().uuidString
-        let preferences = try #require(UserDefaults(suiteName: modelID))
-        defer { preferences.removePersistentDomain(forName: modelID) }
-        let model = BackupModel(preferences: preferences)
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let model = settings.makeModel()
+        let base = settings.directory
         let other = base.appendingPathComponent("other", isDirectory: true)
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
         model.useBackupFolder(base)
         let authorized = try #require(model.folder)
 
@@ -81,10 +84,76 @@ struct BackupModelTests {
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
         _ = await offer.result
 
-        let reopened = BackupModel(preferences: preferences)
+        let reopened = settings.makeModel()
         await reopened.load()
         #expect(reopened.folder?.resolvingSymlinksInPath() == authorized.resolvingSymlinksInPath())
         reopened.closeWindow()
+    }
+
+    @Test
+    func legacyFolderAndLastDirectionSurviveReopening() async throws {
+        let bookmark = try settings.directory.bookmarkData(options: .withSecurityScope)
+        settings.preferences.set(bookmark, forKey: "backupFolder")
+        let model = settings.makeModel()
+        await model.load()
+        let folder = try #require(model.folder)
+        let expectedFolder = settings.directory.appendingPathComponent("Memolight", isDirectory: true)
+        #expect(folder.resolvingSymlinksInPath() == expectedFolder.resolvingSymlinksInPath())
+        #expect(settings.preferences.data(forKey: "backupFolder") == nil)
+        #expect(model.preferredDirection == .iphoneToMac)
+        model.setPreferredDirection(.macToIPhone)
+        #expect(model.preferredDirection == .macToIPhone)
+        model.closeWindow()
+
+        let reopened = settings.makeModel()
+        await reopened.load()
+        #expect(reopened.preferredDirection == .macToIPhone)
+        #expect(reopened.direction == nil)
+        #expect(reopened.folder?.resolvingSymlinksInPath() == folder.resolvingSymlinksInPath())
+        reopened.closeWindow()
+    }
+
+    @Test
+    func failedMigrationKeepsLegacyBookmarkAndSelection() async throws {
+        let bookmark = try settings.directory.bookmarkData(options: .withSecurityScope)
+        settings.preferences.set(bookmark, forKey: "backupFolder")
+        let invalid = Data("damaged database".utf8)
+        try invalid.write(to: settings.databaseURL)
+        let model = settings.makeModel()
+        await model.load()
+        #expect(model.folder == nil)
+        #expect(model.notice?.contains("本机配置") == true)
+        #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
+        model.setPreferredDirection(.macToIPhone)
+        #expect(model.preferredDirection == .iphoneToMac)
+        #expect(model.notice?.contains("本机配置") == true)
+        model.useBackupFolder(settings.directory)
+        #expect(model.folder == nil)
+        #expect(model.notice?.contains("本机配置") == true)
+        #expect(try Data(contentsOf: settings.databaseURL) == invalid)
+    }
+
+    @Test
+    func otherWindowCanChangePreferenceWithoutChangingAnActiveSession() async throws {
+        let active = settings.makeModel()
+        await active.load()
+        let (server, peer) = try await connect(direction: .iphoneToMac)
+        active.setSession(server)
+        active.setPreferredDirection(.macToIPhone)
+        #expect(active.preferredDirection == .iphoneToMac)
+
+        let otherWindow = settings.makeModel()
+        await otherWindow.load()
+        #expect(otherWindow.preferredDirection == .iphoneToMac)
+        otherWindow.setPreferredDirection(.macToIPhone)
+        await active.load()
+        #expect(active.direction == .iphoneToMac)
+        #expect(active.preferredDirection == .iphoneToMac)
+        let nextWindow = settings.makeModel()
+        await nextWindow.load()
+        #expect(nextWindow.preferredDirection == .macToIPhone)
+        active.closeWindow()
+        try await before(.seconds(5)) { await peer.waitForDisconnect() }
     }
 
     private func pairSender(
@@ -112,6 +181,28 @@ struct BackupModelTests {
             if ContinuousClock.now >= deadline { throw TestTimeout() }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+}
+
+private final class TestSettings {
+    private let suiteName = "MemolightTest." + UUID().uuidString
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    var databaseURL: URL { directory.appendingPathComponent("settings.sqlite3") }
+    let preferences: UserDefaults
+
+    init() throws {
+        preferences = try #require(UserDefaults(suiteName: suiteName))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+
+    deinit {
+        preferences.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    @MainActor
+    func makeModel() -> BackupModel {
+        BackupModel(configurationStore: LocalConfigurationStore(databaseURL: databaseURL), legacyPreferences: preferences)
     }
 }
 

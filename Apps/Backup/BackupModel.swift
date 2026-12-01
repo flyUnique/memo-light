@@ -28,11 +28,19 @@ final class BackupModel {
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
     #if os(macOS)
-    private var host: LANHost?
-    private let preferences: UserDefaults
+    private(set) var preferredDirection = BackupDirection.iphoneToMac
+    var isDirectionLocked: Bool { isBusy || hasSession || invitation != nil }
 
-    init(preferences: UserDefaults = .standard) {
-        self.preferences = preferences
+    private var host: LANHost?
+    private let legacyPreferences: UserDefaults
+    private let storeOverride: LocalConfigurationStore?
+    private var configurationStore: LocalConfigurationStore {
+        get throws { try storeOverride ?? .applicationStore() }
+    }
+
+    init(configurationStore: LocalConfigurationStore? = nil, legacyPreferences: UserDefaults = .standard) {
+        storeOverride = configurationStore
+        self.legacyPreferences = legacyPreferences
     }
     #endif
     private var session: LANSession?
@@ -59,33 +67,48 @@ final class BackupModel {
     }
 
     func load() async {
-        if library != nil {
-            await refresh()
-            return
-        }
         #if os(macOS)
-        guard let bookmark = preferences.data(forKey: "backupFolder") else { return }
         do {
-            var stale = false
-            let url = try URL(
-                resolvingBookmarkData: bookmark, options: .withSecurityScope,
-                relativeTo: nil, bookmarkDataIsStale: &stale
-            )
-            try setFolder(url, saveBookmark: stale)
+            let legacy = legacyPreferences.data(forKey: "backupFolder")
+            let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
+            if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
+            if !isDirectionLocked { preferredDirection = configuration.preferredDirection }
+            if library == nil, let bookmark = configuration.folderBookmark {
+                try restoreFolder(bookmark)
+            }
         } catch {
-            notice = "无法打开上次的备份位置，请重新选择文件夹。"
+            report(error, fallback: "无法打开上次的备份位置，请重新选择文件夹。")
         }
         #else
-        do {
-            try openAppLibrary()
-        } catch {
-            report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。")
+        if library == nil {
+            do { try openAppLibrary() }
+            catch { report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。") }
         }
         #endif
         await refresh()
     }
 
     #if os(macOS)
+    private func restoreFolder(_ bookmark: Data) throws {
+        var stale = false
+        let url = try URL(
+            resolvingBookmarkData: bookmark, options: .withSecurityScope,
+            relativeTo: nil, bookmarkDataIsStale: &stale
+        )
+        try setFolder(url, saveBookmark: stale)
+    }
+
+    func setPreferredDirection(_ direction: BackupDirection) {
+        guard !isDirectionLocked else { return }
+        do {
+            try configurationStore.setPreferredDirection(direction)
+            preferredDirection = direction
+            notice = nil
+        } catch {
+            report(error, fallback: "无法保存备份方向，请检查应用存储后重试。")
+        }
+    }
+
     func useBackupFolder(_ base: URL) {
         guard !isBusy, !isReady, !hasSession || !isSender else { return }
         do {
@@ -109,7 +132,7 @@ final class BackupModel {
         #if os(macOS)
         if saveBookmark {
             let bookmark = try base.bookmarkData(options: .withSecurityScope)
-            preferences.set(bookmark, forKey: "backupFolder")
+            try configurationStore.setFolderBookmark(bookmark)
         }
         #endif
         library = opened

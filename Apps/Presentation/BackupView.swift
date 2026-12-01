@@ -12,7 +12,7 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     #if os(macOS)
-    @State private var direction = BackupDirection.iphoneToMac
+    private var direction: BackupDirection { model.direction ?? model.preferredDirection }
     @State private var selectedFiles: [URL] = []
     #else
     @State private var showScanner = false
@@ -101,8 +101,10 @@ struct BackupView: View {
                     workspace
                     notice
                     #if os(macOS)
-                    WorkspaceDirectionPicker(selection: $direction,
-                                             locked: model.isBusy || model.hasSession || model.invitation != nil)
+                    WorkspaceDirectionPicker(
+                        selection: Binding(get: { direction }, set: model.setPreferredDirection),
+                        locked: model.isDirectionLocked
+                    )
                     storageLocation
                     #endif
                 } else {

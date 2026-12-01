@@ -295,13 +295,16 @@
       phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'] }
     };
     const storageKey = 'memolight-demo-library-v1';
+    const preferredSenderKey = 'memolight-demo-preferred-sender-v1';
     const byId = (id) => document.getElementById(id);
     const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
     const image = (id) => `<img src="assets/${id}.jpg" alt="${photos[id].title}" width="504" height="504">`;
     const modal = byId('modal');
     const library = { mac: new Set(), phone: new Set() };
+    let preferredSender = 'phone';
 
     try {
+      if (localStorage.getItem(preferredSenderKey) === 'mac') preferredSender = 'mac';
       const saved = JSON.parse(localStorage.getItem(storageKey));
       for (const side of Object.keys(devices)) {
         if (Array.isArray(saved?.[side])) {
@@ -313,7 +316,7 @@
     }
 
     const state = {
-      pairing: 'offline', approvals: new Set(), code: '', sender: 'phone', selected: new Set(), job: null,
+      pairing: 'offline', approvals: new Set(), code: '', sender: preferredSender, selected: new Set(), job: null,
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
       tabs: { mac: 'work', phone: 'work' }
     };
@@ -689,8 +692,13 @@
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
         case 'direction':
-          if (state.sender === value || directionLocked()) return;
+          if (!Object.hasOwn(devices, value) || state.sender === value || directionLocked()) return;
           state.sender = value;
+          try {
+            localStorage.setItem(preferredSenderKey, value);
+          } catch {
+            // The selected direction still applies for this visit.
+          }
           state.pairing = 'offline';
           state.code = '';
           state.approvals.clear();
