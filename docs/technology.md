@@ -46,3 +46,10 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 第二条命令会启用本机 Bonjour 和钥匙串检查。iOS 构建命令验证编译与打包，安装和真机联调还需要签名、设备与局域网。相关数据兼容性见 [架构设计](architecture.md)。
 
 可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
+
+## 原生实测的崩溃处置
+
+1. **启动前记下测试边界。** 记录开始时间、目标设备或模拟器、应用和辅助程序标识。对新工具先验证最小操作，例如让 PhotoKit 辅助 App 在目标 iOS 版本上完成启动并读出一份已知样片。断线恢复用例提前注明要主动终止的进程、时机和预期落盘状态。
+2. **首次意外退出时保留现场。** 记录退出码或信号、触发动作、最后一条相关日志。通过 `simctl launch` 启动时还要检查返回的应用 PID 是否仍在运行，启动命令成功只表明系统接受了请求。修正原因后先单次复测，再恢复该步骤。若改走「复制配对码」，记录该入口的结果，截图识码与相机扫码各自保留实际验证状态。
+3. **按证据归属。** 用起止时间筛选本次新增的 `.ips`，结合进程名、应用标识、父进程及故障线程，区分 Memolight、测试辅助程序和模拟器系统服务。可从 macOS 的 `~/Library/Logs/DiagnosticReports/`、相关模拟器日志及 Xcode 的 `.xcresult` 取证。系统弹窗与报告只有时间相关性时，注明归属待确认，分别记录可确认的报告数和弹窗情况。
+4. **交付时核对功能和异常。** 在摘要中列出与测试相关的意外退出次数、影响的用例、修复或替代动作、实际复验结果。丢失回执等故障注入单独对照预期结果。测试备份时，以接收端文件数量及原件字节或摘要核对结果说明数据影响。保留必要的脱敏证据，结束本轮测试实例。[工程约束](../AGENTS.md#原生实测中的异常退出) · [一次本地实测的诊断记录](audits/2026-12-01-local-acceptance.md#测试期间的崩溃提示)
