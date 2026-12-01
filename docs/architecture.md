@@ -1,0 +1,60 @@
+# Memolight（光影拾记）架构
+
+本文描述当前原生实现。 [首版产品设计](superpowers/specs/2026-12-01-memolight-local-backup-design.md) · [参考架构与重构决策](architecture-comparison.md)
+
+## 模块与依赖
+
+```mermaid
+flowchart TD
+    Apps[iPhone 与 Mac App] --> Core[BackupCore]
+    Apps --> LAN[BackupLAN]
+    Apps --> Storage[BackupStorage]
+    Apps --> Sources[BackupSources]
+    LAN --> Core
+    Storage --> Core
+    Sources --> Core
+```
+
+箭头表示编译依赖。两个原生 App target 共用本地 Swift Package。`Apps` 是组装点，将 `FileBackupRepository` 注入接收会话，并将发送方的照片来源与 `LANSession` 交给 `BackupRunner`。
+
+| 模块 | 职责与接口 |
+| --- | --- |
+| `BackupCore` | `BackupRunner` 编排快照、摘要、查询、提交与进度。`PhotoSource` 封装原件准备，`PhotoBody` 提供异步分块读取与关闭，`BackupReceiver` 定义 `probe` 和 `commit`。依赖 Foundation 和 CryptoKit。 |
+| `BackupSources` | `FilePhotoSource` 读用户授权的文件并创建快照。`PreparedPhoto(ownedSnapshot:displayName:)` 是 Mac 和 iPhone 共用的文件快照适配器，读取器与清理实现封装在此。 |
+| `BackupStorage` | `FileBackupRepository` 实现 `BackupReceiver` 并协调文件事务。`BackupLibraryLayout` 管理布局、存储版本、暂存和独占发布。`PhotoFileFormat` 检查图像类型。 |
+| `BackupLAN` | `Pairing` 负责 Bonjour、邀请与 TLS 身份。`Session` 分开处理发送端请求、接收端批次和入站字节流。`Transport` 管理消息格式与有界帧。 |
+| `Apps` | `App` 持有入口，`Backup` 持有 `@MainActor` 界面模型，`Presentation` 按工作台、配对、批次和图库组织视图，`Platform` 用于 iOS PhotoKit 与相机适配。 |
+
+平台权限与界面留在 App。局域网模块只通过 `BackupReceiver` 处理备份。源端本地照片 ID 和备份目录路径都留在本机。
+
+## 配对与批次生命周期
+
+1. Mac 选定备份方向并发布临时 Bonjour 服务 `_memolight._tcp`，始终担任网络监听端。iPhone 扫码或粘贴完整配对码，由服务标识在局域网内连接。网络角色固定，发送与接收角色根据选定方向决定。
+2. iPhone 建立 TLS 1.3 连接，校验 Mac 对端证书的 SHA-256 指纹后，在加密连接内提交二维码中的 32 字节随机凭证。Mac 验证凭证、协议版本和有效期后消耗凭证并停止监听。配对码有效期为 120 秒，持有码即可尝试配对，两端仍需确认该连接上的角色。
+3. 双方确认配对及方向，接收端此时需有可用备份库。会话可用于同一方向的多个批次。切换方向需结束会话并重新配对。
+4. 每批先发送照片张数，接收方确认后才会发送照片描述和字节。接收会话必须配置确认回调后才能启用。显式拒绝可保留会话，断线则清除待确认提示。发送端从接收端结果累计新增与已备份，批次结束时补报本机读取等失败数量，接收端据此完成汇总。
+5. 会话、选片与批次状态在内存中，已完成副本持久化到备份库。中断后重新配对并重发，整张重试。在应用重启后重新选片，接收端仍会识别完整副本。
+
+三个版本独立演进。二维码格式为 `memolight-backup:1:`，包含会话 UUID、凭证、指纹和到期时间。局域网消息协议为 **v2**，两端版本须相同，且照片写入发生在配对与批次确认之后。备份库格式为 **v1**，由 `.memolight-format` 标记。库版本不匹配会返回错误并保留现有文件。
+
+## 文件数据与信任边界
+
+- Mac 从文件选择器获取用户授权的文件，`FilePhotoSource` 在安全作用域内制作临时快照。Mac 接收时在用户授权目录下使用 `Memolight` 子目录，并通过安全作用域书签恢复访问。
+- iPhone 从 PhotoKit 授权照片中读取静态原件到临时快照。读取禁止从 iCloud 下载，原件未在本机时提示先下载。接收到的文件存在应用容器的 `Application Support/Memolight` 中，通过应用查看和系统分享导出。
+- `BackupRunner` 逐张读取快照来计算 SHA-256，需要传输时重新打开同一快照，处理结束后关闭读取器并清理快照。已取消的任务会丢弃迟到的快照，并在读取、查重和发送边界检查取消。iPhone 正在读取系统原件时可能要等 PhotoKit 回调后才能清理。`PhotoDescriptor` 包含小写十六进制摘要、字节数与展示名。接收端检查 JPEG、HEIC 和 PNG 静态格式并保留原始字节。
+- 连接串行处理请求。消息帧带类型及长度，JSON 控制帧限 16 KiB，照片数据帧限 64 KiB。接收端校验帧、请求 ID、批次状态及数据长度，收齐后才接受结束标记。照片写入按块处理，内存开销不随单张文件大小增长。可恢复的单张错误有独立应答。破坏帧边界或断线会结束会话。
+- Bonjour 只用于找到服务，TLS 证书指纹、单次凭证和双方确认共同约束对端。接收端独立校验摘要、长度和图片格式。远端展示名只存入元数据，本地路径由校验后的摘要和识别出的扩展名生成。
+
+## 提交、重试与恢复
+
+备份库内每个已提交的条目为 `<sha256>/`，含 `photo.<ext>` 和 `metadata.json`。提交时先在同一库下创建并锁定 `.pending-<uuid>`，边写边校验长度和摘要，校验图像格式并写入元数据，再用排他重命名一次发布整个目录。网络端仅在接收端提交成功后回执。并发提交相同内容时只发布一份，后提交者校验已存在的文件并返回已备份。
+
+`probe` 对已存在的文件重新校验字节数与摘要，通过后跳过上传。确认消息丢失、再次选择同一批或改名重发都保留首次提交的副本与展示名。同名不同内容各自保存。现有副本异常时返回错误并保留原文件。浏览时最多读取每条记录 16 KiB 的元数据，跳过无法读取的条目并统计数量。初始化 v1 版本标记同样采用独占原子发布，支持多个实例同时打开新库。
+
+应用保留源照片与已提交副本。失败、取消时清理当前暂存，重新打开备份库时清理超过 60 秒且能取得锁的遗留暂存目录。库直接从已提交目录生成列表，暂存条目不会出现在备份库中。
+
+## 扩展和验证边界
+
+- 新来源实现 `PhotoSource`，新的传输方式实现远端 `BackupReceiver`。新增存储实现时沿用 `probe`、`commit` 已定义的完整性与幂等语义。协议、二维码和存储的格式变化分别在各自所属模块处理。
+- 实时同步、相册关系和照片版本属于后续流程，可复用当前配对、传输和内容存储。SHA-256 是文件内容键，照片身份及变更记录按未来同步规则单独建模。
+- `swift test` 覆盖核心编排、文件来源、存储与 Mac 回环协议。Bonjour 与安装身份钥匙串用例分别由 `MEMOLIGHT_TEST_BONJOUR=1`、`MEMOLIGHT_TEST_KEYCHAIN=1` 启用。相机扫码、系统权限、真机上的原件和双向局域网交互需在实际设备上检查。 [测试覆盖与分层](architecture-comparison.md#验证分层)

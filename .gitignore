@@ -1,0 +1,17 @@
+# SwiftPM and Xcode build products
+.build/
+DerivedData/
+*.xcarchive/
+*.ipa
+*.dSYM/
+
+# Local workspace state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+/.swiftpm/xcode/package.xcworkspace/
+
+# Local signing assets
+*.p12
+*.mobileprovision
+*.provisionprofile

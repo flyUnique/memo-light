@@ -1,0 +1,222 @@
+import BackupCore
+import Foundation
+import os
+import Testing
+
+struct BackupRunnerTests {
+    @Test
+    func unexpectedFailureIsSanitizedAndReportedOnce() async {
+        let source = MemorySource()
+        let progress = ProgressLog()
+        let receiver = TestReceiver { _ in
+            throw NSError(
+                domain: "BackupRunnerTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "/private/album/test-photo.jpg"]
+            )
+        }
+
+        let result = await BackupRunner().run(
+            items: [SourceItemID("photo")], source: source, receiver: receiver
+        ) { update in
+            await progress.append(update)
+        }
+
+        #expect(result.failures == ["无法备份此照片，请重试。"])
+        let updates = await progress.values
+        #expect(updates.map(\.completed) == [0, 1])
+        #expect(updates.last == result)
+    }
+
+    @Test
+    func mixedResultsKeepTypedFailuresAndAvoidOpeningADuplicateForUpload() async {
+        let source = MemorySource()
+        let progress = ProgressLog()
+        let receiver = TestReceiver { photo in
+            photo.displayName == "existing" ? .alreadyPresent : .missing
+        } publish: { photo, body in
+            #expect(try await body.read(maxBytes: 100) == Data(photo.displayName.utf8))
+            #expect(try await body.read(maxBytes: 100) == nil)
+            switch photo.displayName {
+            case "new": return .stored
+            case "race": return .alreadyPresent
+            case "unsupported": throw BackupError.unsupportedFormat
+            default:
+                Issue.record("Unexpected upload for \(photo.displayName)")
+                return .stored
+            }
+        }
+
+        let result = await BackupRunner().run(
+            items: ["new", "existing", "race", "unsupported"].map(SourceItemID.init),
+            source: source, receiver: receiver
+        ) { update in
+            await progress.append(update)
+        }
+
+        #expect(result.total == 4)
+        #expect(result.stored == 1)
+        #expect(result.skipped == 2)
+        #expect(result.failures == [BackupError.unsupportedFormat.errorDescription])
+        #expect(result.pending == 0)
+        #expect(!result.interrupted)
+        let updates = await progress.values
+        #expect(updates.map(\.completed) == [0, 1, 2, 3, 4])
+        #expect(updates.last == result)
+        #expect(source.events.withLock { $0.filter { $0.hasPrefix("existing:") } } == [
+            "existing:prepare", "existing:open", "existing:close", "existing:discard"
+        ])
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedCommitClosesReadersAndLeavesUnvisitedItemsPending(cancel: Bool) async {
+        let source = MemorySource()
+        let progress = ProgressLog()
+        let receiver = TestReceiver { _ in .missing } publish: { _, body in
+            _ = try await body.read(maxBytes: 2)
+            if cancel {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try Task.checkCancellation()
+            }
+            throw BackupError.disconnected
+        }
+
+        let result = await Task {
+            await BackupRunner().run(
+                items: ["first", "later"].map(SourceItemID.init), source: source, receiver: receiver
+            ) { update in
+                await progress.append(update)
+            }
+        }.value
+
+        #expect(result.interrupted)
+        #expect(result.pending == 2)
+        #expect(result.failures.isEmpty)
+        let updates = await progress.values
+        #expect(updates.map(\.interrupted) == [false, true])
+        #expect(updates.last == result)
+        #expect(source.events.withLock { $0 } == [
+            "first:prepare", "first:open", "first:close", "first:open", "first:close", "first:discard"
+        ])
+    }
+
+    @Test
+    func cancellationDuringPreparationDiscardsLateSnapshotWithoutReadingIt() async {
+        let memory = MemorySource()
+        let (started, startSignal) = AsyncStream<Void>.makeStream()
+        let (hold, holdSignal) = AsyncStream<Void>.makeStream()
+        let source = DeferredSource { item in
+            startSignal.yield(())
+            var gate = hold.makeAsyncIterator()
+            _ = await gate.next()
+            return try memory.prepare(item)
+        }
+        let receiver = TestReceiver { _ in
+            Issue.record("A cancelled source reached the receiver")
+            return .alreadyPresent
+        }
+
+        let job = Task {
+            await BackupRunner().run(items: [SourceItemID("late")], source: source, receiver: receiver)
+        }
+        var events = started.makeAsyncIterator()
+        _ = await events.next()
+        job.cancel()
+        holdSignal.finish()
+        let result = await job.value
+
+        #expect(result.interrupted && result.pending == 1)
+        #expect(memory.events.withLock { $0 } == ["late:prepare", "late:discard"])
+    }
+
+    @Test
+    func cancellationDuringLookupDoesNotOpenAnUploadReader() async {
+        let source = MemorySource()
+        let receiver = TestReceiver { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .missing
+        }
+        let result = await Task {
+            await BackupRunner().run(items: [SourceItemID("looked-up")], source: source, receiver: receiver)
+        }.value
+
+        #expect(result.interrupted && result.pending == 1)
+        #expect(source.events.withLock { $0 } == [
+            "looked-up:prepare", "looked-up:open", "looked-up:close", "looked-up:discard"
+        ])
+    }
+}
+
+private struct DeferredSource: PhotoSource {
+    let load: @Sendable (SourceItemID) async throws -> PreparedPhoto
+
+    func prepare(_ item: SourceItemID) async throws -> PreparedPhoto { try await load(item) }
+}
+
+private actor ProgressLog {
+    private(set) var values: [BackupProgress] = []
+
+    func append(_ value: BackupProgress) {
+        values.append(value)
+    }
+}
+
+private struct TestReceiver: BackupReceiver {
+    let lookup: @Sendable (PhotoDescriptor) throws -> PhotoPresence
+    let publish: @Sendable (PhotoDescriptor, any PhotoBody) async throws -> PhotoCommit
+
+    init(
+        lookup: @escaping @Sendable (PhotoDescriptor) throws -> PhotoPresence,
+        publish: @escaping @Sendable (PhotoDescriptor, any PhotoBody) async throws -> PhotoCommit = { _, _ in
+            Issue.record("Unexpected upload")
+            return .stored
+        }
+    ) {
+        self.lookup = lookup
+        self.publish = publish
+    }
+
+    func probe(_ photo: PhotoDescriptor) throws -> PhotoPresence { try lookup(photo) }
+
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
+        try await publish(photo, body)
+    }
+}
+
+private struct MemorySource: PhotoSource {
+    let events = OSAllocatedUnfairLock(initialState: [String]())
+
+    func prepare(_ item: SourceItemID) throws -> PreparedPhoto {
+        let name = item.value
+        let data = Data(name.utf8)
+        events.withLock { $0.append("\(name):prepare") }
+        return try PreparedPhoto(
+            displayName: name,
+            byteCount: Int64(data.count),
+            open: {
+                events.withLock { $0.append("\(name):open") }
+                return MemoryReader(data: data) { events.withLock { $0.append("\(name):close") } }
+            },
+            discard: { events.withLock { $0.append("\(name):discard") } }
+        )
+    }
+}
+
+private actor MemoryReader: PhotoBody {
+    private var data: Data
+    private let onClose: @Sendable () -> Void
+
+    init(data: Data, onClose: @escaping @Sendable () -> Void) {
+        self.data = data
+        self.onClose = onClose
+    }
+
+    func read(maxBytes: Int) -> Data? {
+        guard !data.isEmpty else { return nil }
+        let count = min(maxBytes, data.count)
+        let chunk = Data(data.prefix(count))
+        data.removeFirst(count)
+        return chunk
+    }
+
+    func close() { onClose() }
+}

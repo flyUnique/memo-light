@@ -1,0 +1,60 @@
+import Foundation
+
+/// A sequential reader owned and closed by the caller who opened it.
+public protocol PhotoBody: Sendable {
+    /// Pulls at most `maxBytes` bytes. Returns `nil` only at the end of the body.
+    func read(maxBytes: Int) async throws -> Data?
+
+    /// Releases the reader's resources after reading succeeds, fails, or is cancelled.
+    func close() async
+}
+
+/// Looks up and publishes photos in one destination's backup library.
+public protocol BackupReceiver: Sendable {
+    /// Returns `.alreadyPresent` only if the existing backup passes integrity checks.
+    func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence
+
+    /// Validates the full body before reporting success and publishes at most one copy per digest.
+    /// Borrows the body for this call. The caller remains responsible for closing it.
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit
+}
+
+/// An item identifier meaningful only to the source that provided it.
+public struct SourceItemID: Hashable, Sendable {
+    public let value: String
+    public init(_ value: String) { self.value = value }
+}
+
+public protocol PhotoSource: Sendable {
+    /// Transfers ownership of a snapshot of the selected original to the caller.
+    /// The source cleans up any temporary data when preparation fails.
+    func prepare(_ item: SourceItemID) async throws -> PreparedPhoto
+}
+
+/// Owns a stable snapshot that can be opened for both hashing and uploading.
+/// The caller closes any readers before discarding the snapshot.
+public struct PreparedPhoto: Sendable {
+    public let displayName: String
+    public let byteCount: Int64
+    private let openReader: @Sendable () throws -> any PhotoBody
+    private let discardSnapshot: @Sendable () -> Void
+
+    /// `open` must create a fresh reader for the same bytes each time.
+    /// `discard` releases the snapshot's resources, leaving the original unchanged.
+    public init(
+        displayName: String,
+        byteCount: Int64,
+        open: @escaping @Sendable () throws -> any PhotoBody,
+        discard: @escaping @Sendable () -> Void
+    ) throws {
+        guard byteCount > 0 else { throw BackupError.sourceUnavailable }
+        self.displayName = displayName
+        self.byteCount = byteCount
+        openReader = open
+        discardSnapshot = discard
+    }
+
+    public func open() throws -> any PhotoBody { try openReader() }
+
+    public func discard() { discardSnapshot() }
+}

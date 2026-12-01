@@ -1,0 +1,54 @@
+import BackupCore
+@testable import BackupLAN
+import Foundation
+import Testing
+
+struct ProtocolCompatibilityTests {
+    @Test
+    func identityFailureShowsStableMessageAndKeepsDiagnosticContext() {
+        let error = LANError.identityUnavailable("Keychain diagnostic")
+        #expect(error.localizedDescription == "无法从钥匙串准备安全配对身份。")
+        guard case .identityUnavailable(let diagnostic) = error else {
+            Issue.record("Expected the identity error to preserve its diagnostic context")
+            return
+        }
+        #expect(diagnostic == "Keychain diagnostic")
+    }
+
+    @Test
+    func qrPayloadV1RetainsFieldOrderAndEncoding() throws {
+        let id = try #require(UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF"))
+        let invitation = LANInvitation(
+            id: id,
+            token: Data(repeating: 1, count: 32),
+            fingerprint: Data(repeating: 2, count: 32),
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        )
+        let payload = "memolight-backup:1:00112233-4455-6677-8899-AABBCCDDEEFF:"
+            + "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:"
+            + "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=:4102444800"
+        #expect(invitation.qrPayload == payload)
+        #expect(try LANInvitation(qrPayload: payload) == invitation)
+    }
+
+    @Test
+    func wireV2RetainsBatchAndPhotoMessages() throws {
+        let id = try #require(UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF"))
+        let digest = String(repeating: "a", count: 64)
+        let photo = PhotoDescriptor(digest: digest, byteCount: 4, displayName: "fixture.png")
+        let fixtures: [(LANMessage, String)] = [
+            (.ready(requiresBatch: true), #"{"ready":{"requiresBatch":true}}"#),
+            (.offerBatch(id: id, total: 3), #"{"offerBatch":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","total":3}}"#),
+            (.commit(id: id, photo: photo), #"{"commit":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","photo":{"byteCount":4,"digest":"\#(digest)","displayName":"fixture.png"}}}"#)
+        ]
+        #expect(LANWire.version == 2)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for (message, json) in fixtures {
+            let fixture = Data(json.utf8)
+            #expect(try encoder.encode(message) == fixture)
+            let decoded = try JSONDecoder().decode(LANMessage.self, from: fixture)
+            #expect(try encoder.encode(decoded) == fixture)
+        }
+    }
+}

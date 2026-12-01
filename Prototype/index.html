@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f3eb">
+  <title>光影拾记 · Memolight 局域网照片备份</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f6f3eb;
+      --card: #fffcf5;
+      --ink: #252c25;
+      --muted: #5f6559;
+      --line: #d7d4c7;
+      --orange: #a44227;
+      --orange-dark: #84331c;
+      --olive: #435543;
+      --soft-green: #edf0e7;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --serif: "Songti SC", STSong, "Noto Serif CJK SC", "SimSun", Georgia, serif;
+      --mono: ui-monospace, "SF Mono", Consolas, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.6 var(--sans); }
+    button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .48; }
+    button:focus-visible, a:focus-visible { outline: 3px solid var(--orange); outline-offset: 4px; }
+    [hidden] { display: none !important; }
+    img { display: block; width: 100%; height: auto; }
+    figure, h1, h2, h3, p { margin: 0; }
+    .icon { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65; }
+    .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+    .frame { width: min(1260px, calc(100% - 96px)); margin: auto; }
+    .masthead { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+    .identity { display: flex; align-items: center; gap: 12px; }
+    .brand-mark { flex: 0 0 32px; width: 32px; height: 32px; background: var(--orange); display: grid; place-items: center; border-radius: 8px; color: var(--card); }
+    .brand-mark .icon { width: 24px; height: 24px; stroke-width: 1.35; }
+    .wordmark { font-size: 21px; font-weight: 760; letter-spacing: -.065em; line-height: 1; }
+    .header-category { margin-left: 2px; padding-left: 15px; border-left: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .prototype-tag { display: inline-flex; align-items: center; gap: 7px; min-height: 35px; padding: 0 12px; background: #eee9de; border: 1px solid #e5ddce; border-radius: 2px; color: #653824; font-size: 12px; font-weight: 650; }
+    .prototype-tag .icon { width: 14px; height: 14px; }
+    .prototype-tag:hover { background: #e9decb; }
+    .hero { min-height: 330px; display: grid; grid-template-columns: 44% 56%; border: 1px solid var(--line); overflow: hidden; }
+    .hero-copy { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-width: 0; padding: 33px clamp(28px, 4vw, 57px) 36px; background: #f0ecdf; }
+    .hero-copy::after { content: ""; position: absolute; right: 16px; bottom: 16px; width: 19px; height: 19px; border-right: 1px solid #b7aa93; border-bottom: 1px solid #b7aa93; pointer-events: none; }
+    .eyebrow { display: flex; align-items: center; gap: 9px; color: var(--orange); font: 700 10px/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; height: 1px; width: 17px; background: currentColor; }
+    .hero h1 { margin: 14px 0 3px; font: 650 clamp(56px, 6.2vw, 91px)/1.12 var(--serif); letter-spacing: -.08em; }
+    .hero-tagline { margin-top: 11px; font: 600 clamp(20px, 2.4vw, 30px)/1.4 var(--serif); letter-spacing: .025em; }
+    .hero-copy > p:last-of-type { margin-top: 12px; color: var(--muted); font-size: 13px; }
+    .hero-features { display: flex; flex-wrap: wrap; column-gap: 19px; row-gap: 6px; margin-top: 25px; color: var(--olive); font-size: 11px; font-weight: 650; }
+    .hero-features span { display: inline-flex; align-items: center; gap: 6px; }
+    .hero-features .icon { width: 14px; height: 14px; }
+    .hero-photo { position: relative; min-width: 0; min-height: 100%; background: #8b9c9c; isolation: isolate; }
+    .hero-photo img { position: absolute; height: 100%; object-fit: cover; object-position: center 53%; }
+    .hero-photo::after { position: absolute; z-index: 0; inset: 0; content: ""; background: linear-gradient(180deg, transparent 71%, #172723af 100%); pointer-events: none; }
+    .hero-photo figcaption { position: absolute; z-index: 1; inset: auto 22px 15px; display: flex; justify-content: space-between; align-items: center; gap: 12px; color: #fffef3; font-size: 11px; text-shadow: 0 1px 5px #19251e; }
+    .hero-photo figcaption span:first-child { display: inline-flex; align-items: center; gap: 7px; }
+    .hero-photo .icon { width: 15px; height: 15px; }
+    .workbench { margin-top: 37px; }
+    .workhead { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid #97998a; }
+    .workhead h2 { font: 750 31px/1.25 var(--serif); letter-spacing: -.035em; }
+    .workhead p { margin-top: 5px; color: var(--muted); font-size: 13px; }
+    .signal { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 2px; color: var(--muted); font-size: 11px; font-weight: 650; }
+    .signal::before { content: ""; width: 6px; height: 6px; background: #727466; border-radius: 50%; }
+    .signal[data-paired="true"] { background: var(--soft-green); color: var(--olive); border-color: #c9d0bd; }
+    .signal[data-paired="true"]::before { background: #4c694a; box-shadow: 0 0 0 2px #4c694a23; }
+    .device-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: stretch; gap: 18px; margin-top: 16px; }
+    .device { display: flex; flex-direction: column; min-width: 0; min-height: 443px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+    .device-head { min-height: 57px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 19px; border-bottom: 1px solid var(--line); }
+    .device-name { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 760; white-space: nowrap; }
+    .device-name .icon { width: 20px; height: 20px; }
+    .device-role { color: var(--muted); font-size: 11px; font-weight: 550; }
+    .device-nav { display: flex; align-items: center; gap: 3px; }
+    .device-nav button { min-height: 35px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 3px; color: var(--muted); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+    .device-nav button .icon { width: 14px; height: 14px; }
+    .device-nav button[aria-pressed="true"], .device-nav button:hover { color: var(--olive); background: #eeeee3; }
+    .device-nav-count { font: 10px var(--mono); }
+    .mac-content { flex: 1; }
+    .work-controls { padding: 15px 19px 13px; border-bottom: 1px solid var(--line); }
+    .direction { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 11px; }
+    .direction > span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+    .direction-options { display: flex; gap: 6px; }
+    .direction-options button { display: flex; justify-content: center; align-items: center; gap: 6px; min-height: 33px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font-size: 11px; font-weight: 630; white-space: nowrap; }
+    .direction-options button[aria-pressed="true"] { border-color: #ae8a78; background: #f4e8da; color: #773d26; }
+    .direction-options button:hover:not(:disabled) { border-color: var(--orange); }
+    .direction-options .icon { width: 13px; height: 13px; }
+    .steps { display: flex; align-items: center; gap: 7px; list-style: none; padding: 0; margin: 13px 0 0; color: var(--muted); font-size: 10px; font-weight: 650; }
+    .steps li { display: flex; align-items: center; gap: 6px; }
+    .steps li + li::before { content: ""; width: 17px; height: 1px; margin-right: 1px; background: var(--line); }
+    .steps .step-number { display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid var(--line); border-radius: 50%; font: 9px var(--mono); }
+    .steps li[aria-current] { color: var(--orange); }
+    .steps li[aria-current] .step-number { background: var(--orange); border-color: var(--orange); color: #fff; }
+    .steps .complete .step-number { background: var(--soft-green); border-color: #bdcdb9; color: var(--olive); }
+    .stage { padding: 22px 22px 25px; }
+    .stage h3 { font: 750 27px/1.25 var(--serif); letter-spacing: -.02em; margin: 0; }
+    .stage p { margin-top: 7px; max-width: 42ch; color: var(--muted); font-size: 13px; }
+    .pair-stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(102px, .49fr); align-items: center; column-gap: 20px; }
+    .title-icon { display: grid; place-items: center; width: 35px; height: 35px; margin-bottom: 10px; border: 1px solid #dcdacb; border-radius: 4px; background: #f0efe3; color: var(--olive); }
+    .title-icon .icon { width: 18px; height: 18px; }
+    .pair-ticket { display: grid; justify-items: center; align-content: center; gap: 7px; min-height: 142px; border: 1px dashed #baab98; padding: 9px; background: #f5efdf; color: #675744; }
+    .pair-ticket .qr-placeholder { width: 67px; height: 67px; display: grid; place-items: center; border-radius: 3px; background: #e9e1cf; color: #695642; }
+    .pair-ticket .qr-placeholder .icon { width: 37px; height: 37px; stroke-width: 1.05; }
+    .pair-ticket img { width: min(90px, 100%); image-rendering: pixelated; }
+    .ticket-label { font-size: 10px; font-weight: 650; text-align: center; }
+    .ticket-code { font: 700 12px var(--mono); letter-spacing: .14em; }
+    .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 13px; margin-top: 15px; }
+    .button { display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 40px; padding: 6px 12px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; font-weight: 710; }
+    .button .icon { width: 15px; height: 15px; }
+    .primary { color: white; background: var(--orange); border-color: var(--orange); }
+    .primary:hover:not(:disabled) { background: var(--orange-dark); border-color: var(--orange-dark); }
+    .secondary { border-color: var(--line); background: #fffcf5; color: var(--ink); }
+    .secondary:hover:not(:disabled) { background: #f0eddf; }
+    .text-button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; border-radius: 3px; color: var(--orange-dark); font-size: 11px; font-weight: 670; }
+    .text-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .hint { color: var(--muted); font-size: 11px; }
+    .companion { display: grid; flex: 1; place-items: center; align-content: start; min-width: 0; padding: 16px 19px 20px; background: radial-gradient(ellipse at 50% 25%, #e9eadf, #e3e6da); }
+    .phone-shell { position: relative; width: min(252px, 100%); min-height: 342px; display: flex; flex-direction: column; padding: 29px 13px 11px; border: 5px solid #353d34; border-radius: 32px; background: var(--card); box-shadow: 0 8px 17px #26342225, inset 0 0 0 1px #c4c8ba; }
+    .phone-shell::before { content: ""; position: absolute; top: 8px; left: calc(50% - 25px); width: 50px; height: 12px; border-radius: 10px; background: #353d34; }
+    .phone-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; color: var(--olive); font-size: 10px; font-weight: 700; }
+    .phone-top > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+    .phone-top .icon { width: 12px; height: 12px; }
+    .phone-body { flex: 1; min-width: 0; }
+    .phone-panel { min-height: 133px; padding: 11px; border: 1px solid #d9dfce; border-radius: 8px; background: #eef0e6; }
+    .phone-panel .title-icon { width: 27px; height: 27px; margin-bottom: 7px; background: #dfe5d6; border: 0; border-radius: 5px; }
+    .phone-panel .title-icon .icon { width: 16px; height: 16px; }
+    .phone-body h3 { font: 760 18px/1.2 var(--serif); }
+    .phone-body p { margin-top: 5px; color: var(--muted); font-size: 10.5px; }
+    .phone-body .button { min-height: 36px; width: 100%; margin-top: 9px; padding: 5px 8px; font-size: 11px; }
+    .phone-section-title { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .phone-section-title h3 { font: 760 20px/1.25 var(--serif); }
+    .phone-tabs { display: flex; justify-content: space-around; gap: 2px; margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
+    .phone-tabs button { flex: 1; justify-content: center; }
+    .samples { margin-top: 12px; }
+    .samples > p { margin: 0 0 4px; color: var(--muted); font-size: 10px; }
+    .sample-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+    .sample-grid button { overflow: hidden; border-radius: 4px; background: #e2decd; min-width: 0; }
+    .sample-grid img { aspect-ratio: 1.12; object-fit: cover; transition: transform .2s; }
+    .sample-grid button:hover img, .photo-card:hover img { transform: scale(1.055); }
+    .photo-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .photo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+    .photo-card { position: relative; display: block; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: #f9f5eb; color: var(--ink); text-align: left; }
+    .thumb { display: block; overflow: hidden; background: #e2decd; }
+    .photo-card img { aspect-ratio: 1.45; object-fit: cover; transition: transform .2s; }
+    .photo-card .filename { display: block; overflow: hidden; padding: 5px 6px; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.4 var(--mono); }
+    .photo-card[aria-pressed="true"] { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange); }
+    .photo-check { position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid #fff6e8; border-radius: 50%; background: #202a268b; color: #fff; }
+    .photo-check .icon { width: 11px; height: 11px; }
+    [aria-pressed="true"] .photo-check { background: var(--orange); }
+    .phone-body .photo-grid { gap: 5px; }
+    .phone-body .photo-card img { aspect-ratio: 1; }
+    .phone-body .photo-card .filename { padding: 4px 3px; font-size: 8px; }
+    .phone-body .hint { font-size: 10px; }
+    .result { margin-top: 13px; }
+    .progress-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+    .progress-top span { color: var(--ink); font: 650 12px var(--mono); }
+    progress { display: block; width: 100%; height: 8px; margin-top: 5px; overflow: hidden; accent-color: var(--olive); background: #eae6da; border: none; border-radius: 10px; }
+    progress::-webkit-progress-bar { background: #eae6da; border-radius: 10px; }
+    progress::-webkit-progress-value { background: var(--olive); border-radius: 10px; }
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 12px 0 0; }
+    .stats div { padding: 7px 9px; background: #eeefe5; border: 1px solid #dce0d2; border-radius: 3px; }
+    .stats dt { color: var(--muted); font-size: 10px; }
+    .stats dd { margin: 1px 0 0; font: 650 18px var(--mono); }
+    .micronote { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 9px; color: var(--muted); font-size: 11px; }
+    .empty { margin-top: 15px; padding: 18px 11px; border: 1px dashed var(--line); background: #f8f5eb; color: var(--muted); text-align: center; font-size: 11px; }
+    .phone-body .empty { margin-top: 10px; padding: 11px 7px; }
+    .footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 13px 0 25px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+    .footer .icon { width: 14px; height: 14px; }
+    .footer span:first-child { display: inline-flex; align-items: center; gap: 7px; }
+    dialog { width: min(475px, calc(100% - 30px)); max-height: calc(100% - 30px); padding: 22px; border: 1px solid #bdbbad; border-radius: 8px; background: var(--card); color: var(--ink); box-shadow: 0 12px 40px #212c24a0; }
+    dialog::backdrop { background: #27352ca6; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .modal-head h2 { font: 750 27px/1.2 var(--serif); }
+    .close-modal { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 4px; background: #efebdf; }
+    .close-modal:hover { background: #e1dbcd; }
+    .modal-content p, .modal-content li { margin-top: 9px; color: var(--muted); font-size: 13px; }
+    .modal-content ol { padding-left: 22px; }
+    .modal-content img { max-height: 63vh; margin-top: 10px; border-radius: 4px; object-fit: contain; background: #eeeadf; }
+    @media (max-width: 1000px) {
+      .frame { width: calc(100% - 56px); }
+      .hero { min-height: 322px; }
+      .device-layout { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 13px; }
+      .device-head { padding-inline: 12px; }
+    }
+    @media (max-width: 760px) {
+      .frame { width: calc(100% - 32px); }
+      .masthead { min-height: 62px; }
+      .header-category { display: none; }
+      .hero { grid-template-columns: 1fr; }
+      .hero-copy { padding: 23px 23px 26px; }
+      .hero h1 { font-size: clamp(49px, 11vw, 65px); }
+      .hero-features { margin-top: 15px; }
+      .hero-photo { min-height: clamp(160px, 46vw, 255px); }
+      .hero-photo figcaption { inset-inline: 12px; bottom: 10px; }
+      .workbench { margin-top: 28px; }
+      .workhead { align-items: flex-start; }
+      .workhead h2 { font-size: 27px; }
+      .workhead p { font-size: 11px; }
+      .device-layout { grid-template-columns: minmax(0, 1fr); }
+      .device { min-height: 0; }
+      .stage { padding: 17px 14px 20px; }
+      .stage h3 { font-size: 23px; }
+      .work-controls { padding-inline: 12px; }
+      .pair-stage { column-gap: 10px; }
+      .pair-ticket { min-height: 124px; }
+      .footer { flex-wrap: wrap; }
+    }
+    @media (max-width: 350px) {
+      .frame { width: calc(100% - 24px); }
+      .direction { column-gap: 7px; }
+      .direction-options button { gap: 4px; padding-inline: 6px; }
+      .hero-copy { padding-inline: 17px; }
+      .device-name { font-size: 14px; gap: 5px; }
+      .device-role { font-size: 10px; }
+      .device-nav button { padding-inline: 6px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="sr-only" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-brand" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3"/><path d="M12 5.5c.7 3.6 2.9 5.8 6.5 6.5-3.6.7-5.8 2.9-6.5 6.5-.7-3.6-2.9-5.8-6.5-6.5 3.6-.7 5.8-2.9 6.5-6.5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 8a14 14 0 0 1 18 0M6 12a9.5 9.5 0 0 1 12 0m-9 4a4.5 4.5 0 0 1 6 0m-3 4h.01"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="i-mac" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M3 14h18"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.5" rx="2"/><path d="M10 6h4m-3 12h2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M5 12h14"/></symbol>
+    <symbol id="i-pair" viewBox="0 0 24 24"><path d="M10 14a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1.5 1.5m1.5 3.5a3.5 3.5 0 0 0-5 0l-4 4a3.5 3.5 0 0 0 5 5l1.5-1.5"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h3v3h-3zm6 0v3m-3 3h3M3 12h6m3-9v6m0 3h6m3 0v.1M12 15v6"/></symbol>
+    <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m21 16-5-5L6 20"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+  </svg>
+
+  <header class="masthead frame">
+    <div class="identity">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg></span>
+      <span class="wordmark">Memolight</span>
+      <span class="header-category">局域网照片备份</span>
+    </div>
+    <div class="header-actions">
+      <button class="prototype-tag" type="button" data-action="help"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>交互演示</button>
+    </div>
+  </header>
+
+  <main class="frame">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <span class="eyebrow">Memolight for Mac &amp; iPhone</span>
+        <h1 id="page-title">光影拾记</h1>
+        <p class="hero-tagline">把照片，备份到身边。</p>
+        <p>在同一个 Wi‑Fi 下，选一批照片，从一台设备备份到另一台。</p>
+        <div class="hero-features">
+          <span><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg>局域网直传</span>
+          <span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>保留原件</span>
+        </div>
+      </div>
+      <figure class="hero-photo">
+        <img src="assets/lighthouse.jpg" alt="雾中的海岸灯塔矗立在礁石上">
+        <figcaption><span><svg class="icon" aria-hidden="true"><use href="#i-photos"/></svg>演示相册 · 海岸灯塔</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="workbench" aria-labelledby="workbench-title">
+      <div class="workhead">
+        <div>
+          <h2 id="workbench-title">备份工作台</h2>
+          <p>在浏览器里体验两端操作。照片与连接均为演示。</p>
+        </div>
+        <span class="signal" id="connection-label">设备未配对</span>
+      </div>
+      <div class="device-layout">
+        <section class="device" aria-labelledby="mac-title">
+          <div class="device-head">
+            <h3 class="device-name" id="mac-title"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg>Mac<span class="device-role" id="mac-role">接收端</span></h3>
+            <nav class="device-nav" aria-label="Mac 视图" id="mac-nav"></nav>
+          </div>
+          <div id="mac-content" class="mac-content"></div>
+        </section>
+        <section class="device" aria-labelledby="iphone-title">
+          <div class="device-head">
+            <h3 class="device-name" id="iphone-title"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>iPhone<span class="device-role" id="iphone-role">发送端</span></h3>
+            <span class="hint">同一 Wi‑Fi</span>
+          </div>
+          <div class="companion">
+            <div class="phone-shell">
+              <div class="phone-top"><span><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg>Memolight</span><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg></div>
+              <div class="phone-body" id="phone-body"></div>
+              <nav class="phone-tabs device-nav" aria-label="iPhone 视图" id="phone-nav"></nav>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>演示使用内置样张，备份留在此浏览器。</span>
+    </footer>
+  </main>
+
+  <div class="sr-only" role="status" id="announcement"></div>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="modal-head">
+      <h2 id="modal-title"></h2>
+      <form method="dialog"><button class="close-modal" aria-label="关闭" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></form>
+    </div>
+    <div class="modal-content" id="modal-content"></div>
+  </dialog>
+
+  <script>
+    'use strict';
+    const photos = {
+      coast: { name: 'IMG_2041.HEIC', title: '薄暮海岸', size: 3.8 },
+      teahouse: { name: 'IMG_2042.HEIC', title: '茶屋西窗', size: 2.6 },
+      lane: { name: 'IMG_2043.JPG', title: '山城小巷', size: 4.1 },
+      lake: { name: '湖面倒影.jpg', title: '湖面倒影', size: 3.2 },
+      magnolia: { name: '白玉兰.png', title: '白玉兰', size: 5.7 },
+      hills: { name: '暮色山脊.jpg', title: '暮色山脊', size: 4.6 }
+    };
+    const devices = {
+      mac: { label: 'Mac', assets: ['lake', 'magnolia', 'hills'], storage: 'Finder 中选定位置的 Memolight 备份文件夹。' },
+      phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'], storage: 'Memolight 应用内，按需使用系统分享导出。' }
+    };
+    const storageKey = 'memolight-demo-library-v1';
+    const byId = (id) => document.getElementById(id);
+    const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+    const image = (id) => `<img src="assets/${id}.jpg" alt="${photos[id].title}" width="504" height="504">`;
+    const modal = byId('modal');
+    const library = { mac: new Set(), phone: new Set() };
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey));
+      for (const side of Object.keys(devices)) {
+        if (Array.isArray(saved?.[side])) {
+          library[side] = new Set(saved[side].filter((id) => Object.hasOwn(photos, id)));
+        }
+      }
+    } catch {
+      // Browsers may disable local storage for files. The demo still works for this visit.
+    }
+
+    const state = {
+      pairing: 'offline', code: '', sender: 'phone', selected: new Set(), job: null,
+      tabs: { mac: 'work', phone: 'work' }
+    };
+    let jobTimer;
+    const receiver = () => state.sender === 'phone' ? 'mac' : 'phone';
+    const sourceName = () => devices[state.sender].label;
+    const targetName = () => devices[receiver()].label;
+    const paired = () => state.pairing === 'paired';
+    const working = () => state.job?.phase === 'running';
+    const directionLocked = () => ['review', 'running'].includes(state.job?.phase);
+    const announce = (message) => { byId('announcement').textContent = message; };
+
+    function action(label, name, value = '', style = 'primary', graphic = '', disabled = false) {
+      const glyph = graphic ? icon(graphic) : '';
+      const contents = style === 'primary' ? label + glyph : glyph + label;
+      return `<button type="button" class="${style === 'text-button' ? style : 'button ' + style}" data-action="${name}" data-value="${value}"${disabled ? ' disabled' : ''}>${contents}</button>`;
+    }
+
+    function titleIcon(name) {
+      return `<span class="title-icon">${icon(name)}</span>`;
+    }
+
+    function renderNav(side) {
+      return [['work', side === 'mac' ? '工作台' : '备份', 'pair'], ['library', '备份库', 'folder']].map(([tab, name, graphic]) => `
+        <button type="button" data-action="tab" data-value="${side}-${tab}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}${name}${tab === 'library' ? ` <span class="device-nav-count">${library[side].size}</span>` : ''}</button>
+      `).join('');
+    }
+
+    function controls() {
+      const direction = ['phone', 'mac'].map((side) => `
+        <button type="button" data-action="direction" data-value="${side}" aria-pressed="${state.sender === side}"${directionLocked() ? ' disabled' : ''}>
+          ${devices[side].label}${icon('arrow')}${devices[side === 'phone' ? 'mac' : 'phone'].label}
+        </button>
+      `).join('');
+      const step = ['running', 'done'].includes(state.job?.phase) ? 3 : paired() ? 2 : 1;
+      const steps = ['配对', '选照片', '备份'].map((label, index) => {
+        const position = index + 1;
+        const indicator = position < step ? icon('check') : position;
+        return `<li${position === step ? ' aria-current="step"' : position < step ? ' class="complete"' : ''}><span class="step-number" aria-hidden="true">${indicator}</span>${label}</li>`;
+      }).join('');
+      return `<div class="work-controls"><div class="direction"><span id="direction-label">备份方向</span><div class="direction-options" role="group" aria-labelledby="direction-label">${direction}</div></div><ol class="steps" aria-label="备份步骤">${steps}</ol></div>`;
+    }
+
+    function macPairing() {
+      const phase = state.pairing;
+      const retry = state.job?.phase === 'interrupted';
+      let heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
+      let description = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。' : '在 Mac 生成配对码，再在 iPhone 上模拟扫码。';
+      let buttons = action('生成配对码', 'make-code', '', 'primary', 'arrow');
+      if (phase === 'code') {
+        heading = '等待 iPhone 扫码';
+        description = '在 iPhone 点击「模拟扫码」，然后回到 Mac 确认配对。';
+        buttons = action('前往 iPhone', 'jump', 'phone-scan', 'primary', 'arrow') +
+          action('刷新配对码', 'make-code', '', 'text-button');
+      }
+      if (phase === 'scanned') {
+        heading = '确认配对';
+        description = '核对两端的一次性校验码，确认后即可选择照片。';
+        buttons = action('确认配对', 'pair', '', 'primary', 'check') +
+          action('重新生成', 'make-code', '', 'text-button');
+      }
+      const ticket = phase === 'offline'
+        ? `<span class="qr-placeholder">${icon('qr')}</span><span class="ticket-label">配对码尚未生成</span>`
+        : `<img src="assets/pairing.png" alt="仅供演示的配对二维码" width="155" height="155"><span class="ticket-code">${state.code}</span>`;
+      return `<div class="stage"><div class="pair-stage"><div>${titleIcon('pair')}<h3>${heading}</h3><p>${description}</p><div class="action-row">${buttons}</div></div><div class="pair-ticket">${ticket}</div></div>${retry ? resultStats() : ''}</div>`;
+    }
+
+    function samplePreview() {
+      return `<div class="samples"><p>iPhone 演示样张</p><div class="sample-grid">${devices.phone.assets.map((id) => `
+        <button data-action="preview" data-value="${id}" type="button" aria-label="预览${photos[id].title}">${image(id)}</button>
+      `).join('')}</div></div>`;
+    }
+
+    function phonePanel(heading, message, graphic, button = '') {
+      return `<div class="phone-panel">${titleIcon(graphic)}<h3>${heading}</h3><p>${message}</p>${button}</div>`;
+    }
+
+    function phonePairing() {
+      let content = phonePanel('等待配对', '先在 Mac 生成配对码。', 'scan');
+      if (state.pairing === 'code') {
+        content = phonePanel('扫描配对码', '使用 Mac 上的一次性配对码。', 'scan', action('模拟扫码', 'scan', '', 'primary', 'arrow'));
+      }
+      if (state.pairing === 'scanned') {
+        content = phonePanel('等待 Mac 确认', `校验码 <strong>${state.code}</strong>`, 'pair',
+          action('前往 Mac', 'jump', 'mac-pair', 'secondary', 'arrow'));
+      }
+      return content + samplePreview();
+    }
+
+    function photoCards(ids, selecting) {
+      return `<div class="photo-grid">${ids.map((id) => {
+        const photo = photos[id];
+        const picked = selecting && state.selected.has(id);
+        return `<button class="photo-card" type="button" data-action="${selecting ? 'select' : 'preview'}" data-value="${id}" aria-label="${selecting ? '选择' : '预览'}${photo.title}，${photo.name}"${selecting ? ` aria-pressed="${picked}"` : ''}>
+            <span class="thumb">${image(id)}</span>
+            <span class="filename">${photo.name}</span>
+            ${selecting ? `<span class="photo-check" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}
+          </button>`;
+      }).join('')}</div>`;
+    }
+
+    function photoPicker(side) {
+      const ids = devices[side].assets;
+      const size = [...state.selected].reduce((sum, id) => sum + photos[id].size, 0).toFixed(1);
+      const selectAll = action(state.selected.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
+      const send = action(`发送到 ${targetName()}`, 'review', '', 'primary', 'arrow', !state.selected.size);
+      const status = state.selected.size ? `已选 ${state.selected.size} 张 · ${size} MB` : '请选择要备份的照片';
+      const selection = side === 'mac'
+        ? `<div class="photo-heading"><div><h3>选择 Finder 图片</h3><p>从样张中手动选择这一批静态照片。</p></div>${selectAll}</div>`
+        : `<div class="phone-section-title"><h3>选择照片</h3>${selectAll}</div><p>从演示相册中手动多选。</p>`;
+      return `${selection}${photoCards(ids, true)}<div class="${side === 'mac' ? 'action-row' : 'result'}">${send} <span class="hint">${status}</span></div>`;
+    }
+
+    function libraryView(side) {
+      const ids = [...library[side]];
+      const heading = side === 'mac' ? 'Mac 备份库' : 'iPhone 备份库';
+      return `<h3>${heading}</h3><p>${devices[side].storage}</p>${ids.length
+        ? `<p><strong>${ids.length}</strong> 张已备份照片</p>${photoCards(ids, false)}`
+        : '<div class="empty">备份完成的照片会出现在这里。</div>'}`;
+    }
+
+    function resultStats() {
+      const job = state.job;
+      return `<dl class="stats"><div><dt>新增</dt><dd data-count="added">${job.added}</dd></div><div><dt>已备份</dt><dd data-count="skipped">${job.skipped}</dd></div><div><dt>未完成</dt><dd data-count="pending">${job.ids.length - job.index}</dd></div></dl>`;
+    }
+
+    function macJob() {
+      const job = state.job;
+      if (job?.phase === 'review') {
+        return `<div class="stage">${titleIcon('folder')}<h3>${sourceName()} → ${targetName()}</h3><p>这一批共 ${job.ids.length} 张照片。请在接收端确认本次单向备份。</p><div class="action-row">${receiver() === 'mac'
+          ? action('确认接收', 'accept', 'mac', 'primary', 'arrow')
+          : action('前往 iPhone 确认', 'jump', 'phone-accept', 'primary', 'arrow')}${action('返回选照片', 'cancel-review', '', 'text-button')}</div></div>`;
+      }
+      if (working()) {
+        const name = photos[job.ids[job.index]].name;
+        return `<div class="stage"><h3>正在备份照片</h3><p>${sourceName()} → ${targetName()} · ${name}</p><div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>${resultStats()}<div class="action-row">${action('模拟断网', 'interrupt', '', 'secondary', 'wifi')}${action('模拟确认丢失', 'interrupt', 'ack', 'text-button')}</div></div>`;
+      }
+      if (job?.phase === 'interrupted') {
+        return `<div class="stage">${titleIcon('pair')}<h3>连接恢复，可以重试</h3><p>${job.lostAck ? '接收端已保存当时传输的照片，但发送端没有收到确认。' : '未传完的照片会从头传输，接收端已有的照片会自动跳过。'}</p>${resultStats()}<div class="action-row">${action('重试这一批', 'replay', '', 'primary', 'arrow')}${action('查看接收端备份库', 'open-receiver', '', 'text-button')}</div></div>`;
+      }
+      if (job?.phase === 'done') {
+        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', 'primary', 'arrow')}${action('重发同一批', 'replay', '', 'secondary')}${action('再选一批', 'new-job', '', 'text-button')}</div></div>`;
+      }
+      if (state.sender === 'mac') return `<div class="stage">${photoPicker('mac')}</div>`;
+      return `<div class="stage">${titleIcon('photos')}<h3>在 iPhone 选照片</h3><p>Mac 将接收这一批照片。选好后，在 iPhone 点击发送，再回到 Mac 确认接收。</p><div class="action-row">${action('前往 iPhone 选照片', 'jump', 'phone-photos', 'primary', 'arrow')}</div></div>`;
+    }
+
+    function phoneJob() {
+      const job = state.job;
+      if (job?.phase === 'review') {
+        return receiver() === 'phone'
+          ? phonePanel('确认接收照片', `Mac 将发送 ${job.ids.length} 张照片。照片保存到应用内备份库。`, 'folder', action('确认接收', 'accept', 'phone', 'primary', 'arrow'))
+          : phonePanel('等待 Mac 确认', `已准备发送 ${job.ids.length} 张照片。`, 'pair', action('前往 Mac 确认', 'jump', 'mac-accept', 'secondary', 'arrow'));
+      }
+      if (working()) return phonePanel(state.sender === 'phone' ? '正在发送' : '正在接收', `已处理 ${job.index} / ${job.ids.length} 张照片。请保持应用打开。`, 'wifi');
+      if (job?.phase === 'interrupted') return phonePanel('连接已恢复', '在 Mac 重试这一批照片。', 'pair', action('前往 Mac 重试', 'jump', 'mac-retry', 'secondary', 'arrow'));
+      if (job?.phase === 'done') return phonePanel('备份完成', `新增 ${job.added} 张，已备份 ${job.skipped} 张。照片原件保留在发送端。`, 'check',
+        receiver() === 'phone' ? action('打开 iPhone 备份库', 'open-receiver', '', 'secondary', 'folder') : '');
+      if (state.sender === 'phone') return photoPicker('phone');
+      return phonePanel('等待 Mac 发送', '在 Mac 选好照片，然后在这里确认接收。', 'photos') + samplePreview();
+    }
+
+    function render() {
+      const active = document.activeElement;
+      const previous = active?.dataset?.action;
+      const value = active?.dataset?.value ?? '';
+      const pane = active?.closest('.device');
+      byId('connection-label').dataset.paired = paired();
+      byId('connection-label').textContent = paired() ? '设备已配对' : state.pairing === 'offline' ? '设备未配对' : '等待配对';
+      byId('mac-role').textContent = state.sender === 'mac' ? '发送端' : '接收端';
+      byId('iphone-role').textContent = state.sender === 'phone' ? '发送端' : '接收端';
+      byId('mac-nav').innerHTML = renderNav('mac');
+      byId('phone-nav').innerHTML = renderNav('phone');
+      byId('mac-content').innerHTML = state.tabs.mac === 'library'
+        ? `<div class="stage">${libraryView('mac')}</div>`
+        : controls() + (paired() ? macJob() : macPairing());
+      byId('phone-body').innerHTML = state.tabs.phone === 'library'
+        ? libraryView('phone') : paired() ? phoneJob() : phonePairing();
+      if (previous && pane) {
+        const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
+          candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
+        );
+        if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+      }
+    }
+
+    function focusControl(selector) {
+      const control = document.querySelector(selector);
+      if (!control) return;
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      control.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+      control.focus({ preventScroll: true });
+    }
+
+    function setWorkTabs() {
+      state.tabs.mac = 'work';
+      state.tabs.phone = 'work';
+    }
+
+    function makeCode() {
+      const next = String(100000 + Math.floor(Math.random() * 900000));
+      state.code = next === state.code ? String(Number(next) - 1).padStart(6, '0') : next;
+      state.pairing = 'code';
+      state.tabs.phone = 'work';
+      announce('配对码已生成，可以在 iPhone 模拟扫码。');
+    }
+
+    function openReview(ids) {
+      state.job = { ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
+      setWorkTabs();
+      announce(`请在 ${targetName()} 确认接收。`);
+    }
+
+    function savePhoto(id) {
+      library[receiver()].add(id);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone] }));
+      } catch {
+        // Keep the in-memory copy when storage is unavailable.
+      }
+    }
+
+    function advance() {
+      const job = state.job;
+      if (!working()) return;
+      const hadProgressFocus = document.activeElement?.matches('[data-action="interrupt"]');
+      const id = job.ids[job.index];
+      if (library[receiver()].has(id)) job.skipped++;
+      else {
+        savePhoto(id);
+        job.added++;
+      }
+      job.index++;
+      if (job.index === job.ids.length) {
+        job.phase = 'done';
+        announce(`备份完成，新增 ${job.added} 张，已备份 ${job.skipped} 张。`);
+      } else schedule();
+      render();
+      if (job.phase === 'done' && hadProgressFocus) focusControl('#mac-content [data-action="open-receiver"]');
+    }
+
+    function schedule() {
+      const id = state.job.ids[state.job.index];
+      jobTimer = setTimeout(advance, library[receiver()].has(id) ? 370 : 2100);
+    }
+
+    function interrupt(lostAck) {
+      if (!working()) return;
+      clearTimeout(jobTimer);
+      const job = state.job;
+      if (lostAck) savePhoto(job.ids[job.index]);
+      job.phase = 'interrupted';
+      job.lostAck = lostAck;
+      state.pairing = 'offline';
+      state.code = '';
+      setWorkTabs();
+      announce(lostAck ? '模拟确认丢失。照片已保存，发送端仍显示未完成。' : '模拟断网。已完成的照片已保留。');
+    }
+
+    const jumpTargets = {
+      'phone-scan': ['phone', '[data-action="scan"]'],
+      'mac-pair': ['mac', '[data-action="pair"]'],
+      'phone-photos': ['phone', '#phone-body [data-action="select"]'],
+      'phone-accept': ['phone', '[data-action="accept"][data-value="phone"]'],
+      'mac-accept': ['mac', '[data-action="accept"][data-value="mac"]'],
+      'mac-retry': ['mac', '[data-action="replay"]']
+    };
+
+    function showModal(title, content) {
+      byId('modal-title').textContent = title;
+      byId('modal-content').innerHTML = content;
+      modal.showModal();
+    }
+
+    document.body.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-action]');
+      if (!button || button.disabled) return;
+      const name = button.dataset.action;
+      const value = button.dataset.value ?? '';
+      let focus;
+      switch (name) {
+        case 'help':
+          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>选择方向，在 Mac 生成配对码，在 iPhone 模拟扫码，再由 Mac 确认配对。</li><li>在发送端选择样张，点击发送，并在接收端确认本次备份。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>每次备份只有一个方向，源照片始终可选。</p>');
+          return;
+        case 'preview':
+          showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
+          return;
+        case 'direction':
+          if (state.sender === value || directionLocked()) return;
+          state.sender = value;
+          state.selected.clear();
+          state.job = null;
+          setWorkTabs();
+          announce(`备份方向已设为 ${sourceName()} 到 ${targetName()}。`);
+          break;
+        case 'tab': {
+          const [side, tab] = value.split('-');
+          state.tabs[side] = tab;
+          break;
+        }
+        case 'make-code':
+          makeCode();
+          focus = '[data-action="jump"][data-value="phone-scan"]';
+          break;
+        case 'jump': {
+          const [side, selector] = jumpTargets[value];
+          state.tabs[side] = 'work';
+          focus = selector;
+          break;
+        }
+        case 'scan':
+          if (state.pairing !== 'code') return;
+          state.pairing = 'scanned';
+          state.tabs.mac = 'work';
+          announce('模拟扫码完成，请在 Mac 确认配对。');
+          focus = '[data-action="pair"]';
+          break;
+        case 'pair':
+          if (state.pairing !== 'scanned') return;
+          state.pairing = 'paired';
+          state.code = '';
+          announce('设备已配对。');
+          focus = state.job?.phase === 'interrupted' ? '#mac-content [data-action="replay"]'
+            : state.sender === 'phone' ? '[data-action="jump"][data-value="phone-photos"]' : '#mac-content [data-action="select"]';
+          break;
+        case 'select':
+          if (state.selected.has(value)) state.selected.delete(value);
+          else state.selected.add(value);
+          announce(`已选 ${state.selected.size} 张照片。`);
+          break;
+        case 'select-all': {
+          const ids = devices[state.sender].assets;
+          state.selected = state.selected.size === ids.length ? new Set() : new Set(ids);
+          announce(`已选 ${state.selected.size} 张照片。`);
+          break;
+        }
+        case 'replay':
+          openReview(state.job.ids);
+          focus = `[data-action="accept"][data-value="${receiver()}"]`;
+          break;
+        case 'review':
+          openReview(state.selected);
+          focus = `[data-action="accept"][data-value="${receiver()}"]`;
+          break;
+        case 'cancel-review':
+        case 'new-job':
+          if (name === 'new-job') state.selected.clear();
+          state.job = null;
+          setWorkTabs();
+          focus = state.sender === 'phone' ? '#phone-body [data-action="select"]' : '#mac-content [data-action="select"]';
+          break;
+        case 'accept':
+          if (!paired() || state.job?.phase !== 'review' || value !== receiver()) return;
+          state.job.phase = 'running';
+          announce('开始备份。');
+          schedule();
+          focus = '[data-action="interrupt"][data-value=""]';
+          break;
+        case 'interrupt':
+          interrupt(value === 'ack');
+          focus = '[data-action="make-code"]';
+          break;
+        case 'open-receiver':
+          state.tabs[receiver()] = 'library';
+          focus = `[data-action="tab"][data-value="${receiver()}-library"]`;
+          break;
+        default:
+          return;
+      }
+      render();
+      if (focus) focusControl(focus);
+    });
+
+    modal.addEventListener('click', (event) => {
+      if (event.target !== modal) return;
+      const bounds = modal.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right ||
+          event.clientY < bounds.top || event.clientY > bounds.bottom) modal.close();
+    });
+
+    render();
+  </script>
+</body>
+</html>

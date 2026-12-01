@@ -1,0 +1,40 @@
+# Memolight 光影拾记
+
+在同一局域网内手动备份 iPhone 与 Mac 上的照片。每个任务由一台设备发送、另一台设备接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+
+## 体验原型
+
+用浏览器打开 [Prototype/index.html](Prototype/index.html)。原型使用示例照片，支持切换方向、模拟断线、重试备份和查看接收端图库。
+
+## 运行原生 App
+
+1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
+2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
+3. 将设备连到同一局域网。在 Mac 选择备份方向，iPhone 扫描配对码，两端确认方向。
+4. Mac 接收前选择一个本地目录。发送端选好照片并提交本批，接收端确认张数后开始传输。中断后重新配对，发送端可对同一批照片重试。
+
+逐批确认使用新版局域网协议，Mac 与 iPhone 需要同时更新到这一版。
+
+最低版本为 macOS 14 和 iOS 17。构建依赖需要 Swift 6.2 或更新工具链。首版支持 JPEG、HEIC 和 PNG 静态照片。Mac 的备份在选定目录下的 `Memolight` 文件夹，iPhone 的备份在应用内，可查看并通过系统分享导出。
+
+## 代码结构
+
+- `BackupCore` 定义 `PhotoSource`、`PhotoBody` 和 `BackupReceiver`，编排按照片校验与备份。
+- `BackupSources` 实现文件来源和稳定的本地快照。引用 `FilePhotoSource` 时导入此模块。
+- `BackupStorage` 实现文件备份库，负责内容校验、原子提交和去重。
+- `BackupLAN` 封装局域网发现、配对和传输。
+- `Apps` 按入口、备份状态、展示和平台适配组织两个原生目标。
+
+在项目根目录运行 `swift test` 验证共享逻辑。首版产品背景见 [原始设计稿](docs/superpowers/specs/2026-12-01-memolight-local-backup-design.md)。
+
+## 工程规范
+
+| 文档 | 内容 |
+| --- | --- |
+| [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
+| [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与 Memolight 的落地取舍 |
+| [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |
+| [设计规范](docs/design-guidelines.md) | 双端界面、交互状态、视觉样式和验收 |
+| [语言规范](docs/language-guidelines.md) | Swift、浏览器原型和中文界面文案 |
+| [工程约束](AGENTS.md) | 产品边界、模块约束和每次改动的验证要求 |
+| [语言审计](docs/audits/2026-12-01-language-audit.md) | 当前实现差异、证据位置与验证结果 |

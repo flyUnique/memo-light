@@ -1,0 +1,13 @@
+/// The current counts for a single run. Interrupted items remain pending.
+public struct BackupProgress: Equatable, Sendable {
+    public let total: Int
+    public internal(set) var stored = 0
+    public internal(set) var skipped = 0
+    public internal(set) var failures: [String] = []
+    public internal(set) var interrupted = false
+
+    public var pending: Int { total - completed }
+    public var completed: Int { stored + skipped + failures.count }
+
+    public init(total: Int) { self.total = total }
+}
