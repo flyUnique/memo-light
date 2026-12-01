@@ -348,7 +348,7 @@
     }
 
     const state = {
-      pairing: 'offline', code: '', sender: 'phone', selected: new Set(), job: null,
+      pairing: 'offline', approvals: new Set(), code: '', sender: 'phone', selected: new Set(), job: null,
       tabs: { mac: 'work', phone: 'work' }
     };
     let jobTimer;
@@ -382,7 +382,8 @@
           ${devices[side].label}${icon('arrow')}${devices[side === 'phone' ? 'mac' : 'phone'].label}
         </button>
       `).join('');
-      const step = ['running', 'done'].includes(state.job?.phase) ? 3 : paired() ? 2 : 1;
+      const inBatch = state.job && state.job.phase !== 'declined';
+      const step = !paired() ? 1 : inBatch ? 3 : 2;
       const steps = ['配对', '选照片', '备份'].map((label, index) => {
         const position = index + 1;
         const indicator = position < step ? icon('check') : position;
@@ -399,15 +400,16 @@
       let buttons = action('生成配对码', 'make-code', '', 'primary', 'arrow');
       if (phase === 'code') {
         heading = '等待 iPhone 扫码';
-        description = '在 iPhone 点击「模拟扫码」，然后回到 Mac 确认配对。';
+        description = '在 iPhone 点击「模拟扫码」，再在两端确认配对。';
         buttons = action('前往 iPhone', 'jump', 'phone-scan', 'primary', 'arrow') +
           action('刷新配对码', 'make-code', '', 'text-button');
       }
       if (phase === 'scanned') {
-        heading = '确认配对';
-        description = '核对两端的一次性校验码，确认后即可选择照片。';
-        buttons = action('确认配对', 'pair', '', 'primary', 'check') +
-          action('重新生成', 'make-code', '', 'text-button');
+        const confirmed = state.approvals.has('mac');
+        heading = confirmed ? '等待 iPhone 确认' : '确认配对';
+        description = `核对校验码与备份方向：${sourceName()} → ${targetName()}。`;
+        buttons = confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'secondary', 'arrow')
+          : action('确认配对', 'pair', 'mac', 'primary', 'check');
       }
       const ticket = phase === 'offline'
         ? `<span class="qr-placeholder">${icon('qr')}</span><span class="ticket-label">配对码尚未生成</span>`
@@ -431,8 +433,11 @@
         content = phonePanel('扫描配对码', '使用 Mac 上的一次性配对码。', 'scan', action('模拟扫码', 'scan', '', 'primary', 'arrow'));
       }
       if (state.pairing === 'scanned') {
-        content = phonePanel('等待 Mac 确认', `校验码 <strong>${state.code}</strong>`, 'pair',
-          action('前往 Mac', 'jump', 'mac-pair', 'secondary', 'arrow'));
+        const confirmed = state.approvals.has('phone');
+        content = phonePanel(confirmed ? '等待 Mac 确认' : '确认配对',
+          `校验码 <strong>${state.code}</strong> · ${sourceName()} → ${targetName()}`, 'pair',
+          confirmed ? action('前往 Mac 确认', 'jump', 'mac-pair', 'secondary', 'arrow')
+            : action('确认配对', 'pair', 'phone', 'primary', 'check'));
       }
       return content + samplePreview();
     }
@@ -458,7 +463,8 @@
       const selection = side === 'mac'
         ? `<div class="photo-heading"><div><h3>选择 Finder 图片</h3><p>从样张中手动选择这一批静态照片。</p></div>${selectAll}</div>`
         : `<div class="phone-section-title"><h3>选择照片</h3>${selectAll}</div><p>从演示相册中手动多选。</p>`;
-      return `${selection}${photoCards(ids, true)}<div class="${side === 'mac' ? 'action-row' : 'result'}">${send} <span class="hint">${status}</span></div>`;
+      const notice = state.job?.phase === 'declined' ? '<p>接收端已拒绝本批。可以调整选择或重新发送。</p>' : '';
+      return `${notice}${selection}${photoCards(ids, true)}<div class="${side === 'mac' ? 'action-row' : 'result'}">${send} <span class="hint">${status}</span></div>`;
     }
 
     function libraryView(side) {
@@ -474,22 +480,36 @@
       return `<dl class="stats"><div><dt>新增</dt><dd data-count="added">${job.added}</dd></div><div><dt>已备份</dt><dd data-count="skipped">${job.skipped}</dd></div><div><dt>未完成</dt><dd data-count="pending">${job.ids.length - job.index}</dd></div></dl>`;
     }
 
+    function receiveActions(side) {
+      return action('确认接收', 'accept', side, 'primary', 'arrow') +
+        action('拒绝本批', 'decline', side, 'text-button');
+    }
+
+    function replayActions(side) {
+      const retry = state.job.phase === 'interrupted';
+      if (state.sender !== side) {
+        return action(`前往 ${sourceName()}${retry ? ' 重试' : ' 重发'}`, 'jump', `${state.sender}-retry`, 'secondary', 'arrow');
+      }
+      return retry ? action('重试这一批', 'replay', '', 'primary', 'arrow')
+        : action('重发同一批', 'replay', '', 'secondary') + action('再选一批', 'new-job', '', 'text-button');
+    }
+
     function macJob() {
       const job = state.job;
       if (job?.phase === 'review') {
         return `<div class="stage">${titleIcon('folder')}<h3>${sourceName()} → ${targetName()}</h3><p>这一批共 ${job.ids.length} 张照片。请在接收端确认本次单向备份。</p><div class="action-row">${receiver() === 'mac'
-          ? action('确认接收', 'accept', 'mac', 'primary', 'arrow')
-          : action('前往 iPhone 确认', 'jump', 'phone-accept', 'primary', 'arrow')}${action('返回选照片', 'cancel-review', '', 'text-button')}</div></div>`;
+          ? receiveActions('mac')
+          : action('前往 iPhone 确认', 'jump', 'phone-accept', 'primary', 'arrow')}${state.sender === 'mac' ? action('返回选照片', 'cancel-review', '', 'text-button') : ''}</div></div>`;
       }
       if (working()) {
         const name = photos[job.ids[job.index]].name;
         return `<div class="stage"><h3>正在备份照片</h3><p>${sourceName()} → ${targetName()} · ${name}</p><div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>${resultStats()}<div class="action-row">${action('模拟断网', 'interrupt', '', 'secondary', 'wifi')}${action('模拟确认丢失', 'interrupt', 'ack', 'text-button')}</div></div>`;
       }
       if (job?.phase === 'interrupted') {
-        return `<div class="stage">${titleIcon('pair')}<h3>连接恢复，可以重试</h3><p>${job.lostAck ? '接收端已保存当时传输的照片，但发送端没有收到确认。' : '未传完的照片会从头传输，接收端已有的照片会自动跳过。'}</p>${resultStats()}<div class="action-row">${action('重试这一批', 'replay', '', 'primary', 'arrow')}${action('查看接收端备份库', 'open-receiver', '', 'text-button')}</div></div>`;
+        return `<div class="stage">${titleIcon('pair')}<h3>连接恢复，可以重试</h3><p>${job.lostAck ? '接收端已保存当时传输的照片，但发送端没有收到确认。' : '未传完的照片会从头传输，接收端已有的照片会自动跳过。'}</p>${resultStats()}<div class="action-row">${replayActions('mac')}${action('查看接收端备份库', 'open-receiver', '', 'text-button')}</div></div>`;
       }
       if (job?.phase === 'done') {
-        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', 'primary', 'arrow')}${action('重发同一批', 'replay', '', 'secondary')}${action('再选一批', 'new-job', '', 'text-button')}</div></div>`;
+        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', 'primary', 'arrow')}${replayActions('mac')}</div></div>`;
       }
       if (state.sender === 'mac') return `<div class="stage">${photoPicker('mac')}</div>`;
       return `<div class="stage">${titleIcon('photos')}<h3>在 iPhone 选照片</h3><p>Mac 将接收这一批照片。选好后，在 iPhone 点击发送，再回到 Mac 确认接收。</p><div class="action-row">${action('前往 iPhone 选照片', 'jump', 'phone-photos', 'primary', 'arrow')}</div></div>`;
@@ -499,13 +519,14 @@
       const job = state.job;
       if (job?.phase === 'review') {
         return receiver() === 'phone'
-          ? phonePanel('确认接收照片', `Mac 将发送 ${job.ids.length} 张照片。照片保存到应用内备份库。`, 'folder', action('确认接收', 'accept', 'phone', 'primary', 'arrow'))
-          : phonePanel('等待 Mac 确认', `已准备发送 ${job.ids.length} 张照片。`, 'pair', action('前往 Mac 确认', 'jump', 'mac-accept', 'secondary', 'arrow'));
+          ? phonePanel('确认接收照片', `Mac 将发送 ${job.ids.length} 张照片。照片保存到应用内备份库。`, 'folder', receiveActions('phone'))
+          : phonePanel('等待 Mac 确认', `已准备发送 ${job.ids.length} 张照片。`, 'pair',
+            action('前往 Mac 确认', 'jump', 'mac-accept', 'secondary', 'arrow') + action('返回选照片', 'cancel-review', '', 'text-button'));
       }
       if (working()) return phonePanel(state.sender === 'phone' ? '正在发送' : '正在接收', `已处理 ${job.index} / ${job.ids.length} 张照片。请保持应用打开。`, 'wifi');
-      if (job?.phase === 'interrupted') return phonePanel('连接已恢复', '在 Mac 重试这一批照片。', 'pair', action('前往 Mac 重试', 'jump', 'mac-retry', 'secondary', 'arrow'));
+      if (job?.phase === 'interrupted') return phonePanel('连接已恢复', `可以从 ${sourceName()} 重试这一批照片。`, 'pair', replayActions('phone'));
       if (job?.phase === 'done') return phonePanel('备份完成', `新增 ${job.added} 张，已备份 ${job.skipped} 张。照片原件保留在发送端。`, 'check',
-        receiver() === 'phone' ? action('打开 iPhone 备份库', 'open-receiver', '', 'secondary', 'folder') : '');
+        receiver() === 'phone' ? action('打开 iPhone 备份库', 'open-receiver', '', 'secondary', 'folder') : replayActions('phone'));
       if (state.sender === 'phone') return photoPicker('phone');
       return phonePanel('等待 Mac 发送', '在 Mac 选好照片，然后在这里确认接收。', 'photos') + samplePreview();
     }
@@ -551,6 +572,7 @@
       const next = String(100000 + Math.floor(Math.random() * 900000));
       state.code = next === state.code ? String(Number(next) - 1).padStart(6, '0') : next;
       state.pairing = 'code';
+      state.approvals.clear();
       state.tabs.phone = 'work';
       announce('配对码已生成，可以在 iPhone 模拟扫码。');
     }
@@ -609,11 +631,13 @@
 
     const jumpTargets = {
       'phone-scan': ['phone', '[data-action="scan"]'],
-      'mac-pair': ['mac', '[data-action="pair"]'],
+      'phone-pair': ['phone', '[data-action="pair"][data-value="phone"]'],
+      'mac-pair': ['mac', '[data-action="pair"][data-value="mac"]'],
       'phone-photos': ['phone', '#phone-body [data-action="select"]'],
       'phone-accept': ['phone', '[data-action="accept"][data-value="phone"]'],
       'mac-accept': ['mac', '[data-action="accept"][data-value="mac"]'],
-      'mac-retry': ['mac', '[data-action="replay"]']
+      'mac-retry': ['mac', '#mac-content [data-action="replay"]'],
+      'phone-retry': ['phone', '#phone-body [data-action="replay"]']
     };
 
     function showModal(title, content) {
@@ -630,7 +654,7 @@
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>选择方向，在 Mac 生成配对码，在 iPhone 模拟扫码，再由 Mac 确认配对。</li><li>在发送端选择样张，点击发送，并在接收端确认本次备份。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>每次备份只有一个方向，源照片始终可选。</p>');
+          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>选择方向，在 Mac 生成配对码，在 iPhone 模拟扫码，再在两端核对方向并确认配对。</li><li>在发送端选择样张，点击发送，并在接收端确认本次备份。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>每次备份只有一个方向，源照片始终可选。</p>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -638,6 +662,9 @@
         case 'direction':
           if (state.sender === value || directionLocked()) return;
           state.sender = value;
+          state.pairing = 'offline';
+          state.code = '';
+          state.approvals.clear();
           state.selected.clear();
           state.job = null;
           setWorkTabs();
@@ -662,15 +689,22 @@
           if (state.pairing !== 'code') return;
           state.pairing = 'scanned';
           state.tabs.mac = 'work';
-          announce('模拟扫码完成，请在 Mac 确认配对。');
-          focus = '[data-action="pair"]';
+          announce('模拟扫码完成，请在两端核对方向并确认配对。');
+          focus = '[data-action="pair"][data-value="phone"]';
           break;
         case 'pair':
           if (state.pairing !== 'scanned') return;
+          state.approvals.add(value);
+          if (state.approvals.size < 2) {
+            const peer = value === 'phone' ? 'mac' : 'phone';
+            announce(`请在 ${devices[peer].label} 确认配对。`);
+            focus = `[data-action="pair"][data-value="${peer}"]`;
+            break;
+          }
           state.pairing = 'paired';
           state.code = '';
           announce('设备已配对。');
-          focus = state.job?.phase === 'interrupted' ? '#mac-content [data-action="replay"]'
+          focus = state.job?.phase === 'interrupted' ? '[data-action="replay"]'
             : state.sender === 'phone' ? '[data-action="jump"][data-value="phone-photos"]' : '#mac-content [data-action="select"]';
           break;
         case 'select':
@@ -698,6 +732,12 @@
           state.job = null;
           setWorkTabs();
           focus = state.sender === 'phone' ? '#phone-body [data-action="select"]' : '#mac-content [data-action="select"]';
+          break;
+        case 'decline':
+          if (!paired() || state.job?.phase !== 'review' || value !== receiver()) return;
+          state.job.phase = 'declined';
+          announce('接收端已拒绝本批。已保留选片。');
+          focus = '[data-action="review"]';
           break;
         case 'accept':
           if (!paired() || state.job?.phase !== 'review' || value !== receiver()) return;

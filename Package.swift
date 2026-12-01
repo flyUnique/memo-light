@@ -21,9 +21,17 @@ let package = Package(
             "BackupCore",
             .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.macOS]))
         ]),
+        .target(
+            name: "BackupAppModel", dependencies: ["BackupCore", "BackupLAN", "BackupStorage"], path: "Apps/Backup"
+        ),
+        .testTarget(name: "BackupAppModelTests", dependencies: ["BackupAppModel", "BackupCore", "BackupLAN"]),
         .testTarget(name: "BackupCoreTests", dependencies: ["BackupCore"]),
         .testTarget(name: "BackupSourcesTests", dependencies: ["BackupCore", "BackupSources"]),
         .testTarget(name: "BackupStorageTests", dependencies: ["BackupCore", "BackupSources", "BackupStorage"]),
-        .testTarget(name: "BackupLANTests", dependencies: ["BackupCore", "BackupLAN"])
+        .testTarget(name: "BackupLANTests", dependencies: ["BackupCore", "BackupLAN"]),
+        .testTarget(
+            name: "BackupIntegrationTests",
+            dependencies: ["BackupCore", "BackupSources", "BackupStorage", "BackupLAN"]
+        )
     ]
 )

@@ -36,7 +36,12 @@ struct BackupView: View {
             .onChange(of: model.incomingCount) { _, count in
                 if count != nil { section = .work }
             }
-        #if os(iOS)
+        #if os(macOS)
+            .onDisappear { model.closeWindow() }
+        #else
+            .onChange(of: model.isReady) { _, ready in
+                if !ready { showPhotos = false }
+            }
             .quickLookPreview($preview)
             .sheet(isPresented: $showPhotos) {
                 if let assets {
@@ -245,7 +250,7 @@ struct BackupView: View {
             } else {
                 pairing
                 if !model.hasSession {
-                    if let progress = model.progress, progress.interrupted {
+                    if let progress = model.progress, model.sendPhase == .interrupted {
                         BackupCounters(stored: progress.stored, skipped: progress.skipped, pending: progress.pending,
                                        failed: progress.failures.count)
                     }
@@ -257,6 +262,9 @@ struct BackupView: View {
             }
         }
         .buttonBorderShape(.roundedRectangle(radius: 5))
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
     }
 
     private var pairing: some View {
@@ -289,7 +297,7 @@ struct BackupView: View {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = true
-        if picker.runModal() == .OK {
+        if picker.runModal() == .OK, model.isReady, model.isSender, !model.isRunning {
             selectedFiles = picker.urls
             let source = FilePhotoSource(files: selectedFiles)
             model.select(items: source.itemIDs, source: source)
@@ -297,6 +305,7 @@ struct BackupView: View {
         #else
         Task {
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard model.isReady, model.isSender, !model.isRunning else { return }
             guard authorization == .authorized || authorization == .limited else {
                 model.showNotice("请在设置中允许 Memolight 读取照片。")
                 return

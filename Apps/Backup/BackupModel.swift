@@ -7,10 +7,14 @@ import Observation
 @MainActor
 @Observable
 final class BackupModel {
+    enum SendPhase { case selecting, awaitingAcceptance, sending, finished, interrupted }
+
     private(set) var progress: BackupProgress?
     private(set) var incomingProgress: LANBatchUpdate?
     private(set) var incomingCount: Int?
-    private(set) var isAwaitingAcceptance = false
+    private(set) var sendPhase = SendPhase.selecting
+    var isAwaitingAcceptance: Bool { sendPhase == .awaitingAcceptance }
+    var isRunning: Bool { isAwaitingAcceptance || sendPhase == .sending }
     private(set) var records: [BackupRecord] = []
     private(set) var notice: String?
     var pairingCode = ""
@@ -19,20 +23,22 @@ final class BackupModel {
     private(set) var isSender = false
     private(set) var isReady = false
     private(set) var isBusy = false
-    private(set) var isRunning = false
-    private(set) var folder: URL?
+    var folder: URL? { library?.repository.root }
     private var itemIDs: [SourceItemID] = []
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
     #if os(macOS)
     private var host: LANHost?
+    private let preferences: UserDefaults
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+    }
     #endif
     private var session: LANSession?
-    private var repository: FileBackupRepository?
+    private var library: BackupLibraryAccess?
     private var task: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
-    private var scopedFolder: URL?
     private var operation = UUID()
     private var incomingDecision: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
 
@@ -53,8 +59,12 @@ final class BackupModel {
     }
 
     func load() async {
+        if library != nil {
+            await refresh()
+            return
+        }
         #if os(macOS)
-        guard let bookmark = UserDefaults.standard.data(forKey: "backupFolder") else { return }
+        guard let bookmark = preferences.data(forKey: "backupFolder") else { return }
         do {
             var stale = false
             let url = try URL(
@@ -67,11 +77,7 @@ final class BackupModel {
         }
         #else
         do {
-            let base = try FileManager.default.url(
-                for: .applicationSupportDirectory, in: .userDomainMask,
-                appropriateFor: nil, create: true
-            )
-            try setFolder(base)
+            try openAppLibrary()
         } catch {
             report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。")
         }
@@ -81,6 +87,7 @@ final class BackupModel {
 
     #if os(macOS)
     func useBackupFolder(_ base: URL) {
+        guard !isBusy, !isReady, !hasSession || !isSender else { return }
         do {
             try setFolder(base)
             Task { await refresh() }
@@ -88,34 +95,35 @@ final class BackupModel {
             report(error, fallback: "无法打开选定的备份位置。请检查目录权限和剩余空间。")
         }
     }
+    #else
+    private func openAppLibrary() throws {
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        try setFolder(base)
+    }
     #endif
 
     private func setFolder(_ base: URL, saveBookmark: Bool = true) throws {
-        let accessed = base.startAccessingSecurityScopedResource()
-        let location = base.appendingPathComponent("Memolight", isDirectory: true)
-        do {
-            let newRepository = try FileBackupRepository(root: location)
-            #if os(macOS)
-            if saveBookmark {
-                let bookmark = try base.bookmarkData(options: .withSecurityScope)
-                UserDefaults.standard.set(bookmark, forKey: "backupFolder")
-            }
-            #endif
-            scopedFolder?.stopAccessingSecurityScopedResource()
-            scopedFolder = accessed ? base : nil
-            folder = location
-            repository = newRepository
-            records = []
-        } catch {
-            if accessed { base.stopAccessingSecurityScopedResource() }
-            throw error
+        let opened = try BackupLibraryAccess(base: base)
+        #if os(macOS)
+        if saveBookmark {
+            let bookmark = try base.bookmarkData(options: .withSecurityScope)
+            preferences.set(bookmark, forKey: "backupFolder")
         }
+        #endif
+        library = opened
+        records = []
+        notice = nil
     }
 
     func select(items: [SourceItemID], source: any PhotoSource) {
+        guard isSender, isReady, !isRunning else { return }
         self.source = source
         itemIDs = items
         progress = nil
+        sendPhase = .selecting
+        notice = nil
     }
 
     #if os(macOS)
@@ -170,37 +178,44 @@ final class BackupModel {
         }
     }
 
-    private func setSession(_ connection: LANSession) {
+    func setSession(_ connection: LANSession) {
         session = connection
         direction = connection.direction
         isSender = connection.isSender
         isReady = false
         incomingProgress = nil
+        if !connection.isSender || sendPhase != .interrupted {
+            progress = nil
+            sendPhase = .selecting
+        }
         monitor?.cancel()
-        monitor = Task {
+        monitor = Task { [weak self] in
             await connection.waitForDisconnect()
-            guard !Task.isCancelled, session === connection else { return }
-            session = nil
-            isReady = false
-            decideIncoming(false)
-            notice = "连接已结束。可以重新配对后重试。"
+            guard !Task.isCancelled, let self, self.session === connection else { return }
+            self.disconnect()
         }
     }
 
     func approve() {
-        guard let connection = session, !isBusy else { return }
-        if !isSender && repository == nil {
+        guard let connection = session, !isBusy, !isReady else { return }
+        if !isSender && library == nil {
+            #if os(macOS)
             notice = "请先选择一个本地备份文件夹。"
             return
+            #else
+            do { try openAppLibrary() }
+            catch {
+                report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。")
+                return
+            }
+            #endif
         }
-        let local: (any BackupReceiver)? = isSender ? nil : repository.map { library in
-            ObservedReceiver(library: library) { [weak self] in await self?.scheduleRefresh() }
-        }
+        let local = isSender ? nil : library
         notice = nil
         isBusy = true
         let current = UUID()
         operation = current
-        task = Task {
+        task = Task { [self, connection] in
             defer { if operation == current { isBusy = false } }
             do {
                 if let local {
@@ -236,6 +251,8 @@ final class BackupModel {
             return await withCheckedContinuation { continuation in
                 incomingDecision = (id, continuation)
                 incomingCount = count
+                incomingProgress = nil
+                notice = nil
             }
         } onCancel: {
             Task { @MainActor in self.decideIncoming(false, matching: id) }
@@ -252,48 +269,56 @@ final class BackupModel {
     private func updateIncoming(_ update: LANBatchUpdate, on connection: LANSession) {
         guard session === connection else { return }
         incomingProgress = update
-        if update.isFinished { scheduleRefresh() }
+        if update.isFinished { Task { await refresh() } }
     }
 
     func send() {
         guard !isRunning, isReady, isSender, let connection = session, let source, !itemIDs.isEmpty else { return }
-        isRunning = true
-        isAwaitingAcceptance = true
-        notice = nil
         let items = itemIDs
+        progress = BackupProgress(total: items.count)
+        sendPhase = .awaitingAcceptance
+        notice = nil
         task = Task {
-            defer {
-                isAwaitingAcceptance = false
-                isRunning = false
-            }
             do {
                 let accepted = try await connection.beginBatch(count: items.count)
-                isAwaitingAcceptance = false
+                guard session === connection else { return }
                 guard accepted else {
-                    notice = "接收端取消了本次备份。可以重新发送这一批。"
+                    progress = nil
+                    sendPhase = .selecting
+                    notice = "接收端拒绝了本批照片。可以重新发送这一批。"
                     return
                 }
-                progress = nil
+                sendPhase = .sending
                 let result = await BackupRunner().run(items: items, source: source, receiver: connection) { [weak self] update in
-                    await self?.setProgress(update)
+                    await self?.setProgress(update, on: connection)
                 }
-                progress = result
-                if !result.interrupted { try await connection.finishBatch(failed: result.failures.count) }
+                guard session === connection else { return }
+                if result.interrupted {
+                    disconnect()
+                    return
+                }
+                try await connection.finishBatch(failed: result.failures.count)
+                if session === connection { sendPhase = .finished }
             } catch {
-                if !Task.isCancelled {
-                    report(error, fallback: "无法完成这批备份。请检查连接后重试。")
-                }
+                guard session === connection else { return }
+                disconnect()
+                report(error, fallback: "无法完成这批备份。请检查连接后重试。")
             }
         }
     }
 
-    private func setProgress(_ update: BackupProgress) { progress = update }
+    private func setProgress(_ update: BackupProgress, on connection: LANSession) {
+        if session === connection { progress = update }
+    }
 
     func disconnect() {
         operation = UUID()
         task?.cancel()
+        task = nil
         monitor?.cancel()
+        monitor = nil
         decideIncoming(false)
+        if isRunning { sendPhase = .interrupted }
         #if os(macOS)
         let previousHost = host
         host = nil
@@ -303,51 +328,68 @@ final class BackupModel {
         invitation = nil
         isReady = false
         isBusy = false
-        if !isRunning { direction = nil }
+        direction = nil
+        pairingCode = ""
+        notice = previousSession == nil ? nil : "连接已结束。可以重新配对后重试。"
         Task {
             #if os(macOS)
             await previousHost?.cancel()
             #endif
-            await previousSession?.disconnect()
-            await refresh()
+            if let previousSession {
+                await previousSession.disconnect()
+                await refresh()
+            }
         }
     }
 
-    private func scheduleRefresh() {
-        refreshTask?.cancel()
-        refreshTask = Task {
-            do { try await Task.sleep(for: .milliseconds(180)) }
-            catch { return }
-            await refresh()
-        }
+    #if os(macOS)
+    func closeWindow() {
+        disconnect()
+        library = nil
+        records = []
     }
+    #endif
 
     func refresh() async {
-        guard let repository else { return }
+        guard let library else { return }
         do {
-            let inventory = try await repository.list()
-            guard self.repository === repository else { return }
+            let inventory = try await library.repository.list()
+            guard self.library === library else { return }
             records = inventory.records
             if inventory.unreadableCount > 0 {
                 notice = "备份库中有 \(inventory.unreadableCount) 张照片无法读取。其他照片仍可查看。"
             }
         } catch {
+            guard self.library === library else { return }
             report(error, fallback: "无法读取备份库。请检查存储位置和访问权限。")
         }
     }
 }
 
-private struct ObservedReceiver: BackupReceiver {
-    let library: FileBackupRepository
-    let onStored: @Sendable () async -> Void
+// The session may still be finishing a write after its window closes.
+// Keep the folder's security scope alive for every outstanding repository operation.
+private final class BackupLibraryAccess: BackupReceiver {
+    let repository: FileBackupRepository
+    private let scopedBase: URL?
+
+    init(base: URL) throws {
+        let accessed = base.startAccessingSecurityScopedResource()
+        do {
+            repository = try FileBackupRepository(root: base.appendingPathComponent("Memolight", isDirectory: true))
+        } catch {
+            if accessed { base.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+        scopedBase = accessed ? base : nil
+    }
+
+    deinit { scopedBase?.stopAccessingSecurityScopedResource() }
 
     func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence {
-        try await library.probe(photo)
+        try await repository.probe(photo)
     }
 
     func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
-        let result = try await library.commit(photo, body: body)
-        if result == .stored { await onStored() }
-        return result
+        try await repository.commit(photo, body: body)
     }
 }

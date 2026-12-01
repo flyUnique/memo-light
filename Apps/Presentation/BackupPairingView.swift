@@ -51,7 +51,10 @@ struct BackupPairingView: View {
                 Button("连接") { model.join(model.pairingCode) }
                     .disabled(model.pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
             }
-            if model.isBusy { ProgressView("正在连接 Mac…") }
+            if model.isBusy {
+                ProgressView("正在连接 Mac…")
+                Button("取消连接") { model.disconnect() }
+            }
         }
         #endif
     }
@@ -70,13 +73,18 @@ struct BackupPairingView: View {
                     Button("取消") { model.disconnect() }
                 }
             } else {
-                let retry = model.progress?.interrupted == true || model.incomingProgress?.isFinished == false
+                let retry = model.sendPhase == .interrupted || model.incomingProgress?.isFinished == false
                 BackupStageTitle(retry ? "重新连接 iPhone" : "连接你的 iPhone", icon: "link",
                            detail: retry ? "已保存的照片会在重试时跳过。" : "两台设备连到同一局域网后，在 Mac 生成配对码。")
                 Button("生成配对码") { model.startPairing(direction) }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.isBusy)
-                if model.isBusy { ProgressView() }
+                if model.isBusy {
+                    HStack {
+                        ProgressView()
+                        Button("取消") { model.disconnect() }
+                    }
+                }
             }
         }
     }
@@ -119,15 +127,21 @@ struct BackupPairingView: View {
             BackupStageTitle("确认配对", icon: "link", detail: model.direction?.title)
             #if os(macOS)
             if !model.isSender && model.folder == nil {
-                Button("选择保存位置") { chooseFolder() }
+                Button("选择保存位置") { chooseFolder() }.buttonStyle(.borderedProminent)
             }
             #endif
             if model.isBusy {
                 ProgressView("等候另一端确认…")
-            } else {
+            } else if model.isSender || model.folder != nil {
                 Button("确认配对") { model.approve() }
                     .buttonStyle(.borderedProminent)
             }
+            #if os(iOS)
+            if !model.isSender && model.folder == nil {
+                Button("重试打开备份库") { Task { await model.load() } }
+                    .buttonStyle(.borderedProminent)
+            }
+            #endif
             BackupDisconnectButton(model: model)
         }
     }

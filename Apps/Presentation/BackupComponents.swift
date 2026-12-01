@@ -16,7 +16,8 @@ struct BackupDisconnectButton: View {
     let model: BackupModel
 
     var body: some View {
-        Button(model.isRunning ? "中止并断开" : "断开连接") { model.disconnect() }
+        let isTransferring = model.isRunning || model.incomingProgress?.isFinished == false
+        Button(isTransferring ? "中止并断开" : "断开连接") { model.disconnect() }
             .buttonStyle(.borderless)
             .foregroundStyle(BackupPalette.olive)
             .font(.callout)
@@ -70,13 +71,17 @@ struct BackupProgressBar: View {
 }
 
 struct BackupCounters: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let stored: Int
     let skipped: Int
     let pending: Int
     let failed: Int
 
     var body: some View {
-        HStack(spacing: 5) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(spacing: 5))
+        layout {
             countTile("新增", stored)
             countTile("已备份", skipped)
             countTile("未完成", pending)

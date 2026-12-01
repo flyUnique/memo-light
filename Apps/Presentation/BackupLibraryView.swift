@@ -28,7 +28,12 @@ struct BackupLibraryView: View {
             BackupStageTitle("iPhone 备份库", icon: "folder", detail: "照片存储在应用内，可查看或通过系统分享导出。")
             #endif
 
-            if model.records.isEmpty {
+            if model.folder == nil {
+                #if os(iOS)
+                Button("重试打开备份库") { Task { await model.load() } }
+                    .buttonStyle(.borderedProminent)
+                #endif
+            } else if model.records.isEmpty {
                 Text("备份完成的照片会出现在这里。")
                     .font(.callout)
                     .foregroundStyle(.secondary)

@@ -32,13 +32,17 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard preview == nil, !configuring else { return }
+        if preview != nil {
+            if !reported { camera.start() }
+            return
+        }
+        guard !configuring else { return }
         configuring = true
         Task {
             defer { configuring = false }
             let granted = await AVCaptureDevice.requestAccess(for: .video)
-            guard granted else { onError?("请在设置里允许相机权限，或粘贴配对码。"); return }
             guard viewIfLoaded?.window != nil else { return }
+            guard granted else { onError?("请在设置中允许使用相机，或粘贴配对码。"); return }
             configure()
         }
     }
@@ -54,6 +58,10 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         camera.capture.addInput(input)
         camera.capture.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
+        guard output.availableMetadataObjectTypes.contains(.qr) else {
+            onError?("相机无法识别二维码，请粘贴配对码。")
+            return
+        }
         output.metadataObjectTypes = [.qr]
         let layer = AVCaptureVideoPreviewLayer(session: camera.capture)
         layer.videoGravity = .resizeAspectFill
@@ -79,7 +87,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     ) {
         guard let value = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
         Task { @MainActor in
-            guard !reported else { return }
+            guard !reported, viewIfLoaded?.window != nil else { return }
             reported = true
             camera.stop()
             onValue?(value)

@@ -3,16 +3,26 @@ import BackupCore
 import BackupSources
 import Foundation
 import Photos
+import UniformTypeIdentifiers
 
 struct IOSPhotoSource: PhotoSource {
     func prepare(_ item: SourceItemID) async throws -> PreparedPhoto {
+        try Task.checkCancellation()
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [item.value], options: nil)
-        guard let asset = assets.firstObject, !asset.mediaSubtypes.contains(.photoLive),
-              let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo })
-        else { throw BackupError.unsupportedFormat }
+        guard let asset = assets.firstObject else {
+            throw BackupError.rejected("无法访问这张照片。请检查照片权限并重新选择。")
+        }
+        guard asset.mediaType == .image, !asset.mediaSubtypes.contains(.photoLive) else {
+            throw BackupError.unsupportedFormat
+        }
+        guard let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else {
+            throw BackupError.sourceUnavailable
+        }
+        let type = UTType(resource.uniformTypeIdentifier)
+        guard type == .jpeg || type == .heic || type == .png else { throw BackupError.unsupportedFormat }
 
         let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let name = resource.originalFilename
+        let name = displayName(for: resource)
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
         do {
@@ -29,6 +39,13 @@ struct IOSPhotoSource: PhotoSource {
             if error is CancellationError { throw error }
             throw BackupError.sourceUnavailable
         }
+    }
+
+    private func displayName(for resource: PHAssetResource) -> String {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return resource.filename ?? "照片" }
+        #endif
+        return resource.originalFilename
     }
 }
 #endif

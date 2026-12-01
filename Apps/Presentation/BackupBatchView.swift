@@ -22,7 +22,7 @@ struct BackupBatchView: View {
                 BackupStageTitle("等待接收端确认", icon: "tray.and.arrow.up",
                            detail: "已准备发送 \(model.selectionCount) 张照片。")
                 ProgressView()
-            } else if let result = model.progress, model.isRunning || !result.interrupted {
+            } else if let result = model.progress, model.sendPhase == .sending || model.sendPhase == .finished {
                 let resultTitle = result.failures.isEmpty ? "备份完成" : "备份有失败"
                 BackupStageTitle(model.isRunning ? "正在备份照片" : resultTitle, icon: model.isRunning ? "wifi" : "checkmark",
                            detail: model.direction?.title)
@@ -46,7 +46,7 @@ struct BackupBatchView: View {
                 #endif
                 Button(model.selectionCount == 0 ? "选择照片" : "重新选择") { choosePhotos() }
                     .buttonStyle(.bordered)
-                Button(model.progress?.interrupted == true ? "重试这一批" : "发送到 \(recipientName)") { model.send() }
+                Button(model.sendPhase == .interrupted ? "重试这一批" : "发送到 \(recipientName)") { model.send() }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.selectionCount == 0 || model.isRunning)
             }
@@ -59,7 +59,7 @@ struct BackupBatchView: View {
     #if os(macOS)
     private var selectedFilePreview: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            LazyHStack(spacing: 8) {
                 ForEach(selectedFiles, id: \.self) { file in
                     VStack(alignment: .leading, spacing: 4) {
                         PhotoThumbnail(file: file).frame(width: 88, height: 62)
@@ -75,11 +75,14 @@ struct BackupBatchView: View {
         VStack(alignment: .leading, spacing: 13) {
             if let count = model.incomingCount {
                 BackupStageTitle("确认接收照片", icon: "folder",
-                           detail: "\(model.direction == .macToIPhone ? "Mac" : "iPhone") 将发送 \(count) 张照片。")
+                           detail: "\(model.direction?.title ?? "") · 本批共 \(count) 张照片。")
                 HStack {
                     Button("确认接收") { model.decideIncoming(true) }
                         .buttonStyle(.borderedProminent)
-                    Button("拒绝本批") { model.decideIncoming(false) }
+                    Button("拒绝本批") {
+                        model.decideIncoming(false)
+                        model.showNotice("已拒绝本批照片。可以等待发送端重新发送。")
+                    }
                         .buttonStyle(.bordered)
                 }
             } else if let result = model.incomingProgress {
