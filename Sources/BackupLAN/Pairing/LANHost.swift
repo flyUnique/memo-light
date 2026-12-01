@@ -5,212 +5,100 @@ import Network
 
 public actor LANHost {
     public nonisolated let invitation: LANInvitation
-    private let listener: NWListener
-    private let direction: BackupDirection
-    private var candidates: [UUID: Task<Void, Never>] = [:]
-    private var expiry: Task<Void, Never>?
-    private var consumed = false
-    private var stopped = false
-    private var delivered = false
-    private var waiting: CheckedContinuation<LANSession, any Error>?
-    private var result: Result<LANSession, any Error>?
+    private let listener: PairingListener
+    private let port: UInt16
 
-    private init(invitation: LANInvitation, listener: NWListener, direction: BackupDirection) {
+    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16) {
         self.invitation = invitation
         self.listener = listener
-        self.direction = direction
-    }
-
-    deinit {
-        listener.cancel()
-        expiry?.cancel()
-        for task in candidates.values { task.cancel() }
+        self.port = port
     }
 
     public static func start(direction: BackupDirection) async throws -> LANHost {
-        try await start(direction: direction, identity: TLSIdentity.installation(), advertise: true)
+        try await start(direction: direction, route: .localNetwork)
     }
 
+    /// Opens one expiring invitation on the selected channel. Only a relay uses the operator access key.
+    public static func start(
+        direction: BackupDirection, route: BackupAccessRoute, relayAccessKey: String = ""
+    ) async throws -> LANHost {
+        try await start(direction: direction, identity: TLSIdentity.installation(), route: route,
+                        relayAccessKey: relayAccessKey, relayTrustAnchor: nil)
+    }
+
+    static func start(
+        direction: BackupDirection, identity: TLSIdentity, route: BackupAccessRoute,
+        relayAccessKey: String = "", relayTrustAnchor: Data? = nil,
+        resolveTailscale: @Sendable (String) async throws -> String = BackupAccessRoute.tailscaleAddress,
+        tailscaleLoopbackTest: Bool = false
+    ) async throws -> LANHost {
+        var route = try route.validated()
+        let bindAddress: NWEndpoint.Host?
+        switch route {
+        case .localNetwork: bindAddress = nil
+        case .tailscale(let host):
+            let address = try await resolveTailscale(host)
+            guard BackupAccessRoute.isTailscaleIP(address) else { throw LANError.tailscaleUnavailable }
+            // The invitation must identify the address actually bound, even with dual-stack MagicDNS.
+            route = .tailscale(host: address)
+            bindAddress = tailscaleLoopbackTest ? "127.0.0.1" : NWEndpoint.Host(address)
+        case .relay: bindAddress = "127.0.0.1"
+        }
+        return try await start(direction: direction, identity: identity, route: route, bindAddress: bindAddress,
+                               relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
+    }
+
+    // Compatibility for local protocol tests that bind an isolated loopback listener.
     static func start(direction: BackupDirection, identity: TLSIdentity, advertise: Bool) async throws -> LANHost {
+        try await start(direction: direction, identity: identity, route: .localNetwork,
+                        bindAddress: advertise ? nil : "127.0.0.1", relayAccessKey: "", relayTrustAnchor: nil)
+    }
+
+    private static func start(
+        direction: BackupDirection, identity: TLSIdentity, route: BackupAccessRoute, bindAddress: NWEndpoint.Host?,
+        relayAccessKey: String, relayTrustAnchor: Data?
+    ) async throws -> LANHost {
         let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
-        let params = try LANWire.serverParameters(identity: identity.identity)
-        if !advertise {
-            params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let parameters = try LANWire.serverParameters(identity: identity.identity)
+        if let bindAddress {
+            parameters.requiredLocalEndpoint = .hostPort(host: bindAddress, port: .any)
         }
-        let listener = try NWListener(using: params)
-        if advertise {
-            listener.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
+        let socket = try NWListener(using: parameters)
+        if bindAddress == nil {
+            socket.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
         }
-        let host = LANHost(invitation: invitation, listener: listener, direction: direction)
+        let listener = PairingListener(invitation: invitation, listener: socket, direction: direction)
         do {
-            try await host.listen(advertise: advertise)
-            return host
+            let port = try await listener.listen(advertise: bindAddress == nil)
+            let destination: LANInvitation.Destination
+            switch route {
+            case .localNetwork:
+                destination = .bonjour
+            case .tailscale(let host):
+                destination = .tailscale(host: host, port: port)
+            case .relay(let host, let relayPort):
+                let ticket = try LANInvitation.randomKey()
+                guard let localPort = NWEndpoint.Port(rawValue: port) else { throw LANError.networkUnavailable }
+                let localEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: localPort)
+                try await listener.registerRelay(host: host, port: relayPort, ticket: ticket, accessKey: relayAccessKey,
+                                                 localEndpoint: localEndpoint, trustAnchor: relayTrustAnchor)
+                destination = .relay(host: host, port: relayPort, ticket: ticket)
+            }
+            return LANHost(invitation: invitation.addressed(to: destination), listener: listener, port: port)
         } catch {
-            await host.cancel()
+            await listener.cancel()
+            if case .tailscale = route, let error = error as? LANError, error == .networkUnavailable {
+                throw LANError.tailscaleUnavailable
+            }
             throw error
         }
     }
 
     var loopbackEndpoint: NWEndpoint {
-        .hostPort(host: "127.0.0.1", port: listener.port ?? .any)
+        .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any)
     }
 
-    private func listen(advertise: Bool) async throws {
-        let (states, continuation) = AsyncThrowingStream<Void, any Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready where !advertise:
-                continuation.yield(())
-                continuation.finish()
-            case .waiting(.dns(localNetworkPolicyDenied)), .failed:
-                continuation.finish(throwing: LANError.networkUnavailable)
-                Task { await self?.fail(LANError.networkUnavailable) }
-            case .cancelled:
-                continuation.finish(throwing: CancellationError())
-            default:
-                break
-            }
-        }
-        if advertise {
-            let expectedName = invitation.serviceName
-            listener.serviceRegistrationUpdateHandler = { change in
-                if case .add(.service(let name, _, _, _)) = change, name == expectedName {
-                    continuation.yield(())
-                    continuation.finish()
-                }
-            }
-        }
-        listener.newConnectionHandler = { [weak self] connection in
-            Task {
-                guard let self else {
-                    connection.cancel()
-                    return
-                }
-                await self.admit(connection)
-            }
-        }
-        listener.start(queue: DispatchQueue(label: "Memolight.Bonjour"))
-        try await before(LANWire.pairingTimeout) {
-            var iterator = states.makeAsyncIterator()
-            guard try await iterator.next() != nil else { throw CancellationError() }
-        }
-        expiry = Task { [weak self, invitation] in
-            do {
-                try await Task.sleep(for: .seconds(max(0, invitation.expiresAt.timeIntervalSinceNow)))
-                await self?.fail(LANError.invitationExpired)
-            } catch {}
-        }
-    }
-
-    public func accept() async throws -> LANSession {
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            if delivered { throw LANError.invitationUsed }
-            if waiting != nil { throw LANError.sessionBusy }
-            if let result {
-                let session = try result.get()
-                delivered = true
-                self.result = nil
-                return session
-            }
-            return try await withCheckedThrowingContinuation { waiting = $0 }
-        } onCancel: {
-            Task { await self.cancel() }
-        }
-    }
-
-    public func cancel() async {
-        if case .success(let session) = result {
-            result = .failure(CancellationError())
-            await session.disconnect()
-        } else {
-            fail(CancellationError())
-        }
-    }
-
-    private func admit(_ connection: NWConnection) {
-        guard !stopped, !consumed, candidates.count < 8 else {
-            connection.cancel()
-            return
-        }
-        let id = UUID()
-        let wire = LANWire(connection)
-        candidates[id] = Task { [weak self] in
-            do {
-                let request = try await before(.seconds(5)) {
-                    try await wire.start()
-                    return try await wire.receiveControl()
-                }
-                guard let self else {
-                    wire.cancel()
-                    return
-                }
-                try await self.authenticate(request, wire: wire, id: id)
-            } catch {
-                wire.cancel()
-                await self?.removeCandidate(id)
-            }
-        }
-    }
-
-    private func authenticate(_ request: LANMessage, wire: LANWire, id: UUID) async throws {
-        guard !stopped, !consumed else { throw LANError.invitationUsed }
-        guard case .hello(let version, let token) = request else { throw LANError.invalidMessage }
-        guard securelyMatches(invitation.token, token) else {
-            try await wire.send(.rejectedInvitation)
-            throw LANError.authenticationFailed
-        }
-        guard version == LANWire.version else {
-            try await wire.send(.incompatibleVersion)
-            throw LANError.incompatibleVersion
-        }
-        guard invitation.expiresAt > Date() else {
-            try? await wire.send(.expiredInvitation)
-            fail(LANError.invitationExpired)
-            throw LANError.invitationExpired
-        }
-        // The token is consumed atomically before any suspension can admit another connection.
-        consumed = true
-        expiry?.cancel()
-        do {
-            try await wire.send(.accepted(version: version, direction: direction))
-            try Task.checkCancellation()
-            let session = await LANSession.make(wire: wire, direction: direction, isMac: true)
-            guard !stopped else {
-                await session.disconnect()
-                throw CancellationError()
-            }
-            candidates.removeValue(forKey: id)
-            finish(.success(session))
-        } catch {
-            fail(error)
-            throw error
-        }
-    }
-
-    private func removeCandidate(_ id: UUID) {
-        candidates.removeValue(forKey: id)
-    }
-
-    private func fail(_ error: any Error) {
-        guard !stopped else { return }
-        finish(.failure(error))
-    }
-
-    private func finish(_ outcome: Result<LANSession, any Error>) {
-        stopped = true
-        listener.cancel()
-        expiry?.cancel()
-        expiry = nil
-        for task in candidates.values { task.cancel() }
-        candidates.removeAll()
-        if let waiting {
-            self.waiting = nil
-            if case .success = outcome { delivered = true } else { result = outcome }
-            waiting.resume(with: outcome)
-        } else {
-            result = outcome
-        }
-    }
+    public func accept() async throws -> LANSession { try await listener.accept() }
+    public func cancel() async { await listener.cancel() }
 }
 #endif

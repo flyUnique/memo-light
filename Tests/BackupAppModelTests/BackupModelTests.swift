@@ -15,6 +15,52 @@ struct BackupModelTests {
     }
 
     @Test
+    func explicitChannelsRequireValidConnectionSettings() throws {
+        let model = settings.makeModel()
+        #expect(try model.channelForm.route() == .localNetwork)
+        model.channelForm.channel = .tailscale
+        model.startPairing(.iphoneToMac)
+        #expect(!model.isBusy && model.invitation == nil && model.notice != nil)
+        model.channelForm.tailscaleHost = " 100.67.1.2 "
+        #expect(try model.channelForm.route() == .tailscale(host: "100.67.1.2"))
+
+        model.channelForm.channel = .relay
+        model.channelForm.relayHost = "relay.example.com"
+        let testKey = String(repeating: "A0", count: 32)
+        model.channelForm.relayAccessKey = testKey
+        #expect(try model.channelForm.route() == .relay(host: "relay.example.com", port: 443))
+        model.channelForm.relayPort = "70000"
+        #expect(model.channelForm.relayAccessKey.isEmpty)
+        model.startPairing(.iphoneToMac)
+        #expect(model.notice?.contains("TLS 端口") == true)
+        #expect(!model.isBusy && model.activeChannel == nil)
+        model.channelForm.relayPort = "8443"
+        model.channelForm.relayAccessKey = testKey
+        model.channelForm.relayHost = "other.example.com"
+        #expect(model.channelForm.relayAccessKey.isEmpty)
+        model.channelForm.relayAccessKey = testKey
+        model.channelForm.channel = .localNetwork
+        #expect(model.channelForm.relayAccessKey.isEmpty)
+        model.channelForm.channel = .relay
+        model.channelForm.relayAccessKey = testKey
+        model.closeWindow()
+        #expect(model.channelForm.relayAccessKey.isEmpty)
+        #expect(settings.makeModel().channelForm.channel == .localNetwork)
+    }
+
+    @Test
+    func aSessionShowsItsInvitedChannelUntilDisconnect() async throws {
+        let model = settings.makeModel()
+        let (server, peer) = try await connect(direction: .iphoneToMac)
+        model.setSession(server, channel: .relay)
+        #expect(model.activeChannel == .relay && model.isDirectionLocked)
+        #expect(!model.isReady)
+        model.disconnect()
+        #expect(model.activeChannel == nil && !model.isDirectionLocked)
+        try await before(.seconds(5)) { await peer.waitForDisconnect() }
+    }
+
+    @Test
     func disconnectWhileAwaitingApprovalPreservesPendingSelection() async throws {
         let model = settings.makeModel()
         let review = BatchReview()

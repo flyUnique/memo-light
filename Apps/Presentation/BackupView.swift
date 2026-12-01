@@ -164,16 +164,16 @@ struct BackupView: View {
         let label: String
         let color: Color
         if model.isReady {
-            label = "设备已配对"
+            label = model.activeChannel.map { "设备已配对 · \($0.title)" } ?? "设备已配对"
             color = BackupPalette.success
         } else if model.hasSession {
             label = "等待确认配对"
             color = BackupPalette.warning
         } else if model.invitation != nil {
-            label = "等待扫码"
+            label = model.activeChannel == .localNetwork ? "等待扫码" : "等待连接"
             color = BackupPalette.warning
         } else if model.isBusy {
-            label = "正在连接"
+            label = model.activeChannel.map { "正在连接 · \($0.title)" } ?? "正在连接"
             color = BackupPalette.warning
         } else {
             label = "设备未配对"
@@ -255,6 +255,9 @@ struct BackupView: View {
             if model.isReady {
                 batch
             } else {
+                #if os(macOS)
+                if !model.hasSession { WorkspaceAccessPicker(model: model) }
+                #endif
                 pairing
                 if !model.hasSession {
                     if let progress = model.progress, model.sendPhase == .interrupted {

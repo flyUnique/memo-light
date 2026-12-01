@@ -19,6 +19,7 @@ final class BackupModel {
     private(set) var notice: String?
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
+    private(set) var activeChannel: PairingChannel?
     private(set) var direction: BackupDirection?
     private(set) var isSender = false
     private(set) var isReady = false
@@ -31,6 +32,7 @@ final class BackupModel {
     private(set) var preferredDirection = BackupDirection.iphoneToMac
     var isDirectionLocked: Bool { isBusy || hasSession || invitation != nil }
 
+    var channelForm = PairingChannelForm()
     private var host: LANHost?
     private let legacyPreferences: UserDefaults
     private let storeOverride: LocalConfigurationStore?
@@ -58,7 +60,11 @@ final class BackupModel {
 
     private func report(_ error: any Error, fallback: String) {
         if let failure = error as? LANError {
-            notice = failure.errorDescription ?? fallback
+            if let channel = activeChannel, failure == .networkUnavailable || failure == .timedOut {
+                notice = channel.connectionHelp
+            } else {
+                notice = failure.errorDescription ?? fallback
+            }
         } else if let failure = error as? BackupError {
             notice = failure.errorDescription ?? fallback
         } else {
@@ -151,15 +157,26 @@ final class BackupModel {
 
     #if os(macOS)
     func startPairing(_ direction: BackupDirection) {
-        guard !isBusy, !hasSession else { return }
+        guard !isDirectionLocked else { return }
+        let route: BackupAccessRoute
+        do {
+            route = try channelForm.route()
+        } catch {
+            notice = channelForm.guidance ?? "请检查接入渠道设置。"
+            return
+        }
+        let accessKey = channelForm.relayAccessKey
+        let channel = PairingChannel(route)
+        activeChannel = channel
         isBusy = true
         notice = nil
         let current = UUID()
         operation = current
         task = Task {
             defer { if operation == current { isBusy = false } }
+            guard operation == current, !Task.isCancelled else { return }
             do {
-                let newHost = try await LANHost.start(direction: direction)
+                let newHost = try await LANHost.start(direction: direction, route: route, relayAccessKey: accessKey)
                 guard !Task.isCancelled else { await newHost.cancel(); return }
                 host = newHost
                 invitation = newHost.invitation
@@ -168,10 +185,12 @@ final class BackupModel {
                 guard !Task.isCancelled else { await connected.disconnect(); return }
                 host = nil
                 invitation = nil
-                setSession(connected)
+                setSession(connected, channel: channel)
             } catch {
                 guard operation == current, !Task.isCancelled else { return }
-                report(error, fallback: "无法生成配对码。请检查局域网和本地网络权限后重试。")
+                report(error, fallback: channel.connectionHelp)
+                self.direction = nil
+                activeChannel = nil
                 host = nil
                 invitation = nil
             }
@@ -187,22 +206,26 @@ final class BackupModel {
         operation = current
         task = Task {
             defer { if operation == current { isBusy = false } }
+            guard operation == current, !Task.isCancelled else { return }
             do {
                 let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
+                let channel = PairingChannel(invitation.accessRoute)
+                activeChannel = channel
                 let connected = try await LANSession.connect(invitation: invitation)
                 guard !Task.isCancelled else { await connected.disconnect(); return }
-                setSession(connected)
+                setSession(connected, channel: channel)
                 pairingCode = ""
             } catch {
-                if !Task.isCancelled {
-                    report(error, fallback: "无法连接 Mac。请检查局域网和本地网络权限后重试。")
-                }
+                guard operation == current, !Task.isCancelled else { return }
+                report(error, fallback: activeChannel?.connectionHelp ?? "无法连接 Mac，请重新获取配对码。")
+                activeChannel = nil
             }
         }
     }
 
-    func setSession(_ connection: LANSession) {
+    func setSession(_ connection: LANSession, channel: PairingChannel = .localNetwork) {
         session = connection
+        activeChannel = channel
         direction = connection.direction
         isSender = connection.isSender
         isReady = false
@@ -352,6 +375,7 @@ final class BackupModel {
         isReady = false
         isBusy = false
         direction = nil
+        activeChannel = nil
         pairingCode = ""
         notice = previousSession == nil ? nil : "连接已结束。可以重新配对后重试。"
         Task {
@@ -368,6 +392,7 @@ final class BackupModel {
     #if os(macOS)
     func closeWindow() {
         disconnect()
+        channelForm.relayAccessKey = ""
         library = nil
         records = []
     }

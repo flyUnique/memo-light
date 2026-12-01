@@ -2,7 +2,6 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 import BackupCore
-import CoreImage.CIFilterBuiltins
 
 /// Both faces share the taller natural height at the current window width and text size.
 private struct PairingCardLayout: Layout {
@@ -63,8 +62,16 @@ struct BackupPairingView: View {
     #if os(macOS)
     private var macPairing: some View {
         let waiting = model.invitation != nil
-        let instructions = reconnecting ? "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
-            : "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
+        let instructions: String
+        if reconnecting {
+            instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
+        } else {
+            instructions = switch model.channelForm.channel {
+            case .localNetwork: "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
+            case .tailscale: "两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。"
+            case .relay: "通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。"
+            }
+        }
         return PairingCardLayout {
             MemolightHero(
                 title: reconnecting ? "重新连接 iPhone" : "连接你的 iPhone",
@@ -77,6 +84,7 @@ struct BackupPairingView: View {
                     Button { model.startPairing(direction) } label: {
                         Label("生成配对码", systemImage: "qrcode")
                     }
+                    .disabled((try? model.channelForm.route()) == nil)
                 }
             }
             .pairingFace(visible: !waiting)
@@ -109,8 +117,9 @@ struct BackupPairingView: View {
 
     private var invitationControls: some View {
         BackupStageTitle(
-            "等待 iPhone 扫码", icon: "qrcode.viewfinder",
-            detail: "用 iPhone 上的 Memolight 扫码，然后在两端确认备份方向。"
+            model.channelForm.channel == .localNetwork ? "等待 iPhone 扫码" : "等待 iPhone 连接",
+            icon: "qrcode.viewfinder",
+            detail: "用 iPhone 扫描或粘贴配对码，然后在两端确认备份方向。"
         ) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { invitationActions }
@@ -178,29 +187,8 @@ struct BackupPairingView: View {
     }
 
     private var ticket: some View {
-        let codeSide = 160
-        return VStack(spacing: 10) {
-            ZStack {
-                if let invitation = model.invitation {
-                    if let image = pairingImage(invitation.qrPayload) {
-                        let side = CGFloat(image.width * max(1, codeSide / image.width))
-                        Image(decorative: image, scale: 1, orientation: .up)
-                            .interpolation(.none)
-                            .resizable()
-                            .frame(width: side, height: side)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Memolight 配对二维码")
-                    } else {
-                        Text("二维码无法显示，请复制配对码。")
-                            .font(.callout)
-                            .foregroundStyle(.black)
-                    }
-                }
-            }
-            .frame(width: CGFloat(codeSide), height: CGFloat(codeSide))
-            .padding(16)
-            .background(.white, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.black.opacity(0.07)) }
+        VStack(spacing: 10) {
+            PairingCodeImage(payload: model.invitation?.qrPayload)
             HStack(spacing: 5) {
                 Image(systemName: "timer").accessibilityHidden(true)
                 Text("有效期")
@@ -217,19 +205,13 @@ struct BackupPairingView: View {
         }
     }
 
-    private func pairingImage(_ code: String) -> CGImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(code.utf8)
-        guard let output = filter.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
-    }
     #else
     private var phonePairing: some View {
         VStack(alignment: .leading, spacing: 12) {
             MemolightHero(
                 title: reconnecting ? "重新连接 Mac" : "连接你的 Mac",
-                detail: reconnecting ? "扫描 Mac 上的新配对码，继续备份已选照片。"
-                    : "在同一局域网中，扫描 Memolight 在 Mac 上生成的配对码。"
+                detail: reconnecting ? "扫描或粘贴 Mac 上的新配对码，继续备份已选照片。"
+                    : "扫描或粘贴 Mac 生成的配对码，自动识别接入渠道。"
             ) {
                 if model.isBusy {
                     Button("取消连接") { model.disconnect() }
@@ -281,6 +263,9 @@ struct BackupPairingView: View {
                 "确认配对", icon: "link",
                 detail: "核对两端的备份方向后，确认本次连接。"
             )
+            if let channel = model.activeChannel {
+                Text("接入渠道 · \(channel.title)").font(.subheadline)
+            }
             if let direction = model.direction {
                 Label(direction.title, systemImage: "arrow.right")
                     .font(.headline)

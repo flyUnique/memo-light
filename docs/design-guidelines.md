@@ -1,12 +1,14 @@
 # Memolight（光影拾记）设计规范
 
-Memolight 用于在同一局域网内手动备份 Mac 与 iPhone 的照片。每次只选一个发送方向，由接收端确认本批后开始。源照片和完成的副本始终保留。同一接收库按文件内容去重，重试时已有副本计入「已备份」。
+Memolight 用于在 Mac 与 iPhone 之间手动备份照片，支持局域网和远程连接。每次只选一个发送方向，由接收端确认本批后开始。源照片和完成的副本始终保留。同一接收库按文件内容去重，重试时已有副本计入「已备份」。
 
 尺寸和颜色表描述现有实现，验收表描述维护目标。 [SwiftUI 界面](../Apps/Presentation/BackupView.swift) · [原生照片选择](../Apps/Presentation/PhotoSelectionView.swift) · [扫码](../Apps/Platform/PairingScanner.swift) · [浏览器原型](../Prototype/index.html) · [语言规范](language-guidelines.md)
 
 ## 导航与主操作
 
 Mac 侧栏提供「工作台」和「备份库」。工作台右侧优先呈现当前任务，下方显示备份方向和接收位置。未配对时，摄影主卡提供「生成配对码」。邀请有效时显示可扫描的白底二维码。图库以实际接收的照片为主，画布、文字和表面随系统外观切换。
+
+配对前在 Mac 的「接入渠道」选择局域网、Tailscale 或公网中继，默认局域网。只显示所选渠道需要的输入。公网中继的访问密钥使用遮蔽输入，服务器地址或端口变化时清空密钥。生成邀请后锁定渠道和设置，取消后可重新选择。iPhone 扫描或粘贴邀请后在确认页显示渠道名称，连接期间可查看当前渠道。远程邀请支持异地粘贴，等待时显示「等待 iPhone 连接」。
 
 参考 CleanMyMac 对导航与阶段性任务的处理，以及 Apple 对侧栏、窄窗口和标签栏的建议。Memolight 的导航只容纳两个目的地，摄影素材和界面标记使用自己的视觉语言。 [MacPaw 的改版介绍](https://macpaw.com/news/introducing-new-cleanmymac) · [Apple 侧栏指南](https://developer.apple.com/design/human-interface-guidelines/sidebars)
 

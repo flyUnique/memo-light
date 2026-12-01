@@ -7,7 +7,8 @@
 | 原生 App | Swift 6 语言模式、SwiftUI、Observation | 共享备份状态和大部分界面逻辑。Mac 工作台与 iPhone 导航按各自平台呈现，系统权限和选择器由平台代码处理。 |
 | 工程与模块 | `Memolight.xcodeproj` 和仓库内的 Swift Package | Xcode 管理两个应用目标的打包、签名与权限。SwiftPM 管理核心、来源、仓储、局域网模块及各自测试。 |
 | 照片来源 | iPhone 用 PhotoKit 读取授权的本地原件。Mac 用 `NSOpenPanel` 和文件 URL | 通过平台选择器取得用户授权。封装为 `PhotoSource`，现有备份流程可继续支持新的来源。 |
-| 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | Mac 广播局域网服务，iPhone 通过一次性二维码定位并验证对端。同一条连接支持任一备份方向。 |
+| 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | 按邀请通过 Bonjour、Tailscale 地址或公网中继定位 Mac，iPhone 在每条渠道上校验设备证书。同一条连接支持任一备份方向。 |
+| 公网中继 | Python 标准库 asyncio 和 ssl | 独立进程管理有时效的会话并按块转发。端侧验证中继证书，设备间 TLS 在转发通道内独立建立。[部署指南](../Relay/README.md) |
 | 局域网身份 | Security、Swift Certificates 的 `X509`、应用沙盒文件 | Mac 将 P-256 私钥和自签证书保存在仅属主可读写的本地文件中，建立连接时载入内存。iPhone 校验本次二维码中的证书指纹。 |
 | 本机配置 | Apple SDK 自带的 SQLite，通过 Swift 的 `SQLite3` 模块访问 | Mac 将目录授权书签与上次选择的方向交给 `LocalConfigurationStore` 管理。事务用于导入旧值和提交更新。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) |
 | 校验和存储 | CryptoKit SHA-256，ImageIO/Uniform Type Identifiers，Foundation 文件 API，Darwin 独占重命名 | 保留原始字节并按内容去重。单张照片及其元数据在同一卷上一次提交，存储格式可独立演进。 |
@@ -22,7 +23,7 @@
 | 决策 | 选用的方案 | 当前取舍 |
 | --- | --- | --- |
 | 原生双端 | SwiftUI 搭配平台 API | 两端共享协议和领域逻辑。相机、照片、Finder 和目录授权留在平台边界，便于逐端验证。 |
-| 文件传输 | 局域网直传 | 两台设备需同时在同一局域网。CloudKit 中转适用于错开在线时间，留到有明确需求时评估。 |
+| 文件传输 | 局域网、Tailscale、自建公网中继 | 局域网默认使用 Bonjour。Tailscale 借助用户已有的虚拟网络，公网中继由两端主动连接。三条渠道都要求两台设备同时在线。 |
 | 照片备份库 | 按内容摘要组织文件和 JSON 元数据 | 可用 Finder 检查原件，索引可重建。未来需要跨照片查询时可从已提交的文件生成索引。 |
 | 重试 | 以单张照片为单位重新查询、传输或跳过 | 断线后的未完成照片从头发送。当前把长度、摘要和接收端发布作为一致性条件。 |
 | 会话帧 | 限长控制消息加二进制块 | 状态和错误可单独验证。维护会话协议版本，并用协议测试固定互操作和拒绝行为。 |
@@ -39,6 +40,8 @@
 ```bash
 swift test
 MEMOLIGHT_TEST_BONJOUR=1 swift test
+python3 -B -m unittest discover -s Relay -v
+scripts/test-relay.sh
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight Mac' -destination 'platform=macOS' build
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

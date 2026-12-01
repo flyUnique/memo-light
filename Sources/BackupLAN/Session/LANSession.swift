@@ -7,6 +7,7 @@ public actor LANSession: BackupReceiver {
     public nonisolated let direction: BackupDirection
     public nonisolated let isSender: Bool
     private let wire: LANWire
+    private let tunnel: RelayTunnel?
     private var approvalReader: Task<PeerApproval, any Error>?
     private var sessionReader: Task<Void, Never>?
     private var approving = false
@@ -18,20 +19,22 @@ public actor LANSession: BackupReceiver {
     private var replyChannel: AsyncStream<LANMessage>.Continuation?
     private var disconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    private init(wire: LANWire, direction: BackupDirection, isMac: Bool) {
+    private init(wire: LANWire, direction: BackupDirection, isMac: Bool, tunnel: RelayTunnel?) {
+        self.tunnel = tunnel
         self.wire = wire
         self.direction = direction
         isSender = (direction == .macToIPhone) == isMac
     }
 
     deinit {
+        tunnel?.cancel()
         wire.cancel()
         approvalReader?.cancel()
         sessionReader?.cancel()
     }
 
-    static func make(wire: LANWire, direction: BackupDirection, isMac: Bool) async -> LANSession {
-        let session = LANSession(wire: wire, direction: direction, isMac: isMac)
+    static func make(wire: LANWire, direction: BackupDirection, isMac: Bool, tunnel: RelayTunnel? = nil) async -> LANSession {
+        let session = LANSession(wire: wire, direction: direction, isMac: isMac, tunnel: tunnel)
         await session.readApproval()
         return session
     }
@@ -124,6 +127,7 @@ public actor LANSession: BackupReceiver {
     public func disconnect() {
         guard !disconnected else { return }
         disconnected = true
+        tunnel?.cancel()
         wire.cancel()
         approvalReader?.cancel()
         approvalReader = nil

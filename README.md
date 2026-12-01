@@ -1,6 +1,6 @@
 # Memolight 光影拾记
 
-在同一局域网内手动备份 iPhone 与 Mac 上的照片。每个任务由一台设备发送、另一台设备接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 iPhone 与 Mac 之间手动备份照片，可通过局域网、Tailscale 或自建公网中继连接。每个任务由一台设备发送、另一台设备接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
 ## 界面与交互原型
 
@@ -14,10 +14,18 @@ Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPho
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
 2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
-3. 将设备连到同一局域网。在 Mac 选择备份方向，iPhone 扫描配对码，两端确认方向。
+3. 在 Mac 选择接入渠道和备份方向，点击「生成配对码」。iPhone 扫描或粘贴完整配对码，自动识别渠道。两端核对并确认方向。
 4. Mac 接收前选择一个本地目录。发送端选好照片并提交本批，接收端确认张数后开始传输。传输期间请保持两端应用打开。中断后重新配对，发送端可对同一批照片重试。
 
-在本机体验发行版时，打开本次打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「备份方向」和「生成配对码」。两端均使用局域网协议 v2 完成逐批确认。
+| 接入渠道 | 使用条件 | Mac 上填写 |
+| --- | --- | --- |
+| 局域网 | 两台设备在同一局域网，允许 Bonjour 发现 | 默认选项，直接生成配对码 |
+| Tailscale | 两端已登录可互访的 Tailscale 网络，访问策略允许 iPhone 连接 Mac 的监听端口 | 此 Mac 的 Tailscale IPv4、IPv6 或以 `.ts.net` 结尾的完整 MagicDNS 名称 |
+| 公网中继 | 两端可访问已部署的 Memolight 中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
+
+三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。Mac 创建新窗口时从局域网开始，远程连接设置只用于当前窗口。局域网邀请继续兼容原版客户端，远程邀请需要两端均升级。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
+
+在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「接入渠道」「备份方向」和「生成配对码」。
 
 Mac 会记住上次选择的备份方向和已授权的接收目录。首次默认从 iPhone 备份到 Mac。升级时，已有的目录授权会自动迁入本机 SQLite 配置库。
 
@@ -48,7 +56,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 - `BackupCore` 定义 `PhotoSource`、`PhotoBody` 和 `BackupReceiver`，编排按照片校验与备份。
 - `BackupSources` 实现文件来源和稳定的本地快照。引用 `FilePhotoSource` 时导入此模块。
 - `BackupStorage` 负责照片库的内容校验、原子提交和去重，并通过独立接口管理本机 SQLite 配置。
-- `BackupLAN` 封装局域网发现、配对和传输。
+- `BackupLAN` 封装渠道寻址、加密连接、配对与传输。`Relay/` 提供可独立部署的临时中继服务。
 - `Apps` 按入口、备份状态、展示和平台适配组织两个原生目标。
 
 在项目根目录运行 `swift test` 验证共享逻辑。各端构建与测试命令见[技术选型](docs/technology.md#验证入口)。
