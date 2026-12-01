@@ -29,9 +29,10 @@ final class BackupModel {
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
     #if os(macOS)
-    var areSettingsLocked: Bool { isBusy || hasSession || invitation != nil }
+    private var connectionInProgress: Bool { isBusy || hasSession || invitation != nil }
 
-    private(set) var channelForm = PairingChannelForm()
+    private(set) var selectedChannel = PairingChannel.localNetwork
+    private var savedParameters = PairingChannelForm()
     var settingsDraft = PairingChannelForm() {
         didSet { if oldValue != settingsDraft { settingsFeedback = nil } }
     }
@@ -43,8 +44,8 @@ final class BackupModel {
     var hasSettingsChanges: Bool {
         settingsDraft != (draftBaseline.map(PairingChannelForm.init) ?? PairingChannelForm())
     }
-    var inactiveProfileGuidance: String? {
-        guard let baseline = draftBaseline, settingsDraft.guidance == nil else { return nil }
+    var settingsValidationMessage: String? {
+        guard let baseline = draftBaseline else { return nil }
         do {
             _ = try settingsDraft.settings(updating: baseline.connectionSettings)
             return nil
@@ -52,17 +53,27 @@ final class BackupModel {
             return (error as? LocalizedError)?.errorDescription
         }
     }
+    var pairingGuidance: String? {
+        guard (try? savedParameters.route(for: selectedChannel)) == nil else { return nil }
+        if selectedChannel == .relay && relayKeyUnavailable {
+            return "无法读取已保存的中继访问密钥。请到设置中重新输入密钥。"
+        }
+        return "请先在设置中补全\(selectedChannel.title)参数。"
+    }
 
     private var host: LANHost?
     private let legacyPreferences: UserDefaults
     private let storeOverride: LocalConfigurationStore?
+    private let startHost: @Sendable (BackupAccessRoute, String) async throws -> LANHost
     private var configurationStore: LocalConfigurationStore {
         get throws { try storeOverride ?? .applicationStore() }
     }
 
-    init(configurationStore: LocalConfigurationStore? = nil, legacyPreferences: UserDefaults = .standard) {
+    init(configurationStore: LocalConfigurationStore? = nil, legacyPreferences: UserDefaults = .standard,
+         startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) {
         storeOverride = configurationStore
         self.legacyPreferences = legacyPreferences
+        self.startHost = startHost
     }
     #endif
     private var session: LANSession?
@@ -118,20 +129,19 @@ final class BackupModel {
         if !stale { currentBookmark = bookmark }
     }
 
-    // During an active session, keep using the connection settings reviewed at pairing.
     private func readPreferences(discardDraft: Bool = false) throws {
         let legacy = legacyPreferences.data(forKey: "backupFolder")
         let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
         if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
-        guard !areSettingsLocked else { return }
-
         let keepDraft = hasSettingsChanges && !discardDraft
-        channelForm = PairingChannelForm(configuration)
+        savedParameters = PairingChannelForm(configuration)
         relayKeyUnavailable = configuration.relayKeyUnavailable
         if !keepDraft {
             draftBaseline = configuration
-            settingsDraft = channelForm
+            settingsDraft = savedParameters
         }
+        // Receive authorization stays with the current session until it ends.
+        guard !connectionInProgress else { return }
         if let bookmark = configuration.folderBookmark, library == nil || currentBookmark != bookmark {
             do {
                 try restoreFolder(bookmark)
@@ -147,7 +157,6 @@ final class BackupModel {
     }
 
     func openSettings(discardDraft: Bool = false) {
-        guard !areSettingsLocked else { return }
         do {
             try readPreferences(discardDraft: discardDraft)
             settingsFeedback = nil
@@ -157,7 +166,6 @@ final class BackupModel {
     }
 
     func saveSettings() {
-        guard !areSettingsLocked else { return }
         do {
             guard let baseline = draftBaseline else {
                 throw BackupError.storage("无法读取本机配置，请重新打开设置。")
@@ -166,13 +174,12 @@ final class BackupModel {
             try configurationStore.setBackupPreferences(connectionSettings: settings, replacing: baseline)
             try readPreferences(discardDraft: true)
             settingsFeedback = "设置已保存。"
-            notice = nil
         } catch {
             settingsFeedback = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
         }
     }
 
-    var canChooseFolder: Bool { !areSettingsLocked || (incomingCount != nil && library == nil) }
+    var canChooseFolder: Bool { !connectionInProgress || (incomingCount != nil && library == nil) }
 
     func useBackupFolder(_ base: URL) {
         guard canChooseFolder else { return }
@@ -219,24 +226,34 @@ final class BackupModel {
     }
 
     #if os(macOS)
+    func selectChannel(_ channel: PairingChannel) {
+        guard channel != selectedChannel else { return }
+        selectedChannel = channel
+        // An accepted connection owns its transport. A pending invitation can be withdrawn immediately.
+        if !hasSession {
+            if connectionInProgress { disconnect() }
+            notice = nil
+        }
+        do { try readPreferences() }
+        catch { report(error, fallback: "无法读取本机设置，请重新打开设置。") }
+    }
+
     func startPairing() {
-        guard !areSettingsLocked else { return }
+        guard !connectionInProgress else { return }
+        let channel = selectedChannel
         let route: BackupAccessRoute
-        let previous = channelForm
-        let previousBookmark = currentBookmark
         do {
             try readPreferences()
-            guard previous == channelForm, previousBookmark == currentBookmark else {
-                notice = "设置已更新，请核对工作台后再生成配对码。"
+            if let pairingGuidance {
+                notice = pairingGuidance
                 return
             }
-            route = try channelForm.route()
+            route = try savedParameters.route(for: channel)
         } catch {
-            report(error, fallback: channelForm.guidance ?? "请在设置中检查接入渠道。")
+            report(error, fallback: "请在设置中检查接入参数。")
             return
         }
-        let accessKey = channelForm.relayAccessKey
-        let channel = PairingChannel(route)
+        let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
         activeChannel = channel
         isBusy = true
         notice = nil
@@ -246,12 +263,12 @@ final class BackupModel {
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
-                let newHost = try await LANHost.start(route: route, relayAccessKey: accessKey)
-                guard !Task.isCancelled else { await newHost.cancel(); return }
+                let newHost = try await startHost(route, accessKey)
+                guard operation == current, !Task.isCancelled else { await newHost.cancel(); return }
                 host = newHost
                 invitation = newHost.invitation
                 let connected = try await newHost.accept()
-                guard !Task.isCancelled else { await connected.disconnect(); return }
+                guard operation == current, !Task.isCancelled else { await connected.disconnect(); return }
                 host = nil
                 invitation = nil
                 setSession(connected, channel: channel)
@@ -280,7 +297,7 @@ final class BackupModel {
                 let channel = PairingChannel(invitation.accessRoute)
                 activeChannel = channel
                 let connected = try await LANSession.connect(invitation: invitation)
-                guard !Task.isCancelled else { await connected.disconnect(); return }
+                guard operation == current, !Task.isCancelled else { await connected.disconnect(); return }
                 setSession(connected, channel: channel)
                 pairingCode = ""
             } catch {
@@ -479,7 +496,8 @@ final class BackupModel {
         currentBookmark = nil
         relayKeyUnavailable = false
         settingsDraft = PairingChannelForm()
-        channelForm = PairingChannelForm()
+        savedParameters = PairingChannelForm()
+        selectedChannel = .localNetwork
         library = nil
         records = []
     }

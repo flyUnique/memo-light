@@ -16,18 +16,17 @@ struct BackupModelTests {
     }
 
     @Test
-    func savedProfilesSurviveChannelChangesAndRestart() async throws {
+    func profileParametersSurviveRestartButTheChannelBelongsToEachWindow() async throws {
         let model = settings.makeModel()
         await model.load()
-        #expect(try model.channelForm.route() == .localNetwork)
-        model.settingsDraft.channel = .tailscale
-        model.saveSettings()
-        #expect(model.settingsFeedback != nil && model.channelForm.channel == .localNetwork)
+        #expect(model.selectedChannel == .localNetwork && model.pairingGuidance == nil)
+        model.selectChannel(.tailscale)
+        #expect(model.pairingGuidance?.contains("Tailscale") == true)
+        model.startPairing()
+        #expect(model.invitation == nil && !model.isBusy)
         model.settingsDraft.tailscaleHost = " 100.67.1.2 "
         model.saveSettings()
-        #expect(try model.channelForm.route() == .tailscale(host: "100.67.1.2"))
-
-        model.settingsDraft.channel = .relay
+        #expect(model.selectedChannel == .tailscale && model.pairingGuidance == nil)
         model.settingsDraft.relayHost = "relay.example.com"
         let testKey = String(repeating: "A0", count: 32)
         model.settingsDraft.relayAccessKey = testKey
@@ -35,64 +34,58 @@ struct BackupModelTests {
         #expect(model.hasSettingsChanges)
         model.saveSettings()
         #expect(!model.hasSettingsChanges && model.settingsFeedback == "设置已保存。")
-
+        model.selectChannel(.relay)
+        #expect(model.pairingGuidance == nil && !model.hasSettingsChanges)
         model.settingsDraft.relayPort = "70000"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
         model.saveSettings()
         #expect(model.settingsFeedback?.contains("TLS 端口") == true)
-        #expect(try model.channelForm.route() == .relay(host: "relay.example.com", port: 443))
+        #expect(model.pairingGuidance == nil)
         model.openSettings(discardDraft: true)
         model.settingsDraft.relayHost = "other.example.com"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
         model.openSettings(discardDraft: true)
-        model.settingsDraft.channel = .localNetwork
-        model.saveSettings()
-        model.closeWindow()
-        #expect(model.channelForm.relayAccessKey.isEmpty)
 
         let reopened = settings.makeModel()
         await reopened.load()
-        #expect(reopened.channelForm.channel == .localNetwork)
-        reopened.settingsDraft.channel = .relay
-        #expect(try reopened.settingsDraft.route() == .relay(host: "relay.example.com", port: 443))
+        #expect(reopened.selectedChannel == .localNetwork && model.selectedChannel == .relay)
+        #expect(try reopened.settingsDraft.route(for: .relay) == .relay(host: "relay.example.com", port: 443))
         #expect(reopened.settingsDraft.relayAccessKey == testKey)
-        reopened.settingsDraft.channel = .tailscale
-        #expect(try reopened.settingsDraft.route() == .tailscale(host: "100.67.1.2"))
+        #expect(try reopened.settingsDraft.route(for: .tailscale) == .tailscale(host: "100.67.1.2"))
+        model.closeWindow()
+        #expect(model.selectedChannel == .localNetwork && model.settingsDraft.relayAccessKey.isEmpty)
     }
 
     @Test
-    func oneSaveCommitsEditsToBothRemoteProfilesWithLocalNetworkSelected() async throws {
+    func bothRemoteProfilesAreOptionalAndPartialEditsNeverOverwriteValidParameters() async throws {
         let model = settings.makeModel()
         await model.load()
-        model.settingsDraft.channel = .tailscale
         model.settingsDraft.tailscaleHost = "mac.test.ts.net"
-        model.settingsDraft.channel = .relay
         model.settingsDraft.relayHost = "relay.example.com"
         model.settingsDraft.relayPort = "8443"
         let key = String(repeating: "b3", count: 32)
         model.settingsDraft.relayAccessKey = key
-        model.settingsDraft.channel = .localNetwork
-        #expect(model.inactiveProfileGuidance == nil)
+        #expect(model.settingsValidationMessage == nil)
         model.saveSettings()
         let reopened = settings.makeModel()
         await reopened.load()
-        #expect(reopened.channelForm.channel == .localNetwork)
-        #expect(reopened.channelForm.tailscaleHost == "mac.test.ts.net")
-        #expect(reopened.channelForm.relayHost == "relay.example.com")
-        #expect(reopened.channelForm.relayPort == "8443")
-        #expect(reopened.channelForm.relayAccessKey == key)
-
-        reopened.settingsDraft.channel = .relay
+        #expect(reopened.settingsDraft == model.settingsDraft)
         reopened.settingsDraft.relayHost = "new.example.com"
-        reopened.settingsDraft.channel = .tailscale
-        #expect(reopened.inactiveProfileGuidance?.contains("公网中继") == true)
+        #expect(reopened.settingsValidationMessage?.contains("密钥") == true)
         reopened.saveSettings()
-        #expect(reopened.settingsFeedback?.contains("公网中继") == true)
-        #expect(reopened.channelForm.channel == .localNetwork)
-        #expect(reopened.settingsDraft.relayHost == "new.example.com" && reopened.settingsDraft.relayAccessKey.isEmpty)
+        #expect(reopened.settingsFeedback?.contains("密钥") == true)
         let unchanged = settings.makeModel()
         await unchanged.load()
-        #expect(unchanged.channelForm == model.channelForm)
+        #expect(unchanged.settingsDraft == model.settingsDraft)
+        reopened.settingsDraft.tailscaleHost = ""
+        reopened.settingsDraft.relayHost = ""
+        reopened.saveSettings()
+        #expect(reopened.settingsDraft == PairingChannelForm() && !reopened.hasSettingsChanges)
+        reopened.settingsDraft.relayPort = "8123"
+        #expect(reopened.settingsValidationMessage != nil)
+        reopened.settingsDraft.relayPort = ""
+        reopened.saveSettings()
+        #expect(reopened.settingsDraft.relayPort == "443")
     }
 
     @Test
@@ -100,7 +93,6 @@ struct BackupModelTests {
         let first = settings.makeModel()
         await first.load()
         first.useBackupFolder(settings.directory)
-        first.settingsDraft.channel = .relay
         first.settingsDraft.relayHost = "relay.example.com"
         first.settingsDraft.relayAccessKey = String(repeating: "19", count: 32)
         first.saveSettings()
@@ -110,16 +102,19 @@ struct BackupModelTests {
         await restored.load()
         #expect(restored.relayKeyUnavailable)
         #expect(restored.folder?.resolvingSymlinksInPath() == first.folder?.resolvingSymlinksInPath())
-        #expect(restored.channelForm.relayAccessKey.isEmpty)
-        #expect(restored.settingsDraft.relayHost == "relay.example.com")
-        restored.settingsDraft.channel = .localNetwork
+        restored.selectChannel(.relay)
+        #expect(restored.pairingGuidance?.contains("密钥") == true)
+        restored.settingsDraft.tailscaleHost = "other.ts.net"
+        #expect(restored.settingsValidationMessage == nil)
         restored.saveSettings()
-        #expect(try restored.channelForm.route() == .localNetwork)
-        restored.settingsDraft.channel = .relay
+        #expect(restored.relayKeyUnavailable)
+        restored.selectChannel(.localNetwork)
+        #expect(restored.pairingGuidance == nil)
         restored.settingsDraft.relayAccessKey = String(repeating: "2b", count: 32)
         restored.saveSettings()
         #expect(!restored.relayKeyUnavailable)
-        #expect(try restored.channelForm.route() == .relay(host: "relay.example.com", port: 443))
+        restored.selectChannel(.relay)
+        #expect(restored.pairingGuidance == nil)
     }
 
     @Test
@@ -129,44 +124,134 @@ struct BackupModelTests {
         await first.load()
         await second.load()
         second.settingsDraft.tailscaleHost = "100.70.2.3"
-        first.settingsDraft.channel = .tailscale
         first.settingsDraft.tailscaleHost = "100.69.1.2"
         first.saveSettings()
-
+        second.selectChannel(.tailscale)
         second.openSettings()
         #expect(second.hasSettingsChanges)
         second.saveSettings()
         #expect(second.settingsFeedback?.contains("窗口") == true)
         second.openSettings(discardDraft: true)
         #expect(!second.hasSettingsChanges)
-        #expect(try second.settingsDraft.route() == .tailscale(host: "100.69.1.2"))
+        #expect(try second.settingsDraft.route(for: .tailscale) == .tailscale(host: "100.69.1.2"))
+        #expect(first.selectedChannel == .localNetwork && second.selectedChannel == .tailscale)
     }
 
     @Test
-    func generatingAfterAnExternalSaveRequiresReviewingUpdatedSettings() async throws {
-        let first = settings.makeModel()
-        let second = settings.makeModel()
-        await first.load()
-        await second.load()
-        first.settingsDraft.channel = .tailscale
-        first.settingsDraft.tailscaleHost = "100.69.1.2"
-        first.saveSettings()
-        second.startPairing()
-        #expect(second.channelForm.channel == .tailscale)
-        #expect(second.invitation == nil && !second.isBusy)
-        #expect(second.notice?.contains("核对") == true)
+    func selectingAnotherChannelWithdrawsTheInvitationAndCreatesOneForTheNewRoute() async throws {
+        let model = settings.makeModel { route, key in
+            let identity = try TLSIdentity.generate()
+            #expect(key.isEmpty)
+            if route == .localNetwork { return try await LANHost.start(identity: identity, advertise: false) }
+            return try await LANHost.start(identity: identity, route: route, tailscaleLoopbackTest: true)
+        }
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.tailscaleHost = "100.70.80.1"
+        model.saveSettings()
+        model.selectChannel(.tailscale)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let old = try #require(model.invitation)
+        #expect(old.accessRoute == .tailscale(host: "100.70.80.1"))
+        model.selectChannel(.localNetwork)
+        #expect(model.invitation == nil && model.activeChannel == nil && !model.isBusy)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let next = try #require(model.invitation)
+        #expect(next.id != old.id && next.accessRoute == .localNetwork)
+        await #expect(throws: (any Error).self) {
+            _ = try await LANSession.connect(invitation: old, relayTrustAnchor: nil, tailscaleLoopbackTest: true)
+        }
+        #expect(model.invitation == next && !model.hasSession)
     }
 
     @Test
-    func aSessionShowsItsInvitedChannelUntilDisconnect() async throws {
-        let model = settings.makeModel()
-        let (server, peer) = try await connect()
-        model.setSession(server, channel: .relay)
-        #expect(model.activeChannel == .relay && model.areSettingsLocked)
-        #expect(!model.isReady)
+    func switchingWhileGeneratingDiscardsALateListenerWithoutOverwritingTheNewInvitation() async throws {
+        let staleHost = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        let gate = HostStartGate()
+        let model = settings.makeModel { route, _ in
+            if route == .localNetwork {
+                await gate.pause()
+                return staleHost
+            }
+            return try await LANHost.start(identity: TLSIdentity.generate(), route: route, tailscaleLoopbackTest: true)
+        }
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.tailscaleHost = "100.70.80.4"
+        model.saveSettings()
+        model.startPairing()
+        try await waitUntil { await gate.isPaused }
+        model.selectChannel(.tailscale)
+        #expect(model.invitation == nil && !model.isBusy)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let active = try #require(model.invitation)
+        await gate.resume()
+        await #expect(throws: CancellationError.self) {
+            _ = try await before(.seconds(5)) { try await staleHost.accept() }
+        }
+        #expect(model.invitation == active && model.activeChannel == .tailscale && model.isBusy)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_RELAY_PORT"] != nil))
+    func relayInvitationUsesTheSavedParametersOnlyWhenSelectedInTheWorkspace() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let port = try #require(environment["MEMOLIGHT_TEST_RELAY_PORT"].flatMap(UInt16.init))
+        let key = try #require(environment["MEMOLIGHT_RELAY_ACCESS_KEY"])
+        let anchorURL = URL(fileURLWithPath: try #require(environment["MEMOLIGHT_TEST_RELAY_CA"]))
+        let anchor = try Data(contentsOf: anchorURL)
+        let model = settings.makeModel { route, key in
+            try await LANHost.start(identity: TLSIdentity.generate(), route: route, relayAccessKey: key, relayTrustAnchor: anchor)
+        }
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.relayHost = "localhost"
+        model.settingsDraft.relayPort = String(port)
+        model.settingsDraft.relayAccessKey = key
+        model.saveSettings()
+        #expect(model.selectedChannel == .localNetwork)
+        model.selectChannel(.relay)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let invite = try #require(model.invitation)
+        #expect(invite.accessRoute == .relay(host: "localhost", port: port))
+        let peer = try await LANSession.connect(invitation: LANInvitation(qrPayload: invite.qrPayload), relayTrustAnchor: anchor)
+        try await waitUntil { model.hasSession }
+        model.selectChannel(.localNetwork)
+        #expect(model.hasSession && model.activeChannel == .relay && model.selectedChannel == .localNetwork)
+        model.approve()
+        try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in false })
+        try await waitUntil { model.isReady }
+        await peer.disconnect()
+    }
+
+    @Test
+    func editingParametersDuringAPendingInvitationAppliesThemToTheNextInvitation() async throws {
+        let model = settings.makeModel { route, _ in
+            try await LANHost.start(identity: TLSIdentity.generate(), route: route, tailscaleLoopbackTest: true)
+        }
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.tailscaleHost = "100.70.80.2"
+        model.saveSettings()
+        model.selectChannel(.tailscale)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let old = try #require(model.invitation)
+        model.openSettings()
+        model.settingsDraft.tailscaleHost = "100.70.80.3"
+        model.saveSettings()
+        #expect(model.settingsFeedback == "设置已保存。" && old == model.invitation)
+        let peer = try await LANSession.connect(invitation: old, relayTrustAnchor: nil, tailscaleLoopbackTest: true)
+        try await waitUntil { model.hasSession }
+        #expect(model.activeChannel == .tailscale)
         model.disconnect()
-        #expect(model.activeChannel == nil && !model.areSettingsLocked)
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        #expect(model.invitation?.accessRoute == .tailscale(host: "100.70.80.3"))
     }
 
     @Test
@@ -274,10 +359,9 @@ struct BackupModelTests {
         #expect(model.folder == nil)
         #expect(model.notice?.contains("本机配置") == true)
         #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
-        model.settingsDraft.channel = .tailscale
         model.settingsDraft.tailscaleHost = "100.69.1.2"
         model.saveSettings()
-        #expect(model.channelForm.channel == .localNetwork)
+        #expect(model.selectedChannel == .localNetwork)
         #expect(model.notice?.contains("本机配置") == true)
         model.useBackupFolder(settings.directory)
         #expect(model.folder == nil)
@@ -286,30 +370,32 @@ struct BackupModelTests {
     }
 
     @Test
-    func otherWindowCanChangePreferenceWithoutChangingAnActiveSession() async throws {
+    func switchingDuringAConnectionPreservesTheSessionAndEachWindowsNextChoice() async throws {
         let active = settings.makeModel()
         await active.load()
-        let (server, peer) = try await connect()
-        active.setSession(server)
-        active.settingsDraft.channel = .tailscale
+        let review = BatchReview()
+        let peer = try await pairSender(active) { await review.decide($0) }
+        active.select(items: [SourceItemID("selected")], source: DelayedSource())
+        active.send()
+        try await waitUntil { await review.offeredCount == 1 }
+        active.selectChannel(.tailscale)
         active.settingsDraft.tailscaleHost = "100.69.1.2"
         active.saveSettings()
-        #expect(active.channelForm.channel == .localNetwork)
-
+        #expect(active.settingsFeedback == "设置已保存。")
+        #expect(active.selectedChannel == .tailscale && active.activeChannel == .localNetwork)
+        #expect(active.isAwaitingAcceptance && active.selectionCount == 1)
         let otherWindow = settings.makeModel()
         await otherWindow.load()
-        #expect(otherWindow.channelForm.channel == .localNetwork)
-        otherWindow.settingsDraft.channel = .tailscale
-        otherWindow.settingsDraft.tailscaleHost = "100.69.1.2"
-        otherWindow.saveSettings()
-        await active.load()
-        #expect(active.activeChannel == .localNetwork)
-        #expect(active.channelForm.channel == .localNetwork)
-        let nextWindow = settings.makeModel()
-        await nextWindow.load()
-        #expect(nextWindow.channelForm.channel == .tailscale)
-        active.closeWindow()
+        #expect(otherWindow.selectedChannel == .localNetwork)
+        #expect(otherWindow.settingsDraft.tailscaleHost == "100.69.1.2")
+        otherWindow.selectChannel(.relay)
+        #expect(active.selectedChannel == .tailscale)
+        await review.decline()
+        try await waitUntil { active.canSend }
+        #expect(active.selectionCount == 1 && active.activeChannel == .localNetwork)
+        active.disconnect()
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
+        #expect(active.selectedChannel == .tailscale && active.activeChannel == nil)
     }
 
     @Test
@@ -480,8 +566,23 @@ private final class TestSettings {
     }
 
     @MainActor
-    func makeModel() -> BackupModel {
-        BackupModel(configurationStore: LocalConfigurationStore(databaseURL: databaseURL), legacyPreferences: preferences)
+    func makeModel(startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) -> BackupModel {
+        BackupModel(configurationStore: LocalConfigurationStore(databaseURL: databaseURL), legacyPreferences: preferences,
+                    startHost: startHost)
+    }
+}
+
+private actor HostStartGate {
+    private var waiter: CheckedContinuation<Void, Never>?
+    var isPaused: Bool { waiter != nil }
+
+    func pause() async {
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func resume() {
+        waiter?.resume()
+        waiter = nil
     }
 }
 

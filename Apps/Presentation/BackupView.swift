@@ -11,6 +11,7 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     #if os(macOS)
+    @State private var settingsFocus: PairingChannel?
     @State private var selectedFiles: [URL] = []
     @State private var filePanel: NSOpenPanel?
     #else
@@ -35,7 +36,7 @@ struct BackupView: View {
             .onChange(of: section) { _, selected in
                 if selected == .library { Task { await model.refresh() } }
                 #if os(macOS)
-                if selected == .settings { model.openSettings() }
+                if selected == .settings { model.openSettings() } else { settingsFocus = nil }
                 #endif
             }
         #if os(macOS)
@@ -128,8 +129,7 @@ struct BackupView: View {
                 switch destination {
                 case .work:
                     #if os(macOS)
-                    WorkspaceSummary(channel: model.activeChannel ?? model.channelForm.channel,
-                                     folder: model.folder) { section = .settings }
+                    WorkspaceSummary(model: model) { section = .settings }
                     #endif
                     workspace
                     #if os(macOS)
@@ -142,7 +142,7 @@ struct BackupView: View {
                     notice
                 #if os(macOS)
                 case .settings:
-                    WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
+                    WorkspaceSettingsView(model: model, initialFocus: settingsFocus, chooseFolder: chooseFolder)
                 #endif
                 }
             }
@@ -212,7 +212,7 @@ struct BackupView: View {
             label = model.activeChannel.map { "设备已配对 · \($0.title)" } ?? "设备已配对"
             color = BackupPalette.success
         } else if model.hasSession {
-            label = "等待确认配对"
+            label = model.activeChannel.map { "等待确认配对 · \($0.title)" } ?? "等待确认配对"
             color = BackupPalette.warning
         } else if model.invitation != nil {
             label = model.activeChannel == .localNetwork ? "等待扫码" : "等待连接"
@@ -277,7 +277,10 @@ struct BackupView: View {
 
     private var pairing: some View {
         #if os(macOS)
-        BackupPairingView(model: model)
+        BackupPairingView(model: model) {
+            settingsFocus = model.selectedChannel
+            section = .settings
+        }
         #else
         BackupPairingView(model: model, openScanner: { showScanner = true })
         #endif

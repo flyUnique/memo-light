@@ -6,7 +6,7 @@
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台展示当前配置与备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
+Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
@@ -14,7 +14,7 @@ Mac 工作台展示当前配置与备份任务，侧栏可打开「备份库」�
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
 2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
-3. 在 Mac「工作台」点击「生成配对码」。默认使用局域网，其他渠道可在侧栏「设置」中保存。iPhone 扫描或粘贴完整配对码，两端点击「确认配对」。
+3. 在 Mac「工作台」选择接入渠道，再点击「生成配对码」。局域网可以直接用。首次使用 Tailscale 或公网中继时，在「设置」中填好相应参数并保存。iPhone 扫描或粘贴完整配对码，两端点击「确认配对」。
 4. 在 Mac 或 iPhone 上选择照片并发送，在另一端确认接收。Mac 首次接收时可以当场选择保存目录。本批结束后，任一端都可以继续发送。传输期间请保持两端应用打开。断线后重新配对即可重试。
 
 | 接入渠道 | 使用条件 | Mac 上填写 |
@@ -23,7 +23,7 @@ Mac 工作台展示当前配置与备份任务，侧栏可打开「备份库」�
 | Tailscale | 两端已登录可互访的 Tailscale 网络，访问策略允许 iPhone 连接 Mac 的监听端口 | 此 Mac 的 Tailscale IPv4、IPv6 或以 `.ts.net` 结尾的完整 MagicDNS 名称 |
 | 公网中继 | 两端可访问已部署的 Memolight 中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
 
-三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。首次使用默认局域网。保存后，Mac 新建窗口或重启都会恢复所选渠道及各渠道配置。双向会话使用协议 v3，Mac 和 iPhone 都需要更新到支持 v3 的版本。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
+三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。每个新窗口默认选择局域网，之前保存的远程参数可以直接复用。等待扫码时改选渠道会撤销旧码，可以再生成新码。设备已经连接时，改选的渠道用于下一次配对，本批传输继续使用当前连接。双向会话使用协议 v3，Mac 和 iPhone 都需要更新到支持 v3 的版本。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
 
 在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「接入渠道」「Mac 接收位置」和「生成配对码」。
 

@@ -53,19 +53,17 @@ public struct LocalConfigurationStore: Sendable {
 
     private func readConfiguration(in db: OpaquePointer) throws -> LocalConfiguration {
         let sql = """
-            SELECT folder_bookmark, access_channel, tailscale_host,
-                   relay_host, relay_port, relay_credential
+            SELECT folder_bookmark, tailscale_host, relay_host, relay_port, relay_credential
             FROM settings WHERE id = 1
             """
         return try withStatement(sql, in: db) { row in
             guard sqlite3_step(row) == SQLITE_ROW,
-                  let channel = try SavedAccessChannel(rawValue: text(row, 1)),
-                  sqlite3_column_type(row, 4) == SQLITE_INTEGER,
-                  let port = UInt16(exactly: sqlite3_column_int64(row, 4)), port > 0 else { throw Self.unavailable }
-            let relayHost = try text(row, 3)
-            let sealed = try blob(row, 5)
+                  sqlite3_column_type(row, 3) == SQLITE_INTEGER,
+                  let port = UInt16(exactly: sqlite3_column_int64(row, 3)), port > 0 else { throw Self.unavailable }
+            let relayHost = try text(row, 2)
+            let sealed = try blob(row, 4)
             let credential = sealed.flatMap { try? credentialProtection.open($0, host: relayHost, port: port) }
-            let connection = try SavedConnectionSettings(channel: channel, tailscaleHost: text(row, 2), relayHost: relayHost,
+            let connection = try SavedConnectionSettings(tailscaleHost: text(row, 1), relayHost: relayHost,
                                                          relayPort: port, relayAccessKey: credential ?? "")
             return try LocalConfiguration(folderBookmark: blob(row, 0),
                                           connectionSettings: connection, relayKeyUnavailable: sealed != nil && credential == nil,
@@ -102,7 +100,7 @@ public struct LocalConfigurationStore: Sendable {
             if let original, original.connectionSettings != current.connectionSettings || original.sealedCredential != current.sealedCredential {
                 throw BackupError.storage("其他窗口已更新设置。请点「放弃修改」载入最新设置。")
             }
-            // Also retain undecipherable bytes when a different channel is selected.
+            // Keep the original sealed bytes even when the key is unavailable and unrelated parameters change.
             let old = current.connectionSettings
             let sameCredential = settings.relayHost.caseInsensitiveCompare(old.relayHost) == .orderedSame &&
                 settings.relayPort == old.relayPort && settings.relayAccessKey == old.relayAccessKey
@@ -115,17 +113,16 @@ public struct LocalConfigurationStore: Sendable {
                 encrypted = try credentialProtection.seal(settings.relayAccessKey, host: settings.relayHost, port: settings.relayPort)
             }
             let update = """
-                UPDATE settings SET access_channel = ?, tailscale_host = ?,
-                    relay_host = ?, relay_port = ?, relay_credential = ? WHERE id = 1
+                UPDATE settings SET tailscale_host = ?, relay_host = ?, relay_port = ?, relay_credential = ? WHERE id = 1
                 """
             try withStatement(update, in: db) { statement in
-                for (offset, value) in [settings.channel.rawValue, settings.tailscaleHost, settings.relayHost].enumerated() {
+                for (offset, value) in [settings.tailscaleHost, settings.relayHost].enumerated() {
                     guard sqlite3_bind_text(statement, Int32(offset + 1), value, -1, Self.transient) == SQLITE_OK else {
                         throw Self.unavailable
                     }
                 }
-                guard sqlite3_bind_int(statement, 4, Int32(settings.relayPort)) == SQLITE_OK,
-                      bindBlob(encrypted, at: 5, to: statement) == SQLITE_OK,
+                guard sqlite3_bind_int(statement, 3, Int32(settings.relayPort)) == SQLITE_OK,
+                      bindBlob(encrypted, at: 4, to: statement) == SQLITE_OK,
                       sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Self.unavailable }
             }
         }
@@ -210,6 +207,7 @@ public struct LocalConfigurationStore: Sendable {
                 """, in: db)
             fallthrough
         case 1:
+            // Older releases use access_channel. Keep the v2 schema compatible while selecting the route in memory.
             try execute("""
                 ALTER TABLE settings ADD COLUMN access_channel TEXT NOT NULL DEFAULT 'localNetwork'
                     CHECK (access_channel IN ('localNetwork', 'tailscale', 'relay'));

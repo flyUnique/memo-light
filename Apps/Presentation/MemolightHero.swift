@@ -7,6 +7,7 @@ struct MemolightHero<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var pairingDetailHeight: CGFloat = 44
 
     private var compact: Bool {
         #if os(iOS)
@@ -28,7 +29,8 @@ struct MemolightHero<Actions: View>: View {
                 .foregroundStyle(Color.white.opacity(0.9))
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: compact ? .infinity : 284, alignment: .leading)
+                .frame(maxWidth: compact ? .infinity : 284,
+                       minHeight: fillsAvailableHeight ? pairingDetailHeight : nil, alignment: .topLeading)
                 .padding(.top, 9)
             actions()
                 .buttonStyle(HeroActionStyle())

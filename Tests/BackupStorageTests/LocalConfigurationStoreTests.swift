@@ -9,7 +9,7 @@ struct LocalConfigurationStoreTests {
     private var url: URL { directory.appendingPathComponent("settings.sqlite3") }
     private var store: LocalConfigurationStore { LocalConfigurationStore(databaseURL: url) }
 
-    private static let tailnet = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
+    private static let tailnet = SavedConnectionSettings(tailscaleHost: "mac.test.ts.net")
 
     @Test
     func newInstallationHasDefaultsAndReopenedStoreReadsBothSettings() throws {
@@ -122,13 +122,34 @@ struct LocalConfigurationStoreTests {
         #expect(upgraded.folderBookmark == bookmark)
         #expect(upgraded.connectionSettings == SavedConnectionSettings())
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("ConnectionSecrets").path))
-        var connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
-        try store.setBackupPreferences(connectionSettings: connection)
-        #expect(try store.configuration().connectionSettings == connection)
-        connection.channel = .localNetwork
-        try store.setBackupPreferences(connectionSettings: connection)
+        try store.setBackupPreferences(connectionSettings: Self.tailnet)
         #expect(try store.configuration().folderBookmark == bookmark)
-        #expect(try store.configuration().connectionSettings == connection)
+        #expect(try store.configuration().connectionSettings == Self.tailnet)
+    }
+
+    @Test
+    func versionTwoKeepsParametersWhileOlderWindowsChangeTheirChannel() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bookmark = Data([0, 9])
+        try store.setFolderBookmark(bookmark)
+        let profiles = SavedConnectionSettings(tailscaleHost: "mac.test.ts.net", relayHost: "relay.example.org",
+                                              relayPort: 8443, relayAccessKey: String(repeating: "71", count: 32))
+        try store.setBackupPreferences(connectionSettings: profiles)
+        try sql("UPDATE settings SET access_channel = 'relay'")
+        let opened = try LocalConfigurationStore(databaseURL: url).configuration()
+        #expect(opened.connectionSettings == profiles)
+        #expect(opened.folderBookmark == bookmark)
+
+        try sql("""
+            UPDATE settings SET access_channel = 'tailscale';
+            CREATE TRIGGER preserve_legacy_channel BEFORE UPDATE OF access_channel ON settings
+            BEGIN SELECT RAISE(ABORT, 'legacy preference'); END;
+            """)
+        try store.setBackupPreferences(connectionSettings: .init(), replacing: opened)
+        let cleared = try store.configuration()
+        #expect(cleared.connectionSettings == SavedConnectionSettings())
+        #expect(!cleared.relayKeyUnavailable)
+        #expect(cleared.folderBookmark == bookmark)
     }
 
     @Test
@@ -147,10 +168,10 @@ struct LocalConfigurationStoreTests {
     }
 
     @Test
-    func relayCredentialSurvivesRelaunchAndChannelSwitchesWithoutPlaintextInDatabase() throws {
+    func relayCredentialSurvivesRelaunchAndOtherProfileEditsWithoutPlaintextInDatabase() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let credential = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        var connection = SavedConnectionSettings(channel: .relay, tailscaleHost: "100.64.0.1",
+        var connection = SavedConnectionSettings(tailscaleHost: "100.64.0.1",
                                                  relayHost: "relay.example.org", relayPort: 8443, relayAccessKey: credential)
         try store.setBackupPreferences(connectionSettings: connection)
         let reopened = try LocalConfigurationStore(databaseURL: url).configuration()
@@ -165,7 +186,7 @@ struct LocalConfigurationStoreTests {
         let databaseBytes = try Data(contentsOf: url)
         #expect(databaseBytes.range(of: Data(credential.utf8)) == nil)
         #expect(try databaseBytes.range(of: Data(contentsOf: keyFile)) == nil)
-        connection.channel = .localNetwork
+        connection.tailscaleHost = "mac.test.ts.net"
         try store.setBackupPreferences(connectionSettings: connection)
         #expect(try store.configuration().connectionSettings == connection)
         connection.relayAccessKey = ""
@@ -176,8 +197,7 @@ struct LocalConfigurationStoreTests {
     @Test
     func unreadableCredentialPreservesUnrelatedPreferencesAndSealedCredential() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        var connection = SavedConnectionSettings(channel: .relay, relayHost: "relay.example.org",
-                                                 relayAccessKey: String(repeating: "a3", count: 32))
+        var connection = SavedConnectionSettings(relayHost: "relay.example.org", relayAccessKey: String(repeating: "a3", count: 32))
         let bookmark = Data([4, 7, 3])
         try store.setFolderBookmark(bookmark)
         try store.setBackupPreferences(connectionSettings: connection)
@@ -188,14 +208,14 @@ struct LocalConfigurationStoreTests {
         #expect(missing.relayKeyUnavailable)
         #expect(missing.connectionSettings.relayAccessKey.isEmpty)
         #expect(missing.folderBookmark == bookmark)
-        var local = missing.connectionSettings
-        local.channel = .localNetwork
-        try store.setBackupPreferences(connectionSettings: local, replacing: missing)
-        #expect(try store.configuration().connectionSettings.channel == .localNetwork)
+        var edited = missing.connectionSettings
+        edited.tailscaleHost = "mac.test.ts.net"
+        try store.setBackupPreferences(connectionSettings: edited, replacing: missing)
+        #expect(try store.configuration().connectionSettings == edited)
         #expect(!FileManager.default.fileExists(atPath: keyFile.path))
         try key.write(to: keyFile)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
-        connection.channel = .localNetwork
+        connection.tailscaleHost = edited.tailscaleHost
         let restored = try store.configuration()
         #expect(!restored.relayKeyUnavailable)
         #expect(restored.connectionSettings == connection)
@@ -209,8 +229,7 @@ struct LocalConfigurationStoreTests {
     @Test
     func reenteringAnAccessKeyRecoversAMissingKeyAndPreservesMalformedKeyFiles() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        var connection = SavedConnectionSettings(channel: .relay, relayHost: "relay.example.org",
-                                                 relayAccessKey: String(repeating: "12", count: 32))
+        var connection = SavedConnectionSettings(relayHost: "relay.example.org", relayAccessKey: String(repeating: "12", count: 32))
         try store.setBackupPreferences(connectionSettings: connection)
         let keyFile = directory.appendingPathComponent("ConnectionSecrets/wrapping-key-v1")
         try Data([123]).write(to: keyFile)
@@ -235,7 +254,7 @@ struct LocalConfigurationStoreTests {
         let original = try store.configuration()
         let bookmark = Data([0, 41, 7])
         try store.setFolderBookmark(bookmark)
-        let connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
+        let connection = SavedConnectionSettings(tailscaleHost: "mac.test.ts.net")
         try store.setBackupPreferences(connectionSettings: connection, replacing: original)
         #expect(throws: BackupError.self) {
             try store.setBackupPreferences(connectionSettings: .init(), replacing: original)

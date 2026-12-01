@@ -1,11 +1,9 @@
-import BackupCore
 import BackupLAN
 import BackupStorage
 import Foundation
 
-typealias PairingChannel = SavedAccessChannel
-
-extension SavedAccessChannel {
+enum PairingChannel: String, CaseIterable, Sendable {
+    case localNetwork, tailscale, relay
 
     init(_ route: BackupAccessRoute) {
         switch route {
@@ -34,7 +32,6 @@ extension SavedAccessChannel {
 
 #if os(macOS)
 struct PairingChannelForm: Equatable {
-    var channel = PairingChannel.localNetwork
     var tailscaleHost = ""
     var relayHost = "" {
         didSet { if relayHost != oldValue { relayAccessKey = "" } }
@@ -48,7 +45,6 @@ struct PairingChannelForm: Equatable {
 
     init(_ configuration: LocalConfiguration) {
         let settings = configuration.connectionSettings
-        channel = settings.channel
         tailscaleHost = settings.tailscaleHost
         relayHost = settings.relayHost
         relayPort = String(settings.relayPort)
@@ -57,37 +53,33 @@ struct PairingChannelForm: Equatable {
 
     func settings(updating previous: SavedConnectionSettings) throws -> SavedConnectionSettings {
         var result = previous
-        result.channel = channel
-        let relayChanged = relayHost != previous.relayHost || relayPort != String(previous.relayPort)
-            || relayAccessKey != previous.relayAccessKey
-        let profiles: [(PairingChannel, Bool)] = [
-            (.tailscale, channel == .tailscale || tailscaleHost != previous.tailscaleHost),
-            (.relay, channel == .relay || relayChanged)
-        ]
-        for (profile, needsSave) in profiles where needsSave {
-            let endpoint: BackupAccessRoute
-            do {
-                endpoint = try route(for: profile)
-            } catch where profile != channel {
-                throw InputError.incompleteProfile(profile)
-            }
-            switch endpoint {
-            case .tailscale(let host):
+        if tailscaleHost != previous.tailscaleHost {
+            if tailscaleHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.tailscaleHost = ""
+            } else if case let .tailscale(host) = try route(for: .tailscale) {
                 result.tailscaleHost = host
-            case .relay(let host, let port):
+            }
+        }
+        let port = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let relayEdited = relayHost != previous.relayHost || port != String(previous.relayPort)
+            || relayAccessKey != previous.relayAccessKey
+        if relayEdited {
+            // Removing a profile also removes its credential and restores the standard port.
+            let hostIsBlank = relayHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hostIsBlank && relayAccessKey.isEmpty && (port.isEmpty || port == "443" || port == String(previous.relayPort)) {
+                result.relayHost = ""
+                result.relayPort = 443
+                result.relayAccessKey = ""
+            } else if case let .relay(host, validatedPort) = try route(for: .relay) {
                 result.relayHost = host
-                result.relayPort = port
+                result.relayPort = validatedPort
                 result.relayAccessKey = relayAccessKey
-            case .localNetwork:
-                break
             }
         }
         return result
     }
 
-    func route() throws -> BackupAccessRoute { try route(for: channel) }
-
-    private func route(for profile: PairingChannel) throws -> BackupAccessRoute {
+    func route(for profile: PairingChannel) throws -> BackupAccessRoute {
         switch profile {
         case .localNetwork:
             return .localNetwork
@@ -103,33 +95,13 @@ struct PairingChannelForm: Equatable {
         }
     }
 
-    var guidance: String? {
-        switch channel {
-        case .localNetwork:
-            return nil
-        case .tailscale where tailscaleHost.isEmpty:
-            return "输入此 Mac 的 Tailscale IP 地址或以 .ts.net 结尾的完整域名。"
-        case .relay where relayHost.isEmpty:
-            return "输入中继服务管理员提供的服务器地址、TLS 端口和访问密钥。"
-        default:
-            do {
-                _ = try route()
-                return nil
-            } catch {
-                return (error as? LocalizedError)?.errorDescription
-            }
-        }
-    }
-
     private enum InputError: LocalizedError {
         case port, key
-        case incompleteProfile(PairingChannel)
 
         var errorDescription: String? {
             switch self {
             case .port: "请输入 1 至 65535 之间的 TLS 端口。"
             case .key: "请输入管理员提供的 64 位十六进制中继访问密钥。"
-            case .incompleteProfile(let profile): "请到「\(profile.title)」补全设置，或点「放弃修改」。"
             }
         }
     }

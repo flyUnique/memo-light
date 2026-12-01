@@ -32,6 +32,7 @@ private extension View {
 struct BackupPairingView: View {
     @Bindable var model: BackupModel
     #if os(macOS)
+    let editSettings: () -> Void
     @State private var copiedAt: Date?
     @State private var copyFailed = false
     #else
@@ -62,10 +63,8 @@ struct BackupPairingView: View {
         let instructions: String
         if reconnecting {
             instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
-        } else if model.channelForm.channel == .relay && model.relayKeyUnavailable {
-            instructions = "无法读取已保存的中继访问密钥。请点「编辑设置」重新输入密钥。"
         } else {
-            instructions = switch model.channelForm.channel {
+            instructions = switch model.selectedChannel {
             case .localNetwork: "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
             case .tailscale: "两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。"
             case .relay: "通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。"
@@ -74,16 +73,17 @@ struct BackupPairingView: View {
         return PairingCardLayout {
             MemolightHero(
                 title: reconnecting ? "重新连接 iPhone" : "连接你的 iPhone",
-                detail: model.notice ?? instructions,
+                detail: model.pairingGuidance ?? model.notice ?? instructions,
                 fillsAvailableHeight: true
             ) {
                 if model.isBusy && !waiting {
                     Button("取消生成") { model.disconnect() }
+                } else if model.pairingGuidance != nil {
+                    Button(model.selectedChannel == .tailscale ? "配置 Tailscale" : "配置公网中继", action: editSettings)
                 } else {
                     Button { model.startPairing() } label: {
                         Label("生成配对码", systemImage: "qrcode")
                     }
-                    .disabled((try? model.channelForm.route()) == nil)
                 }
             }
             .pairingFace(visible: !waiting)
@@ -116,7 +116,7 @@ struct BackupPairingView: View {
 
     private var invitationControls: some View {
         BackupStageTitle(
-            model.channelForm.channel == .localNetwork ? "等待 iPhone 扫码" : "等待 iPhone 连接",
+            (model.activeChannel ?? model.selectedChannel) == .localNetwork ? "等待 iPhone 扫码" : "等待 iPhone 连接",
             icon: "qrcode.viewfinder",
             detail: "用 iPhone 扫描或粘贴配对码，然后在两台设备上确认配对。"
         ) {

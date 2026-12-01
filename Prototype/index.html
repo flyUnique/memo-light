@@ -111,26 +111,22 @@
     .ticket-refresh { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: #f1f0f7; color: #57516d; }
     .settings-page { display: grid; gap: 16px; }
     .summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; padding: 12px 16px; margin-bottom: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
-    .summary dl { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+    .summary-picker { flex: 1 1 auto; }
+    .summary-picker > span { display: block; margin-bottom: 5px; font-size: 12px; color: var(--muted); }
     .summary-location { display: flex; flex: 1 1 100%; align-items: center; gap: 8px; margin: 0; padding-top: 9px; border-top: 1px solid var(--line); font-size: 13px; }
     .summary-location .icon { color: var(--accent); }
     .summary-location span { color: var(--muted); }
-    .summary dt { color: var(--muted); font-size: 12px; }
-    .channel-value { display: grid; }
-    .channel-value span { grid-area: 1 / 1; }
-    .channel-value [aria-hidden="true"] { visibility: hidden; }
-    .summary dd { margin: 0; font-size: 14px; font-weight: 600; }
     .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .settings-actions .hint { flex: 1 1 17rem; min-height: 3.1em; display: grid; align-content: center; }
-    #access-hint { min-height: 1.55em; }
     .session-actions { margin-top: 14px; }
     .pending-request { margin-bottom: 14px; }
     .folder-choices { display: grid; gap: 8px; }
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+    .access-card hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-    .access-options { display: flex; flex-wrap: wrap; gap: 4px; }
-    .access-options button { font-size: 14px; padding: 6px 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }
+    .access-options { display: inline-grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
+    .access-options button { font-size: 13px; padding: 5px 10px; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; white-space: nowrap; }
     .access-options [aria-pressed="true"] { border-color: var(--selected-line); background: var(--accent-soft); color: var(--accent); }
     .access-fields { display: grid; gap: 10px; }
     .access-fields label { display: grid; grid-template-columns: minmax(110px,12em) minmax(0,1fr); gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
@@ -227,7 +223,8 @@
       .pair-details { grid-column: 1 / -1; }
       .pair-details .button,.ticket-refresh { min-height: 44px; }
       .ticket-refresh { min-width: 44px; }
-      .button,.text-button { min-height: 44px; }
+      .button,.text-button,.access-options button { min-height: 44px; }
+      .access-options button { padding-inline: 5px; }
       .photo-grid,.sample-grid { gap: 6px; }
       .library-view .photo-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
       .thumb,.sample-grid button { aspect-ratio: 1; }
@@ -252,7 +249,6 @@
       .shell[data-device="mac"] .topline { flex-wrap: wrap; align-items: start; }
       .shell[data-device="mac"] .help { position: static; height: 32px; width: 32px; }
       .access-fields label { grid-template-columns: 1fr; }
-      #access-hint { min-height: 3.1em; }
     }
     @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; transition: none !important; } }
   </style>
@@ -340,14 +336,13 @@
     let folder = null;
     const preferencesKey = 'memolight-demo-settings-v1';
     const demoKey = 'a6'.repeat(32);
-    const savedSettings = { channel: 'lan', tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
+    const savedSettings = { tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
     let draft;
     let settingsMessage = '';
 
     try {
       const preferences = JSON.parse(localStorage.getItem(preferencesKey));
-      if (preferences && Object.hasOwn(channels, preferences.channel)) {
-        savedSettings.channel = preferences.channel;
+      if (preferences && typeof preferences === 'object') {
         for (const field of ['tailscaleHost', 'relayHost', 'port']) {
           if (typeof preferences[field] === 'string') savedSettings[field] = preferences[field];
         }
@@ -372,7 +367,7 @@
     if (folder) library.mac = folderLibraries[folder];
     const state = {
       pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set() }, job: null,
-      channel: savedSettings.channel,
+      selectedChannel: 'lan', activeChannel: null,
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
       tabs: { mac: 'work', phone: 'work' }
     };
@@ -386,7 +381,8 @@
     const busy = () => state.job?.phase === 'review' || working();
     const needsFolder = () => paired() && state.job?.phase === 'review' && receiver() === 'mac' && !folder;
     const folderLabel = () => folders[folder] ?? '尚未选择保存位置';
-    const settingsLocked = () => state.pairing !== 'offline';
+    const hasSession = () => state.pairing === 'scanned' || paired();
+    const canChooseFolder = () => state.pairing === 'offline' || needsFolder();
     const announce = (message) => { byId('announcement').textContent = message; };
 
     function action(label, name, value = '', style = 'primary', graphic = '', disabled = false) {
@@ -419,32 +415,27 @@
     }
 
     function settingsPage() {
-      const locked = settingsLocked();
-      const disabled = locked ? ' disabled' : '';
-      const buttons = Object.entries(channels).map(([key, label]) =>
-        `<button type="button" data-action="channel" data-value="${key}" aria-pressed="${draft.channel === key}"${disabled}>${label}</button>`).join('');
       const field = (name, label, placeholder, type = 'text', constraints = '') =>
-        `<label>${label}<input type="${type}" data-setting="${name}" placeholder="${placeholder}" required autocomplete="off" spellcheck="false" ${constraints}${disabled}></label>`;
-      let fields = '';
-      if (draft.channel === 'tailscale') fields = field('tailscaleHost', '此 Mac 的 Tailscale 地址', 'mac.demo.ts.net');
-      if (draft.channel === 'relay') fields = field('relayHost', '中继服务器', 'relay.example.org') +
-        field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"') +
-        field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'pattern="[A-Fa-f0-9]{64}" maxlength="64"');
+        `<label>${label}<input type="${type}" data-setting="${name}" placeholder="${placeholder}" autocomplete="off" spellcheck="false" ${constraints}></label>`;
       return `<div class="settings-page">
-        ${locked ? '<p class="hint">当前连接使用已保存的设置。断开连接后可修改。</p>' : ''}
-        <section class="access-card" aria-labelledby="access-label"><div class="access-heading"><h2 class="card-title" id="access-label">接入渠道</h2>
-          <div class="access-options" role="group" aria-labelledby="access-label">${buttons}</div></div>
-          ${fields ? '<div class="access-fields">' + fields + '</div><p class="hint" id="access-hint" role="status"></p>' : ''}</section>
-        <div class="settings-actions">${action('保存设置', 'save-settings', '', 'primary', '', locked)}${action('放弃修改', 'discard-settings', '', 'secondary', '', locked)}
+        <section class="access-card" aria-label="渠道参数"><h2 class="card-title">Tailscale</h2>
+          <div class="access-fields">${field('tailscaleHost', '此 Mac 的 Tailscale 地址', 'mac.demo.ts.net')}</div>
+          <hr><h2 class="card-title">公网中继</h2>
+          <div class="access-fields">${field('relayHost', '中继服务器', 'relay.example.org')}
+            ${field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"')}
+            ${field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'maxlength="64"')}</div>
+          <p class="hint">演示只记录是否已填写密钥。</p>
+          ${state.activeChannel ? '<p class="hint">修改的参数从下一次生成配对码时生效。</p>' : ''}</section>
+        <div class="settings-actions">${action('保存设置', 'save-settings', '', 'primary')}${action('放弃修改', 'discard-settings', '', 'secondary')}
           <p id="settings-feedback" class="hint" role="status"></p></div>
         <section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
-          ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', locked)}</div>
+          ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', !canChooseFolder())}</div>
           <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section></div>`;
     }
 
-    function settingsIssue(channel) {
+    function settingsIssue(channel, values) {
       if (channel === 'lan') return '';
-      const host = (channel === 'relay' ? draft.relayHost : draft.tailscaleHost).trim().toLowerCase().replace(/\.$/, '');
+      const host = (channel === 'relay' ? values.relayHost : values.tailscaleHost).trim().toLowerCase().replace(/\.$/, '');
       const octets = host.split('.');
       const ipv4 = octets.length === 4 && octets.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
       let ipv6 = '';
@@ -456,39 +447,40 @@
         : (dns && host.endsWith('.ts.net')) || (ipv4 && octets[0] === '100' && +octets[1] >= 64 && +octets[1] <= 127) || ipv6.startsWith('[fd7a:115c:a1e0:');
       if (!valid) return channel === 'tailscale' ? '请输入此 Mac 的 Tailscale IP 或完整 MagicDNS 名称。' : '请输入中继服务器地址。';
       if (channel === 'relay') {
-        if (!/^\d+$/.test(draft.port) || Number(draft.port) < 1 || Number(draft.port) > 65535) return 'TLS 端口范围为 1 至 65535。';
-        if (!/^[a-f0-9]{64}$/i.test(draft.accessKey)) return '使用 64 个十六进制字符作为演示密钥。';
+        if (!/^\d+$/.test(values.port) || Number(values.port) < 1 || Number(values.port) > 65535) return 'TLS 端口范围为 1 至 65535。';
+        if (!/^[a-f0-9]{64}$/i.test(values.accessKey)) return '使用 64 个十六进制字符作为演示密钥。';
       }
       return '';
     }
 
-    function editedProfiles() {
-      const profiles = [];
-      if (draft.channel === 'tailscale' || draft.tailscaleHost !== savedSettings.tailscaleHost) profiles.push('tailscale');
-      if (draft.channel === 'relay' || ['relayHost', 'port', 'accessKey'].some(key => draft[key] !== savedSettings[key])) profiles.push('relay');
-      return profiles;
+    function settingsValidationMessage() {
+      if (draft.tailscaleHost !== savedSettings.tailscaleHost && draft.tailscaleHost.trim()) {
+        const issue = settingsIssue('tailscale', draft);
+        if (issue) return issue;
+      }
+      const relayChanged = ['relayHost', 'port', 'accessKey'].some(key => draft[key] !== savedSettings[key]);
+      if (relayChanged && (draft.relayHost.trim() || draft.accessKey || !['443', '', savedSettings.port].includes(draft.port))) {
+        return settingsIssue('relay', draft);
+      }
+      return '';
     }
 
     function checkAccessSettings() {
       const save = document.querySelector('[data-action="save-settings"]');
       if (!save || !draft) return;
       const changed = Object.keys(savedSettings).some(key => draft[key] !== savedSettings[key]);
-      const discard = document.querySelector('[data-action="discard-settings"]');
-      discard.disabled = !changed || settingsLocked();
-      const issue = settingsIssue(draft.channel);
-      const hiddenInvalid = editedProfiles().find(name => name !== draft.channel && settingsIssue(name));
-      byId('settings-feedback').textContent = hiddenInvalid
-        ? `请到「${channels[hiddenInvalid]}」补全设置，或点「放弃修改」。` : settingsMessage;
-      save.disabled = discard.disabled || Boolean(issue) || Boolean(hiddenInvalid);
-      const hint = byId('access-hint');
-      if (hint) hint.textContent = issue || '使用演示配置，仅模拟连接。';
+      document.querySelector('[data-action="discard-settings"]').disabled = !changed;
+      const issue = settingsValidationMessage();
+      byId('settings-feedback').textContent = issue || settingsMessage;
+      save.disabled = !changed || Boolean(issue);
     }
 
     function workspaceSummary() {
-      const channelLabels = Object.entries(channels).map(([key, label]) =>
-        `<span${key === state.channel ? '' : ' aria-hidden="true"'}>${label}</span>`).join('');
-      return `<section class="summary" aria-label="当前设置"><dl>
-        <div><dt>接入渠道</dt><dd class="channel-value">${channelLabels}</dd></div></dl>
+      const options = Object.entries(channels).map(([key, label]) =>
+        `<button type="button" data-action="channel" data-value="${key}" aria-pressed="${state.selectedChannel === key}">${label}</button>`).join('');
+      return `<section class="summary" aria-label="连接与保存位置"><div class="summary-picker">
+        <span id="channel-label">${hasSession() ? '下次配对渠道' : '接入渠道'}</span>
+        <div class="access-options" role="group" aria-labelledby="channel-label">${options}</div></div>
         ${action('编辑设置', 'edit-settings', '', 'secondary')}
         <p class="summary-location">${icon('folder')}<span>Mac 接收位置</span>${folderLabel()}</p></section>`;
     }
@@ -500,10 +492,13 @@
     function macPairing() {
       const retry = state.job?.phase === 'interrupted';
       const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
-      const detail = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
-        : { lan: '让两台设备连接同一局域网，然后用 iPhone 扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。' }[state.channel];
+      const guidance = settingsIssue(state.selectedChannel, savedSettings);
+      const detail = guidance ? ('请先在设置中补全' + channels[state.selectedChannel] + '参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
+        : { lan: '让两台设备连接同一局域网，然后用 iPhone 扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。' }[state.selectedChannel]);
       const panels = {
-        offline: hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr')),
+        offline: hero(heading, detail, guidance
+          ? action(state.selectedChannel === 'tailscale' ? '配置 Tailscale' : '配置公网中继', 'edit-settings', state.selectedChannel, 'primary')
+          : action('生成配对码', 'make-code', '', 'primary', 'qr')),
         code: macPairingTicket(false),
         scanned: macPairingTicket(true)
       };
@@ -516,8 +511,8 @@
 
     function macPairingTicket(scanned) {
       const confirmed = state.approvals.has('mac');
-      const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : (state.channel === 'lan' ? '等待 iPhone 扫码' : '等待 iPhone 连接');
-      const description = scanned ? `通过${channels[state.channel]}连接 iPhone。两端确认后，都可以选择照片发送。`
+      const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : (state.activeChannel === 'lan' ? '等待 iPhone 扫码' : '等待 iPhone 连接');
+      const description = scanned ? `通过${channels[state.activeChannel]}连接 iPhone。两端确认后，都可以选择照片发送。`
         : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">iPhone 演示</button> 中模拟扫码，然后在两端确认配对。';
       const buttons = scanned ? (confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'primary', 'arrow')
         : action('确认配对', 'pair', 'mac', 'primary', 'check'))
@@ -548,7 +543,7 @@
       if (state.pairing === 'scanned') {
         const confirmed = state.approvals.has('phone');
         content = phonePanel(confirmed ? '等待 Mac 确认' : '确认配对',
-          `通过${channels[state.channel]}连接 Mac。两端确认后，都可以选择照片发送。`, 'pair',
+          `通过${channels[state.activeChannel]}连接 Mac。两端确认后，都可以选择照片发送。`, 'pair',
           confirmed ? action('前往 Mac 确认', 'jump', 'mac-pair', 'secondary', 'arrow')
             : action('确认配对', 'pair', 'phone', 'primary', 'check'));
       }
@@ -670,7 +665,7 @@
       document.querySelector('.shell').dataset.device = side;
       byId('workbench-title').textContent = { work: onMac ? '工作台' : '备份', library: '备份库', settings: '设置' }[state.tabs[side]];
       byId('connection-label').dataset.paired = paired();
-      byId('connection-label').textContent = { offline: '设备未配对', code: state.channel === 'lan' ? '等待扫码' : '等待连接', scanned: '等待确认配对', paired: '设备已配对 · ' + channels[state.channel] }[state.pairing];
+      byId('connection-label').textContent = { offline: '设备未配对', code: state.activeChannel === 'lan' ? '等待扫码' : '等待连接', scanned: '等待确认配对 · ' + channels[state.activeChannel], paired: '设备已配对 · ' + channels[state.activeChannel] }[state.pairing];
       const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
       byId('local-icon').innerHTML = icon(side);
       byId('local-device-name').textContent = onMac ? '此 Mac' : '此 iPhone';
@@ -722,6 +717,7 @@
     function makeCode() {
       const next = String(100000 + Math.floor(Math.random() * 900000));
       state.code = next === state.code ? String(Number(next) - 1).padStart(6, '0') : next;
+      state.activeChannel = state.selectedChannel;
       state.pairing = 'code';
       state.approvals.clear();
       state.tabs.phone = 'work';
@@ -805,6 +801,7 @@
       job.phase = 'interrupted';
       job.lostAck = lostAck;
       state.pairing = 'offline';
+      state.activeChannel = null;
       state.code = '';
       setWorkTabs();
       announce(lostAck ? '模拟确认丢失。照片已保存，发送端仍显示未完成。' : '模拟断网。已完成的照片已保留。');
@@ -827,7 +824,7 @@
 
     document.body.addEventListener('input', (event) => {
       const name = event.target.dataset.setting;
-      if (!draft || settingsLocked() || !['tailscaleHost', 'relayHost', 'port', 'accessKey'].includes(name)) return;
+      if (!draft || !['tailscaleHost', 'relayHost', 'port', 'accessKey'].includes(name)) return;
       draft[name] = event.target.value;
       settingsMessage = '';
       if (name === 'relayHost' || name === 'port') {
@@ -847,7 +844,7 @@
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 的设置页保存接入渠道，返回工作台生成配对码，在 iPhone 模拟扫码，再在两端确认配对。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
+          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 工作台选择接入渠道并生成配对码，在 iPhone 模拟扫码，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -858,46 +855,47 @@
           break;
         case 'edit-settings':
           editSettings();
-          focus = '[data-action="tab"][data-value="mac-settings"]';
+          focus = value === 'relay' ? '[data-setting="relayHost"]' : value === 'tailscale'
+            ? '[data-setting="tailscaleHost"]' : '[data-action="tab"][data-value="mac-settings"]';
           break;
         case 'channel':
-          if (!draft || settingsLocked() || !Object.hasOwn(channels, value)) return;
-          draft.channel = value;
-          settingsMessage = '';
+          if (side !== 'mac' || !Object.hasOwn(channels, value) || state.selectedChannel === value) return;
+          state.selectedChannel = value;
+          if (state.pairing === 'code') {
+            state.pairing = 'offline';
+            state.activeChannel = null;
+            state.code = '';
+            announce('旧配对码已取消。可以用所选渠道生成新码。');
+          } else if (hasSession()) {
+            announce(`当前连接使用${channels[state.activeChannel]}，下次配对使用${channels[value]}。`);
+          }
           break;
         case 'discard-settings':
-          if (settingsLocked()) return;
           draft = { ...savedSettings };
           settingsMessage = '已放弃修改。';
           break;
         case 'save-settings': {
-          if (!draft || settingsLocked() || button.disabled) return;
-          const { channel } = draft;
-          const profiles = editedProfiles();
-          const next = { ...savedSettings, channel };
-          if (profiles.includes('tailscale')) next.tailscaleHost = draft.tailscaleHost.trim().toLowerCase();
-          if (profiles.includes('relay')) {
-            next.relayHost = draft.relayHost.trim().toLowerCase();
-            next.port = String(Number(draft.port));
-            next.accessKey = demoKey;
-          }
+          if (!draft || button.disabled || settingsValidationMessage()) return;
+          const next = {
+            tailscaleHost: draft.tailscaleHost.trim().toLowerCase(), relayHost: draft.relayHost.trim().toLowerCase(),
+            port: String(Number(draft.relayHost.trim() && draft.port || 443)), accessKey: draft.accessKey ? demoKey : ''
+          };
           // Only the demo key's presence is saved. The entered operator key never leaves the form.
           const { accessKey, ...preferences } = next;
           try { localStorage.setItem(preferencesKey, JSON.stringify({ ...preferences, hasDemoKey: Boolean(accessKey) })); }
           catch { settingsMessage = '浏览器无法保存设置，请检查本地存储。'; break; }
           Object.assign(savedSettings, next);
           draft = { ...savedSettings };
-          state.channel = channel;
           settingsMessage = '设置已保存。';
           break;
         }
         case 'choose-folder':
-          if (side !== 'mac' || (settingsLocked() && !needsFolder())) return;
+          if (side !== 'mac' || !canChooseFolder()) return;
           showModal('选择演示文件夹', '<div class="folder-choices">' + Object.entries(folders).map(([key, title]) =>
             action(title, 'set-folder', key, 'secondary', 'folder')).join('') + '</div>');
           return;
         case 'set-folder':
-          if (side !== 'mac' || (settingsLocked() && !needsFolder()) || !Object.hasOwn(folders, value)) return;
+          if (side !== 'mac' || !canChooseFolder() || !Object.hasOwn(folders, value)) return;
           folder = value;
           library.mac = folderLibraries[folder];
           persistLibrary();
@@ -917,6 +915,7 @@
           break;
         }
         case 'make-code':
+          if (hasSession() || settingsIssue(state.selectedChannel, savedSettings)) return;
           makeCode();
           focus = '[data-action="copy-code"]';
           break;
@@ -926,6 +925,7 @@
         case 'cancel-code':
           if (state.pairing !== 'code') return;
           state.pairing = 'offline';
+          state.activeChannel = null;
           state.code = '';
           announce('已取消配对。');
           focus = '#mac-content [data-action="make-code"]';
@@ -934,7 +934,9 @@
           const [side, selector] = jumpTargets[value];
           state.device = side;
           state.tabs[side] = 'work';
-          focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]' : selector;
+          focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]'
+            : value === 'mac-code' && settingsIssue(state.selectedChannel, savedSettings)
+              ? '#mac-content .photo-hero [data-action="edit-settings"]' : selector;
           break;
         }
         case 'scan':
@@ -1019,6 +1021,7 @@
           if (working()) interrupt(false);
           else {
             state.pairing = 'offline';
+            state.activeChannel = null;
             if (state.job?.phase === 'review') state.job.phase = 'interrupted';
             else state.job = null;
             setWorkTabs();
