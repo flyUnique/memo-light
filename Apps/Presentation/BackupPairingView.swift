@@ -3,6 +3,32 @@ import SwiftUI
 import AppKit
 import BackupCore
 import CoreImage.CIFilterBuiltins
+
+/// Both faces share the taller natural height at the current window width and text size.
+private struct PairingCardLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let natural = ProposedViewSize(width: proposal.width, height: nil)
+        return subviews.reduce(.zero) { size, view in
+            let measured = view.sizeThatFits(natural)
+            return CGSize(width: max(size.width, measured.width), height: max(size.height, measured.height))
+        }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+}
+
+private extension View {
+    func pairingFace(visible: Bool) -> some View {
+        opacity(visible ? 1 : 0)
+            .disabled(!visible)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+    }
+}
 #endif
 
 struct BackupPairingView: View {
@@ -35,37 +61,17 @@ struct BackupPairingView: View {
     }
 
     #if os(macOS)
-    @ViewBuilder private var macPairing: some View {
-        if let invitation = model.invitation {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 26) {
-                    invitationControls
-                        .frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
-                    ticket(for: invitation.qrPayload, until: invitation.expiresAt)
-                }
-                VStack(alignment: .leading, spacing: 18) {
-                    invitationControls
-                    ticket(for: invitation.qrPayload, until: invitation.expiresAt)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .backupPanel()
-            .task(id: copiedAt) {
-                guard copiedAt != nil else { return }
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { copiedAt = nil }
-            }
-            .onDisappear {
-                copiedAt = nil
-                copyFailed = false
-            }
-        } else {
+    private var macPairing: some View {
+        let waiting = model.invitation != nil
+        let instructions = reconnecting ? "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
+            : "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
+        return PairingCardLayout {
             MemolightHero(
                 title: reconnecting ? "重新连接 iPhone" : "连接你的 iPhone",
-                detail: reconnecting ? "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
-                    : "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
+                detail: model.notice ?? instructions,
+                fillsAvailableHeight: true
             ) {
-                if model.isBusy {
+                if model.isBusy && !waiting {
                     Button("取消生成") { model.disconnect() }
                 } else {
                     Button { model.startPairing(direction) } label: {
@@ -73,6 +79,31 @@ struct BackupPairingView: View {
                     }
                 }
             }
+            .pairingFace(visible: !waiting)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 26) {
+                    invitationControls
+                        .frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
+                    ticket
+                }
+                VStack(alignment: .leading, spacing: 18) {
+                    invitationControls
+                    ticket.frame(maxWidth: .infinity)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .backupPanel()
+            .pairingFace(visible: waiting)
+        }
+        .task(id: copiedAt) {
+            guard copiedAt != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copiedAt = nil }
+        }
+        .onChange(of: model.invitation) {
+            copiedAt = nil
+            copyFailed = false
         }
     }
 
@@ -88,12 +119,17 @@ struct BackupPairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .padding(.top, 11)
-            if copyFailed {
-                Text("复制失败，请重试或用 iPhone 扫码。")
+            if let feedback = invitationFeedback {
+                Text(feedback)
                     .font(.callout)
                     .foregroundStyle(BackupPalette.warning)
             }
         }
+    }
+
+    private var invitationFeedback: String? {
+        guard model.invitation != nil else { return nil }
+        return copyFailed ? "复制失败，请重试或用 iPhone 扫码。" : model.notice
     }
 
     @ViewBuilder private var invitationActions: some View {
@@ -141,28 +177,40 @@ struct BackupPairingView: View {
         }
     }
 
-    private func ticket(for code: String, until expiration: Date) -> some View {
-        VStack(spacing: 10) {
-            if let image = pairingImage(code) {
-                let side = CGFloat(image.width * max(1, 178 / image.width))
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: side, height: side)
-                    .padding(16)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.black.opacity(0.07)) }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Memolight 配对二维码")
-            } else {
-                Text("二维码无法显示，请复制配对码。")
-                    .font(.callout)
+    private var ticket: some View {
+        let codeSide = 160
+        return VStack(spacing: 10) {
+            ZStack {
+                if let invitation = model.invitation {
+                    if let image = pairingImage(invitation.qrPayload) {
+                        let side = CGFloat(image.width * max(1, codeSide / image.width))
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: side, height: side)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Memolight 配对二维码")
+                    } else {
+                        Text("二维码无法显示，请复制配对码。")
+                            .font(.callout)
+                            .foregroundStyle(.black)
+                    }
+                }
             }
+            .frame(width: CGFloat(codeSide), height: CGFloat(codeSide))
+            .padding(16)
+            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.black.opacity(0.07)) }
             HStack(spacing: 5) {
                 Image(systemName: "timer").accessibilityHidden(true)
                 Text("有效期")
-                Text(expiration, style: .timer).monospacedDigit().fixedSize()
+                if let expiration = model.invitation?.expiresAt {
+                    Text(expiration, style: .timer)
+                } else {
+                    Text(verbatim: "0:00")
+                }
             }
+            .monospacedDigit().fixedSize()
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)

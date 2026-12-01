@@ -92,6 +92,10 @@
     .title-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 13px; color: var(--accent); background: var(--accent-soft); margin-bottom: 15px; }
     .title-icon .icon { width: 23px; height: 23px; }
     .action-row,.result { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pair-slot { display: grid; }
+    .pair-slot > div { grid-area: 1 / 1; min-width: 0; display: grid; }
+    .pair-slot > [inert] { visibility: hidden; }
+    .pair-slot .stage { display: grid; align-content: center; }
     .pair-stage { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 28px; }
     .pair-info { display: grid; flex: 1 1 18em; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: 0 13px; min-width: 0; }
     .pair-info .title-icon { grid-row: span 2; margin: 0; }
@@ -371,13 +375,22 @@
 
     function macPairing() {
       const retry = state.job?.phase === 'interrupted';
-      if (state.pairing === 'offline') {
-        const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
-        const detail = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
-          : '在两台设备上打开 Memolight，用 iPhone 扫描 Mac 生成的配对码。';
-        return hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr')) + (retry ? resultStats() : '');
-      }
-      const scanned = state.pairing === 'scanned';
+      const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
+      const detail = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
+        : '在两台设备上打开 Memolight，用 iPhone 扫描 Mac 生成的配对码。';
+      const panels = {
+        offline: hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr')),
+        code: macPairingTicket(false),
+        scanned: macPairingTicket(true)
+      };
+      // Inactive panels contribute their intrinsic size at the current width.
+      const active = `<div>${panels[state.pairing]}</div>`;
+      const inactive = Object.entries(panels).filter(([step]) => step !== state.pairing)
+        .map(([, panel]) => `<div inert>${panel}</div>`).join('');
+      return `<div class="pair-slot">${active}${inactive}</div>${retry ? resultStats() : ''}`;
+    }
+
+    function macPairingTicket(scanned) {
       const confirmed = state.approvals.has('mac');
       const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : '等待 iPhone 扫码';
       const description = scanned ? `核对校验码与备份方向：${sourceName()} → ${targetName()}。`
@@ -387,8 +400,8 @@
         : action('复制配对码', 'copy-code', '', 'pair-copy', 'copy') + action('取消配对', 'cancel-code', '', 'secondary');
       const refresh = scanned ? '' : `<button type="button" class="ticket-refresh" data-action="make-code" aria-label="刷新配对码" title="刷新配对码">${icon('refresh')}</button>`;
       return `<div class="stage"><div class="pair-stage"><div class="pair-info">${titleIcon(scanned ? 'pair' : 'scan')}<h3>${heading}</h3><p>${description}</p>
-        <div class="pair-details"><div class="action-row">${buttons}</div><p id="copy-error" role="status" hidden>无法复制。请手动复制二维码下方的演示码。</p></div></div>
-        <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><div class="ticket-footer"><span class="ticket-code">${state.code}</span>${refresh}</div></div></div>${retry ? resultStats() : ''}</div>`;
+        <div class="pair-details"><div class="action-row">${buttons}</div>${scanned ? '' : '<p id="copy-error" role="status" hidden>无法复制。请手动复制二维码下方的演示码。</p>'}</div></div>
+        <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><div class="ticket-footer"><span class="ticket-code">${state.code}</span>${refresh}</div></div></div></div>`;
     }
 
     function samplePreview() {
@@ -545,20 +558,21 @@
         : paired() ? phoneJob() : phonePairing();
       if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
-          candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
+          !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
         );
         if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
       }
     }
 
     function focusControl(selector) {
-      let control = document.querySelector(selector);
+      const available = selector + ':not([inert] *)';
+      let control = document.querySelector(available);
       if (!control) return;
       const side = control.closest('[data-side]')?.dataset.side;
       if (side && side !== state.device) {
         state.device = side;
         render();
-        control = document.querySelector(selector);
+        control = document.querySelector(available);
       }
       if (control.closest('[hidden]')) return;
       control.scrollIntoView({ behavior: 'instant', block: 'nearest' });

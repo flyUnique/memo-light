@@ -3,6 +3,7 @@ import SwiftUI
 struct MemolightHero<Actions: View>: View {
     let title: String
     let detail: String
+    var fillsAvailableHeight = false
     @ViewBuilder let actions: () -> Actions
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -34,7 +35,8 @@ struct MemolightHero<Actions: View>: View {
                 .padding(.top, 22)
         }
         .padding(compact ? 24 : 32)
-        .frame(maxWidth: .infinity, minHeight: compact ? 282 : 254, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: compact ? 282 : 254,
+               maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .leading)
         .background {
             GeometryReader { proxy in
                 let width = proxy.size.width

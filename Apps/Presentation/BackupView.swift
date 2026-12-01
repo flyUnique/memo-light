@@ -99,13 +99,16 @@ struct BackupView: View {
                 pageHeader(destination)
                 if destination == .work {
                     workspace
-                    notice
                     #if os(macOS)
+                    // Before a session starts, the pairing card presents notices alongside its action.
+                    if model.hasSession { notice }
                     WorkspaceDirectionPicker(
                         selection: Binding(get: { direction }, set: model.setPreferredDirection),
                         locked: model.isDirectionLocked
                     )
                     storageLocation
+                    #else
+                    notice
                     #endif
                 } else {
                     library
