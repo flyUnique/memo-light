@@ -3,229 +3,217 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f3eb">
+  <meta name="theme-color" content="#1d2139">
   <title>光影拾记 · Memolight 局域网照片备份</title>
   <style>
     :root {
-      color-scheme: light;
-      --paper: #f6f3eb;
-      --card: #fffcf5;
-      --ink: #252c25;
-      --muted: #5f6559;
-      --line: #d7d4c7;
-      --orange: #a44227;
-      --orange-dark: #84331c;
-      --olive: #435543;
-      --soft-green: #edf0e7;
-      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-      --serif: "Songti SC", STSong, "Noto Serif CJK SC", "SimSun", Georgia, serif;
-      --mono: ui-monospace, "SF Mono", Consolas, monospace;
+      color-scheme: light dark;
+      --canvas: #f6f7fb; --surface: #fff; --ink: #212339; --muted: #586278;
+      --line: #dadee8; --accent: #5749c5; --accent-soft: #efedfc; --selected-line: #aaa2e7;
+      --sidebar: #1d2139; --sidebar-text: #f5f4ff; --sidebar-muted: #c1c0d5;
+      --card-shadow: 0 2px 8px #22264108; --radius: 22px;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    *, *::before, *::after { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.6 var(--sans); }
-    button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-    button:disabled { cursor: not-allowed; opacity: .48; }
-    button:focus-visible, a:focus-visible { outline: 3px solid var(--orange); outline-offset: 4px; }
+    @media (prefers-color-scheme: dark) {
+      :root { --canvas: #171924; --surface: #212432; --ink: #f4f4fc; --muted: #b7bed1;
+        --line: #3c4052; --accent: #b7afff; --accent-soft: #33304a; --selected-line: #8279bb;
+        --sidebar: #171a2b; --card-shadow: none; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font-size: 15px; line-height: 1.55; }
+    button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:disabled { cursor: default; }
+    button:focus-visible, dialog:focus-visible { outline: 3px solid #9a84ff; outline-offset: 3px; }
     [hidden] { display: none !important; }
-    img { display: block; width: 100%; height: auto; }
-    figure, h1, h2, h3, p { margin: 0; }
-    .icon { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65; }
-    .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-    .frame { width: min(1260px, calc(100% - 96px)); margin: auto; }
-    .masthead { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 14px; }
-    .identity { display: flex; align-items: center; gap: 12px; }
-    .brand-mark { flex: 0 0 32px; width: 32px; height: 32px; background: var(--orange); display: grid; place-items: center; border-radius: 8px; color: var(--card); }
-    .brand-mark .icon { width: 24px; height: 24px; stroke-width: 1.35; }
-    .wordmark { font-size: 21px; font-weight: 760; letter-spacing: -.065em; line-height: 1; }
-    .header-category { margin-left: 2px; padding-left: 15px; border-left: 1px solid var(--line); color: var(--muted); font-size: 12px; }
-    .header-actions { display: flex; align-items: center; gap: 10px; }
-    .prototype-tag { display: inline-flex; align-items: center; gap: 7px; min-height: 35px; padding: 0 12px; background: #eee9de; border: 1px solid #e5ddce; border-radius: 2px; color: #653824; font-size: 12px; font-weight: 650; }
-    .prototype-tag .icon { width: 14px; height: 14px; }
-    .prototype-tag:hover { background: #e9decb; }
-    .hero { min-height: 330px; display: grid; grid-template-columns: 44% 56%; border: 1px solid var(--line); overflow: hidden; }
-    .hero-copy { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-width: 0; padding: 33px clamp(28px, 4vw, 57px) 36px; background: #f0ecdf; }
-    .hero-copy::after { content: ""; position: absolute; right: 16px; bottom: 16px; width: 19px; height: 19px; border-right: 1px solid #b7aa93; border-bottom: 1px solid #b7aa93; pointer-events: none; }
-    .eyebrow { display: flex; align-items: center; gap: 9px; color: var(--orange); font: 700 10px/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
-    .eyebrow::before { content: ""; height: 1px; width: 17px; background: currentColor; }
-    .hero h1 { margin: 14px 0 3px; font: 650 clamp(56px, 6.2vw, 91px)/1.12 var(--serif); letter-spacing: -.08em; }
-    .hero-tagline { margin-top: 11px; font: 600 clamp(20px, 2.4vw, 30px)/1.4 var(--serif); letter-spacing: .025em; }
-    .hero-copy > p:last-of-type { margin-top: 12px; color: var(--muted); font-size: 13px; }
-    .hero-features { display: flex; flex-wrap: wrap; column-gap: 19px; row-gap: 6px; margin-top: 25px; color: var(--olive); font-size: 11px; font-weight: 650; }
-    .hero-features span { display: inline-flex; align-items: center; gap: 6px; }
-    .hero-features .icon { width: 14px; height: 14px; }
-    .hero-photo { position: relative; min-width: 0; min-height: 100%; background: #8b9c9c; isolation: isolate; }
-    .hero-photo img { position: absolute; height: 100%; object-fit: cover; object-position: center 53%; }
-    .hero-photo::after { position: absolute; z-index: 0; inset: 0; content: ""; background: linear-gradient(180deg, transparent 71%, #172723af 100%); pointer-events: none; }
-    .hero-photo figcaption { position: absolute; z-index: 1; inset: auto 22px 15px; display: flex; justify-content: space-between; align-items: center; gap: 12px; color: #fffef3; font-size: 11px; text-shadow: 0 1px 5px #19251e; }
-    .hero-photo figcaption span:first-child { display: inline-flex; align-items: center; gap: 7px; }
-    .hero-photo .icon { width: 15px; height: 15px; }
-    .workbench { margin-top: 37px; }
-    .workhead { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid #97998a; }
-    .workhead h2 { font: 750 31px/1.25 var(--serif); letter-spacing: -.035em; }
-    .workhead p { margin-top: 5px; color: var(--muted); font-size: 13px; }
-    .signal { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 2px; color: var(--muted); font-size: 11px; font-weight: 650; }
-    .signal::before { content: ""; width: 6px; height: 6px; background: #727466; border-radius: 50%; }
-    .signal[data-paired="true"] { background: var(--soft-green); color: var(--olive); border-color: #c9d0bd; }
-    .signal[data-paired="true"]::before { background: #4c694a; box-shadow: 0 0 0 2px #4c694a23; }
-    .device-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: stretch; gap: 18px; margin-top: 16px; }
-    .device { display: flex; flex-direction: column; min-width: 0; min-height: 443px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
-    .device-head { min-height: 57px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 19px; border-bottom: 1px solid var(--line); }
-    .device-name { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 760; white-space: nowrap; }
-    .device-name .icon { width: 20px; height: 20px; }
-    .device-role { color: var(--muted); font-size: 11px; font-weight: 550; }
-    .device-nav { display: flex; align-items: center; gap: 3px; }
-    .device-nav button { min-height: 35px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 3px; color: var(--muted); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
-    .device-nav button .icon { width: 14px; height: 14px; }
-    .device-nav button[aria-pressed="true"], .device-nav button:hover { color: var(--olive); background: #eeeee3; }
-    .device-nav-count { font: 10px var(--mono); }
-    .mac-content { flex: 1; }
-    .work-controls { padding: 15px 19px 13px; border-bottom: 1px solid var(--line); }
-    .direction { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 11px; }
-    .direction > span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; }
-    .direction-options { display: flex; gap: 6px; }
-    .direction-options button { display: flex; justify-content: center; align-items: center; gap: 6px; min-height: 33px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font-size: 11px; font-weight: 630; white-space: nowrap; }
-    .direction-options button[aria-pressed="true"] { border-color: #ae8a78; background: #f4e8da; color: #773d26; }
-    .direction-options button:hover:not(:disabled) { border-color: var(--orange); }
-    .direction-options .icon { width: 13px; height: 13px; }
-    .steps { display: flex; align-items: center; gap: 7px; list-style: none; padding: 0; margin: 13px 0 0; color: var(--muted); font-size: 10px; font-weight: 650; }
-    .steps li { display: flex; align-items: center; gap: 6px; }
-    .steps li + li::before { content: ""; width: 17px; height: 1px; margin-right: 1px; background: var(--line); }
-    .steps .step-number { display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid var(--line); border-radius: 50%; font: 9px var(--mono); }
-    .steps li[aria-current] { color: var(--orange); }
-    .steps li[aria-current] .step-number { background: var(--orange); border-color: var(--orange); color: #fff; }
-    .steps .complete .step-number { background: var(--soft-green); border-color: #bdcdb9; color: var(--olive); }
-    .stage { padding: 22px 22px 25px; }
-    .stage h3 { font: 750 27px/1.25 var(--serif); letter-spacing: -.02em; margin: 0; }
-    .stage p { margin-top: 7px; max-width: 42ch; color: var(--muted); font-size: 13px; }
-    .pair-stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(102px, .49fr); align-items: center; column-gap: 20px; }
-    .title-icon { display: grid; place-items: center; width: 35px; height: 35px; margin-bottom: 10px; border: 1px solid #dcdacb; border-radius: 4px; background: #f0efe3; color: var(--olive); }
-    .title-icon .icon { width: 18px; height: 18px; }
-    .pair-ticket { display: grid; justify-items: center; align-content: center; gap: 7px; min-height: 142px; border: 1px dashed #baab98; padding: 9px; background: #f5efdf; color: #675744; }
-    .pair-ticket .qr-placeholder { width: 67px; height: 67px; display: grid; place-items: center; border-radius: 3px; background: #e9e1cf; color: #695642; }
-    .pair-ticket .qr-placeholder .icon { width: 37px; height: 37px; stroke-width: 1.05; }
-    .pair-ticket img { width: min(90px, 100%); image-rendering: pixelated; }
-    .ticket-label { font-size: 10px; font-weight: 650; text-align: center; }
-    .ticket-code { font: 700 12px var(--mono); letter-spacing: .14em; }
-    .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 13px; margin-top: 15px; }
-    .button { display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 40px; padding: 6px 12px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; font-weight: 710; }
-    .button .icon { width: 15px; height: 15px; }
-    .primary { color: white; background: var(--orange); border-color: var(--orange); }
-    .primary:hover:not(:disabled) { background: var(--orange-dark); border-color: var(--orange-dark); }
-    .secondary { border-color: var(--line); background: #fffcf5; color: var(--ink); }
-    .secondary:hover:not(:disabled) { background: #f0eddf; }
-    .text-button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; border-radius: 3px; color: var(--orange-dark); font-size: 11px; font-weight: 670; }
-    .text-button:hover { text-decoration: underline; text-underline-offset: 3px; }
-    .hint { color: var(--muted); font-size: 11px; }
-    .companion { display: grid; flex: 1; place-items: center; align-content: start; min-width: 0; padding: 16px 19px 20px; background: radial-gradient(ellipse at 50% 25%, #e9eadf, #e3e6da); }
-    .phone-shell { position: relative; width: min(252px, 100%); min-height: 342px; display: flex; flex-direction: column; padding: 29px 13px 11px; border: 5px solid #353d34; border-radius: 32px; background: var(--card); box-shadow: 0 8px 17px #26342225, inset 0 0 0 1px #c4c8ba; }
-    .phone-shell::before { content: ""; position: absolute; top: 8px; left: calc(50% - 25px); width: 50px; height: 12px; border-radius: 10px; background: #353d34; }
-    .phone-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; color: var(--olive); font-size: 10px; font-weight: 700; }
-    .phone-top > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
-    .phone-top .icon { width: 12px; height: 12px; }
-    .phone-body { flex: 1; min-width: 0; }
-    .phone-panel { min-height: 133px; padding: 11px; border: 1px solid #d9dfce; border-radius: 8px; background: #eef0e6; }
-    .phone-panel .title-icon { width: 27px; height: 27px; margin-bottom: 7px; background: #dfe5d6; border: 0; border-radius: 5px; }
-    .phone-panel .title-icon .icon { width: 16px; height: 16px; }
-    .phone-body h3 { font: 760 18px/1.2 var(--serif); }
-    .phone-body p { margin-top: 5px; color: var(--muted); font-size: 10.5px; }
-    .phone-body .button { min-height: 36px; width: 100%; margin-top: 9px; padding: 5px 8px; font-size: 11px; }
-    .phone-section-title { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .phone-section-title h3 { font: 760 20px/1.25 var(--serif); }
-    .phone-tabs { display: flex; justify-content: space-around; gap: 2px; margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
-    .phone-tabs button { flex: 1; justify-content: center; }
-    .samples { margin-top: 12px; }
-    .samples > p { margin: 0 0 4px; color: var(--muted); font-size: 10px; }
-    .sample-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-    .sample-grid button { overflow: hidden; border-radius: 4px; background: #e2decd; min-width: 0; }
-    .sample-grid img { aspect-ratio: 1.12; object-fit: cover; transition: transform .2s; }
-    .sample-grid button:hover img, .photo-card:hover img { transform: scale(1.055); }
-    .photo-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-    .photo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-    .photo-card { position: relative; display: block; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: #f9f5eb; color: var(--ink); text-align: left; }
-    .thumb { display: block; overflow: hidden; background: #e2decd; }
-    .photo-card img { aspect-ratio: 1.45; object-fit: cover; transition: transform .2s; }
-    .photo-card .filename { display: block; overflow: hidden; padding: 5px 6px; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.4 var(--mono); }
-    .photo-card[aria-pressed="true"] { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange); }
-    .photo-check { position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid #fff6e8; border-radius: 50%; background: #202a268b; color: #fff; }
-    .photo-check .icon { width: 11px; height: 11px; }
-    [aria-pressed="true"] .photo-check { background: var(--orange); }
-    .phone-body .photo-grid { gap: 5px; }
-    .phone-body .photo-card img { aspect-ratio: 1; }
-    .phone-body .photo-card .filename { padding: 4px 3px; font-size: 8px; }
-    .phone-body .hint { font-size: 10px; }
-    .result { margin-top: 13px; }
-    .progress-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 10px; color: var(--muted); font-size: 12px; }
-    .progress-top span { color: var(--ink); font: 650 12px var(--mono); }
-    progress { display: block; width: 100%; height: 8px; margin-top: 5px; overflow: hidden; accent-color: var(--olive); background: #eae6da; border: none; border-radius: 10px; }
-    progress::-webkit-progress-bar { background: #eae6da; border-radius: 10px; }
-    progress::-webkit-progress-value { background: var(--olive); border-radius: 10px; }
-    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 12px 0 0; }
-    .stats div { padding: 7px 9px; background: #eeefe5; border: 1px solid #dce0d2; border-radius: 3px; }
-    .stats dt { color: var(--muted); font-size: 10px; }
-    .stats dd { margin: 1px 0 0; font: 650 18px var(--mono); }
-    .micronote { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 9px; color: var(--muted); font-size: 11px; }
-    .empty { margin-top: 15px; padding: 18px 11px; border: 1px dashed var(--line); background: #f8f5eb; color: var(--muted); text-align: center; font-size: 11px; }
-    .phone-body .empty { margin-top: 10px; padding: 11px 7px; }
-    .footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 13px 0 25px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
-    .footer .icon { width: 14px; height: 14px; }
-    .footer span:first-child { display: inline-flex; align-items: center; gap: 7px; }
-    dialog { width: min(475px, calc(100% - 30px)); max-height: calc(100% - 30px); padding: 22px; border: 1px solid #bdbbad; border-radius: 8px; background: var(--card); color: var(--ink); box-shadow: 0 12px 40px #212c24a0; }
-    dialog::backdrop { background: #27352ca6; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .modal-head h2 { font: 750 27px/1.2 var(--serif); }
-    .close-modal { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 4px; background: #efebdf; }
-    .close-modal:hover { background: #e1dbcd; }
-    .modal-content p, .modal-content li { margin-top: 9px; color: var(--muted); font-size: 13px; }
-    .modal-content ol { padding-left: 22px; }
-    .modal-content img { max-height: 63vh; margin-top: 10px; border-radius: 4px; object-fit: contain; background: #eeeadf; }
-    @media (max-width: 1000px) {
-      .frame { width: calc(100% - 56px); }
-      .hero { min-height: 322px; }
-      .device-layout { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 13px; }
-      .device-head { padding-inline: 12px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .icon { width: 1.2em; height: 1.2em; display: inline-block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.16em; }
+    .shell { display: grid; grid-template-columns: clamp(205px,19vw,250px) minmax(0,1fr); min-height: 100svh; }
+    .sidebar {
+      position: sticky; top: 0; align-self: start; min-height: 520px; height: 100svh; display: flex; flex-direction: column;
+      padding: 40px 19px 24px; color: var(--sidebar-text);
+      background: radial-gradient(ellipse at 0% 0%, #393651 0%, transparent 44%), linear-gradient(165deg,var(--sidebar) 30%,#1c2033);
     }
-    @media (max-width: 760px) {
-      .frame { width: calc(100% - 32px); }
-      .masthead { min-height: 62px; }
-      .header-category { display: none; }
-      .hero { grid-template-columns: 1fr; }
-      .hero-copy { padding: 23px 23px 26px; }
-      .hero h1 { font-size: clamp(49px, 11vw, 65px); }
-      .hero-features { margin-top: 15px; }
-      .hero-photo { min-height: clamp(160px, 46vw, 255px); }
-      .hero-photo figcaption { inset-inline: 12px; bottom: 10px; }
-      .workbench { margin-top: 28px; }
-      .workhead { align-items: flex-start; }
-      .workhead h2 { font-size: 27px; }
-      .workhead p { font-size: 11px; }
-      .device-layout { grid-template-columns: minmax(0, 1fr); }
-      .device { min-height: 0; }
-      .stage { padding: 17px 14px 20px; }
-      .stage h3 { font-size: 23px; }
-      .work-controls { padding-inline: 12px; }
-      .pair-stage { column-gap: 10px; }
-      .pair-ticket { min-height: 124px; }
-      .footer { flex-wrap: wrap; }
+    .identity { display: flex; align-items: center; gap: 11px; margin: 0 8px 46px; line-height: 1.2; }
+    .brand-mark { flex: none; width: 41px; height: 41px; }
+    .brand-type { display: grid; gap: 4px; }
+    .wordmark { font-size: 20px; font-weight: 700; letter-spacing: -.055em; }
+    .brand-name { color: var(--sidebar-muted); font-size: 12px; letter-spacing: .12em; }
+    .sidebar nav { display: grid; gap: 6px; }
+    .device-nav button, .device-switch button, .help, .shelf-link, .text-button { background: transparent; border: 0; }
+    .device-nav button { min-height: 46px; display: flex; align-items: center; gap: 13px; border-radius: 11px; text-align: left; padding: 9px 14px; color: var(--sidebar-muted); font-size: 15px; font-weight: 550; }
+    .device-nav button .icon { width: 20px; height: 20px; }
+    .device-nav button[aria-pressed="true"] { color: white; background: #67608a50; box-shadow: inset 0 0 0 1px #ffffff0a; }
+    .device-nav button[aria-pressed="true"] > .icon { color: #c0b5ff; }
+    .device-nav-count { font-size: 12px; min-width: 24px; padding: 0 6px; text-align: center; border-radius: 6px; margin-left: auto; font-variant-numeric: tabular-nums; background: #ffffff10; }
+    .local-device { display: flex; align-items: center; gap: 12px; margin: auto 6px 0; padding: 20px 4px 0; border-top: 1px solid #ffffff20; }
+    .local-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #ffffff0f; color: #cfcbeb; }
+    .local-device strong { display: block; font-size: 14px; font-weight: 600; }
+    .local-role { color: var(--sidebar-muted); font-size: 12px; }
+    .main { width: 100%; min-width: 0; max-width: 1260px; margin: 0 auto; padding: clamp(30px,4.3vw,64px) clamp(32px,4.4vw,72px) 48px; }
+    .topline { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
+    h1,h2,h3,p { margin: 0; } h1,h2,h3 { line-height: 1.23; letter-spacing: -.025em; }
+    .page-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+    h1 { font-size: clamp(28px,3vw,40px); font-weight: 700; }
+    .signal { border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px; background: var(--surface); color: var(--muted); white-space: nowrap; font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
+    .signal::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #8b92a3; }
+    .signal[data-paired="true"]::before { background: #32967d; }
+    .preview-tools { display: flex; align-items: center; gap: 9px; }
+    .device-switch { display: inline-flex; align-items: center; border: 1px solid var(--line); padding: 3px; border-radius: 12px; }
+    .device-switch button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; min-height: 31px; padding: 4px 12px; border-radius: 8px; color: var(--muted); }
+    .device-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px #15192c20; }
+    .help { display: grid; place-items: center; color: var(--muted); width: 36px; height: 36px; border-radius: 11px; }
+    .help .icon { width: 21px; height: 21px; }
+    .stage, .phone-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(22px,3vw,36px); box-shadow: var(--card-shadow); }
+    .stage h3,.phone-panel h3,.phone-section-title h3,.photo-heading h3,.library-view h3 { font-size: clamp(22px,2.35vw,31px); font-weight: 650; }
+    .stage p,.phone-panel p,.library-view p,.samples p { color: var(--muted); margin: 9px 0 20px; }
+    .photo-hero {
+      position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius); min-height: clamp(280px,27vw,370px);
+      display: flex; flex-direction: column; justify-content: end; align-items: start; padding: clamp(30px,3.6vw,55px);
+      background: linear-gradient(110deg,#15102a,#29143b); color: #fff;
     }
-    @media (max-width: 350px) {
-      .frame { width: calc(100% - 24px); }
-      .direction { column-gap: 7px; }
-      .direction-options button { gap: 4px; padding-inline: 6px; }
-      .hero-copy { padding-inline: 17px; }
-      .device-name { font-size: 14px; gap: 5px; }
-      .device-role { font-size: 10px; }
-      .device-nav button { padding-inline: 6px; }
+    .photo-hero::before { content: ""; position: absolute; inset: 0 0 0 auto; z-index: -2; width: min(100%,56vw,720px);
+      background: url("../Apps/Assets.xcassets/MemolightLandscape.imageset/hero.jpg") right center/cover no-repeat; mask-image: linear-gradient(90deg,transparent,#000 20%); }
+    .photo-hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg,#170f2b8c 0%,#170f2b65 34%,transparent 64%); }
+    .photo-hero h3 { font-size: clamp(31px,3.5vw,52px); font-weight: 660; line-height: 1.15; }
+    .photo-hero p { color: #f1effb; max-width: min(50%,25em); font-size: clamp(14px,1.35vw,17px); margin: 12px 0 24px; text-wrap: pretty; }
+    .button, .text-button { min-height: 42px; display: inline-flex; justify-content: center; align-items: center; gap: 9px; padding: 8px 16px; font-size: 14px; line-height: 1.35; font-weight: 600; border-radius: 10px; }
+    .button { border: 1px solid transparent; }
+    .primary { background: #5749c5; color: white; }
+    .secondary { background: var(--surface); border-color: var(--line); }
+    .text-button { color: var(--accent); padding-inline: 8px; }
+    .photo-hero .primary { color: #33305f; background: #fff; padding: 11px 18px; box-shadow: 0 4px 16px #15122624; }
+    .button:disabled { opacity: .5; }
+    @media (hover:hover) {
+      .button:hover:not(:disabled),.device-switch button:hover,.help:hover { filter: brightness(.95); }
+      .text-button:hover,.shelf-link:hover span { text-decoration: underline; text-underline-offset: 3px; }
+      .device-nav button:hover { background: #ffffff12; }
     }
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+    .title-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 13px; color: var(--accent); background: var(--accent-soft); margin-bottom: 15px; }
+    .title-icon .icon { width: 23px; height: 23px; }
+    .action-row,.result { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pair-stage { display: flex; align-items: center; justify-content: space-between; gap: 28px; }
+    .pair-ticket { display: grid; justify-items: center; flex: none; gap: 9px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: #29283e; }
+    .pair-ticket img { width: 132px; height: 132px; object-fit: contain; image-rendering: pixelated; }
+    .ticket-code { letter-spacing: .16em; font: 600 18px ui-monospace,monospace; }
+    .work-controls { margin-top: 26px; display: grid; gap: 18px; }
+    .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
+    .direction-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+    .direction-options button { display: flex; align-items: center; text-align: left; gap: 12px; padding: 15px 17px; font-size: 14px; line-height: 1.3; font-weight: 600;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .direction-options button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--selected-line); }
+    .direction-options button:disabled:not([aria-pressed="true"]) { opacity: .55; }
+    .direction-options button > .icon { width: 22px; height: 22px; color: var(--muted); }
+    .direction-options button > span { min-width: 0; } .direction-options button strong,.shelf-copy strong { display: block; font-weight: 600; }
+    .direction-options button small,.shelf-copy small { display: block; color: var(--muted); font-size: 12px; font-weight: 450; margin-top: 4px; }
+    .direction-options button .radio { flex: none; margin-left: auto; display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid var(--muted); border-radius: 50%; }
+    .direction-options button[aria-pressed="true"] > .icon { color: var(--accent); }
+    .direction-options button[aria-pressed="true"] .radio { background: #5749c5; border-color: #5749c5; color: #fff; }
+    .direction-options button .radio .icon { width: 11px; height: 11px; stroke-width: 2.4; }
+    .shelf-link { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 14px 18px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); gap: 12px; }
+    .shelf-link > .icon { margin-left: auto; width: 16px; }
+    .shelf-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--accent); background: var(--accent-soft); }
+    .shelf-copy strong { font-size: 14px; } .shelf-copy small { margin-top: 0; }
+    .photo-heading,.phone-section-title,.progress-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .hint { color: var(--muted); font-size: 13px; }
+    .photo-grid,.sample-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 0; margin: 14px 0 20px; }
+    .photo-card,.sample-grid button { min-width: 0; padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 13px; text-align: left; position: relative; }
+    .photo-card[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .thumb,.sample-grid button { display: block; aspect-ratio: 1.5; }
+    .thumb img,.sample-grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .filename { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 8px 11px; font-size: 13px; font-weight: 600; }
+    .photo-check { position: absolute; right: 7px; top: 7px; width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; color: #fff; border: 1.5px solid white; background: #24263573; }
+    .photo-check .icon { width: 14px; }
+    .photo-card[aria-pressed="true"] .photo-check { background: #5749c5; }
+    .library-view { margin-top: 5px; }
+    .library-count,.filesize { color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .library-view .shelf-link { justify-content: start; margin-top: 20px; }
+    .library-view .photo-grid { grid-template-columns: repeat(auto-fill,minmax(min(165px,100%),1fr)); }
+    .library-view .photo-card { border: 0; background: none; border-radius: 0; }
+    .library-view .thumb { border-radius: 12px; overflow: hidden; }
+    .library-view .filename { padding: 7px 0 0; }
+    .filesize { display: block; padding: 0; }
+    .empty { display: grid; place-items: center; text-align: center; min-height: 220px; border: 1px solid var(--line); border-radius: 16px; padding: 28px; color: var(--muted); background: var(--surface); }
+    .empty > div { display: grid; justify-items: center; gap: 8px; }
+    .empty .icon { width: 36px; height: 36px; color: var(--accent); margin-bottom: 2px; }
+    .empty strong { color: var(--ink); font-size: 18px; }
+    .progress-top { margin: 18px 0 6px; font-size: 14px; }
+    progress { width: 100%; height: 9px; border-radius: 9px; display: block; overflow: hidden; border: 0; appearance: none; background: var(--accent-soft); }
+    progress::-webkit-progress-bar { background: var(--accent-soft); }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 9px; }
+    progress::-moz-progress-bar { background: var(--accent); }
+    .stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin: 18px 0; }
+    .stats div { border-radius: 12px; padding: 12px; background: var(--canvas); }
+    .stats dt { font-size: 13px; color: var(--muted); } .stats dd { margin: 4px 0 0; font-size: 23px; line-height: 1.3; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .phone-panel .button,.phone-panel .text-button { margin: 0 5px 5px 0; }
+    .samples { margin-top: 20px; }
+    .samples p { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
+    .samples .sample-grid { margin-bottom: 0; }
+    .phone-picker { padding: 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); }
+    .phone-picker p { color: var(--muted); }
+    dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 20px; padding: 22px; max-width: min(460px,calc(100vw - 28px)); box-shadow: 0 20px 90px #10122655; }
+    dialog::backdrop { background: #14152991; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .modal-head h2 { font-size: 20px; }
+    .modal-head button { background: var(--canvas); color: var(--ink); border: 0; width: 36px; height: 36px; border-radius: 50%; }
+    .modal-content img { width: 100%; height: auto; max-height: 55vh; object-fit: contain; margin-top: 15px; border-radius: 12px; }
+    .modal-content p,.modal-content ol { margin: 12px 0 0; color: var(--muted); }
+    .modal-content li { margin: 7px 0; }
+    .switch-label { color: var(--muted); font-size: 12px; }
+    .shell[data-device="phone"] .main { max-width: 770px; }
+    @media (max-width:1050px) {
+      .switch-label { display: none; }
+      .main { padding: 30px 30px 40px; }
     }
+    @media (max-width:830px) {
+      .shell { grid-template-columns: 164px minmax(0,1fr); }
+      .sidebar { padding-left: 10px; padding-right: 10px; }
+      .identity { gap: 7px; margin-inline: 4px; } .wordmark { font-size: 18px; }
+      .brand-mark { width: 34px; height: 34px; } .work-controls { gap: 12px; }
+      .page-heading { display: grid; } .topline { align-items: start; }
+    }
+    @media (max-width:640px) {
+      .shell { display: flex; flex-direction: column; min-height: 100svh; }
+      .sidebar { position: static; width: 100%; height: auto; min-height: 0; display: block; padding: 14px 18px 0; background: var(--canvas); color: var(--ink); }
+      .identity { margin: 0; } .brand-type { display: flex; align-items: baseline; gap: 8px; }
+      .brand-name { font-size: 11px; color: var(--muted); } .brand-mark { width: 30px; height: 30px; }
+      .local-device { display: none; }
+      .sidebar nav:not([hidden]) { position: fixed; z-index: 3; inset: auto 0 0; display: flex; background: var(--surface); border-top: 1px solid var(--line); padding: 5px 12px max(5px,env(safe-area-inset-bottom)); gap: 6px; }
+      .device-nav button { color: var(--muted); flex: 1; justify-content: center; min-height: 44px; padding: 6px; gap: 6px; font-size: 13px; }
+      .device-nav button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+      .device-nav button[aria-pressed="true"] > .icon { color: inherit; }
+      .device-nav-count { margin: 0; min-width: unset; background: transparent; }
+      .main { padding: 22px 16px 84px; }
+      .topline { align-items: center; margin-bottom: 16px; gap: 8px; }
+      .page-heading { gap: 5px; } h1 { font-size: 30px; } .signal { font-size: 11px; border: 0; padding: 0; background: none; }
+      .preview-tools { gap: 4px; } .device-switch { padding: 2px; border-radius: 10px; }
+      .device-switch button { padding: 5px 8px; min-height: 44px; font-size: 12px; gap: 4px; }
+      .help { position: absolute; inset: 7px 10px auto auto; height: 44px; width: 44px; color: var(--muted); }
+      .photo-hero { min-height: 332px; border-radius: 17px; padding: 22px; }
+      .photo-hero::before { top: 0; bottom: auto; width: 100%; height: 72%; background-position: center 46%; mask-image: linear-gradient(180deg,#000 45%,transparent); }
+      .photo-hero::after { background: linear-gradient(0deg,#17102bd9 0%,#17102ba8 30%,transparent 68%); }
+      .photo-hero h3 { font-size: 31px; } .photo-hero p { max-width: 100%; font-size: 14px; margin: 10px 0 18px; }
+      .work-controls,.samples { margin-top: 14px; }
+      .stage,.phone-panel,.phone-picker { padding: 20px; border-radius: 17px; }
+      .card-title { font-size: 16px; } .direction-options { gap: 6px; margin-top: 12px; }
+      .direction-options button { padding: 10px 9px; gap: 7px; }
+      .direction-options button > .icon { width: 17px; }
+      .direction-options button small { font-size: 11px; }
+      .direction-options button .radio { display: none; }
+      .pair-stage { align-items: start; flex-direction: column; gap: 18px; }
+      .button,.text-button { min-height: 44px; }
+      .photo-grid,.sample-grid { gap: 6px; }
+      .library-view .photo-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+      .thumb,.sample-grid button { aspect-ratio: 1; }
+      .filename { padding: 6px; font-size: 11px; }
+      .stats { gap: 6px; } .stats div { padding: 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; transition: none !important; } }
   </style>
 </head>
 <body>
   <svg class="sr-only" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-    <symbol id="i-brand" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3"/><path d="M12 5.5c.7 3.6 2.9 5.8 6.5 6.5-3.6.7-5.8 2.9-6.5 6.5-.7-3.6-2.9-5.8-6.5-6.5 3.6-.7 5.8-2.9 6.5-6.5z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 8a14 14 0 0 1 18 0M6 12a9.5 9.5 0 0 1 12 0m-9 4a4.5 4.5 0 0 1 6 0m-3 4h.01"/></symbol>
-    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
     <symbol id="i-mac" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M3 14h18"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.5" rx="2"/><path d="M10 6h4m-3 12h2"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
@@ -237,74 +225,35 @@
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
-    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   </svg>
 
-  <header class="masthead frame">
-    <div class="identity">
-      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg></span>
-      <span class="wordmark">Memolight</span>
-      <span class="header-category">局域网照片备份</span>
-    </div>
-    <div class="header-actions">
-      <button class="prototype-tag" type="button" data-action="help"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>交互演示</button>
-    </div>
-  </header>
-
-  <main class="frame">
-    <section class="hero" aria-labelledby="page-title">
-      <div class="hero-copy">
-        <span class="eyebrow">Memolight for Mac &amp; iPhone</span>
-        <h1 id="page-title">光影拾记</h1>
-        <p class="hero-tagline">把照片，备份到身边。</p>
-        <p>在同一个 Wi‑Fi 下，选一批照片，从一台设备备份到另一台。</p>
-        <div class="hero-features">
-          <span><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg>局域网直传</span>
-          <span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>保留原件</span>
+  <div class="shell">
+    <aside class="sidebar" aria-label="设备导航">
+      <div class="identity">
+        <img class="brand-mark" src="../Apps/Assets.xcassets/AppIcon.appiconset/mac-128.png" alt="" width="41" height="41">
+        <div class="brand-type"><span class="wordmark">Memolight</span><span class="brand-name">光影拾记</span></div>
+      </div>
+      <nav id="mac-nav" class="device-nav" aria-label="Mac 导航" data-side="mac"></nav>
+      <nav id="phone-nav" class="device-nav" aria-label="iPhone 导航" data-side="phone" hidden></nav>
+      <div class="local-device"><span class="local-icon" id="local-icon" aria-hidden="true"></span><div><strong id="local-device-name"></strong><span class="local-role" id="local-role"></span></div></div>
+    </aside>
+    <main class="main">
+      <header class="topline">
+        <div class="page-heading"><h1 id="workbench-title">工作台</h1><span class="signal" id="connection-label">设备未配对</span></div>
+        <div class="preview-tools"><span class="switch-label">演示设备</span>
+          <div class="device-switch" role="group" aria-label="切换演示设备">
+            <button type="button" data-action="device" data-value="mac" aria-pressed="true" aria-label="切换到 Mac 演示"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg>Mac</button>
+            <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 iPhone 演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>iPhone</button>
+          </div>
+          <button class="help" type="button" data-action="help" title="演示说明" aria-label="演示说明"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
         </div>
-      </div>
-      <figure class="hero-photo">
-        <img src="assets/lighthouse.jpg" alt="雾中的海岸灯塔矗立在礁石上">
-        <figcaption><span><svg class="icon" aria-hidden="true"><use href="#i-photos"/></svg>演示相册 · 海岸灯塔</span></figcaption>
-      </figure>
-    </section>
-
-    <section class="workbench" aria-labelledby="workbench-title">
-      <div class="workhead">
-        <div>
-          <h2 id="workbench-title">备份工作台</h2>
-          <p>在浏览器里体验两端操作。照片与连接均为演示。</p>
-        </div>
-        <span class="signal" id="connection-label">设备未配对</span>
-      </div>
-      <div class="device-layout">
-        <section class="device" aria-labelledby="mac-title">
-          <div class="device-head">
-            <h3 class="device-name" id="mac-title"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg>Mac<span class="device-role" id="mac-role">接收端</span></h3>
-            <nav class="device-nav" aria-label="Mac 视图" id="mac-nav"></nav>
-          </div>
-          <div id="mac-content" class="mac-content"></div>
-        </section>
-        <section class="device" aria-labelledby="iphone-title">
-          <div class="device-head">
-            <h3 class="device-name" id="iphone-title"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>iPhone<span class="device-role" id="iphone-role">发送端</span></h3>
-            <span class="hint">同一 Wi‑Fi</span>
-          </div>
-          <div class="companion">
-            <div class="phone-shell">
-              <div class="phone-top"><span><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg>Memolight</span><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg></div>
-              <div class="phone-body" id="phone-body"></div>
-              <nav class="phone-tabs device-nav" aria-label="iPhone 视图" id="phone-nav"></nav>
-            </div>
-          </div>
-        </section>
-      </div>
-    </section>
-
-    <footer class="footer">
-      <span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>演示使用内置样张，备份留在此浏览器。</span>
-    </footer>
-  </main>
+      </header>
+      <section class="device" id="mac-content" data-side="mac" aria-label="Mac 工作区"></section>
+      <section class="device" id="phone-body" data-side="phone" aria-label="iPhone 工作区" hidden></section>
+    </main>
+  </div>
 
   <div class="sr-only" role="status" id="announcement"></div>
   <dialog id="modal" aria-labelledby="modal-title">
@@ -326,8 +275,8 @@
       hills: { name: '暮色山脊.jpg', title: '暮色山脊', size: 4.6 }
     };
     const devices = {
-      mac: { label: 'Mac', assets: ['lake', 'magnolia', 'hills'], storage: 'Finder 中选定位置的 Memolight 备份文件夹。' },
-      phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'], storage: 'Memolight 应用内，按需使用系统分享导出。' }
+      mac: { label: 'Mac', assets: ['lake', 'magnolia', 'hills'] },
+      phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'] }
     };
     const storageKey = 'memolight-demo-library-v1';
     const byId = (id) => document.getElementById(id);
@@ -349,6 +298,7 @@
 
     const state = {
       pairing: 'offline', approvals: new Set(), code: '', sender: 'phone', selected: new Set(), job: null,
+      device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
       tabs: { mac: 'work', phone: 'work' }
     };
     let jobTimer;
@@ -371,50 +321,52 @@
     }
 
     function renderNav(side) {
-      return [['work', side === 'mac' ? '工作台' : '备份', 'pair'], ['library', '备份库', 'folder']].map(([tab, name, graphic]) => `
-        <button type="button" data-action="tab" data-value="${side}-${tab}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}${name}${tab === 'library' ? ` <span class="device-nav-count">${library[side].size}</span>` : ''}</button>
+      return [['work', side === 'mac' ? '工作台' : '备份', 'grid'], ['library', '备份库', 'photos']].map(([tab, name, graphic]) => `
+        <button type="button" data-action="tab" data-value="${side}-${tab}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}${name}${tab === 'library' && library[side].size ? ` <span class="device-nav-count">${library[side].size}</span>` : ''}</button>
       `).join('');
     }
 
+
+
     function controls() {
-      const direction = ['phone', 'mac'].map((side) => `
-        <button type="button" data-action="direction" data-value="${side}" aria-pressed="${state.sender === side}"${directionLocked() ? ' disabled' : ''}>
-          ${devices[side].label}${icon('arrow')}${devices[side === 'phone' ? 'mac' : 'phone'].label}
-        </button>
-      `).join('');
-      const inBatch = state.job && state.job.phase !== 'declined';
-      const step = !paired() ? 1 : inBatch ? 3 : 2;
-      const steps = ['配对', '选照片', '备份'].map((label, index) => {
-        const position = index + 1;
-        const indicator = position < step ? icon('check') : position;
-        return `<li${position === step ? ' aria-current="step"' : position < step ? ' class="complete"' : ''}><span class="step-number" aria-hidden="true">${indicator}</span>${label}</li>`;
+      const options = ['phone', 'mac'].map((side) => {
+        const selected = state.sender === side;
+        const target = side === 'phone' ? 'mac' : 'phone';
+        return `<button type="button" data-action="direction" data-value="${side}" aria-pressed="${selected}"${directionLocked() ? ' disabled' : ''}>
+          ${icon(side)}<span><strong>${devices[side].label} → ${devices[target].label}</strong><small>${side === 'phone' ? '从 iPhone 相册发送' : '从 Finder 选择照片'}</small></span>
+          <span class="radio" aria-hidden="true">${selected ? icon('check') : ''}</span></button>`;
       }).join('');
-      return `<div class="work-controls"><div class="direction"><span id="direction-label">备份方向</span><div class="direction-options" role="group" aria-labelledby="direction-label">${direction}</div></div><ol class="steps" aria-label="备份步骤">${steps}</ol></div>`;
+      const destination = receiver() === 'mac' ? 'Mac 备份文件夹' : 'iPhone 应用内备份库';
+      return `<div class="work-controls">
+        <section class="settings-card" aria-labelledby="direction-label"><h2 class="card-title" id="direction-label">备份方向</h2>
+          <div class="direction-options" role="group" aria-labelledby="direction-label">${options}</div></section>
+        <button type="button" data-action="open-receiver" class="shelf-link" aria-label="打开${targetName()}备份库">
+          <span class="shelf-icon">${icon(receiver() === 'mac' ? 'folder' : 'phone')}</span><span class="shelf-copy"><small>保存位置</small><strong>${destination}</strong></span>${icon('chevron')}</button>
+      </div>`;
+    }
+
+    function hero(heading, description, buttons) {
+      return `<section class="photo-hero"><h3>${heading}</h3><p>${description}</p><div class="action-row">${buttons}</div></section>`;
     }
 
     function macPairing() {
-      const phase = state.pairing;
       const retry = state.job?.phase === 'interrupted';
-      let heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
-      let description = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。' : '在 Mac 生成配对码，再在 iPhone 上模拟扫码。';
-      let buttons = action('生成配对码', 'make-code', '', 'primary', 'arrow');
-      if (phase === 'code') {
-        heading = '等待 iPhone 扫码';
-        description = '在 iPhone 点击「模拟扫码」，再在两端确认配对。';
-        buttons = action('前往 iPhone', 'jump', 'phone-scan', 'primary', 'arrow') +
-          action('刷新配对码', 'make-code', '', 'text-button');
+      if (state.pairing === 'offline') {
+        const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
+        const detail = retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
+          : '在两台设备上打开 Memolight，用 iPhone 扫描 Mac 生成的配对码。';
+        return hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr')) + (retry ? resultStats() : '');
       }
-      if (phase === 'scanned') {
-        const confirmed = state.approvals.has('mac');
-        heading = confirmed ? '等待 iPhone 确认' : '确认配对';
-        description = `核对校验码与备份方向：${sourceName()} → ${targetName()}。`;
-        buttons = confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'secondary', 'arrow')
-          : action('确认配对', 'pair', 'mac', 'primary', 'check');
-      }
-      const ticket = phase === 'offline'
-        ? `<span class="qr-placeholder">${icon('qr')}</span><span class="ticket-label">配对码尚未生成</span>`
-        : `<img src="assets/pairing.png" alt="仅供演示的配对二维码" width="155" height="155"><span class="ticket-code">${state.code}</span>`;
-      return `<div class="stage"><div class="pair-stage"><div>${titleIcon('pair')}<h3>${heading}</h3><p>${description}</p><div class="action-row">${buttons}</div></div><div class="pair-ticket">${ticket}</div></div>${retry ? resultStats() : ''}</div>`;
+      const scanned = state.pairing === 'scanned';
+      const confirmed = state.approvals.has('mac');
+      const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : '等待 iPhone 扫码';
+      const description = scanned ? `核对校验码与备份方向：${sourceName()} → ${targetName()}。`
+        : '切换到 iPhone 演示并模拟扫码，随后在两端确认配对。';
+      const buttons = scanned ? (confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'primary', 'arrow')
+        : action('确认配对', 'pair', 'mac', 'primary', 'check'))
+        : action('前往 iPhone', 'jump', 'phone-scan', 'primary', 'arrow') + action('刷新配对码', 'make-code', '', 'text-button');
+      return `<div class="stage"><div class="pair-stage"><div>${titleIcon('pair')}<h3>${heading}</h3><p>${description}</p><div class="action-row">${buttons}</div></div>
+        <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><span class="ticket-code">${state.code}</span></div></div>${retry ? resultStats() : ''}</div>`;
     }
 
     function samplePreview() {
@@ -428,9 +380,11 @@
     }
 
     function phonePairing() {
-      let content = phonePanel('等待配对', '先在 Mac 生成配对码。', 'scan');
+      let content = hero('连接你的 Mac', '在同一局域网内，用 iPhone 扫描 Mac 上的配对码。',
+        action('前往 Mac 生成配对码', 'jump', 'mac-code', 'primary', 'arrow'));
       if (state.pairing === 'code') {
-        content = phonePanel('扫描配对码', '使用 Mac 上的一次性配对码。', 'scan', action('模拟扫码', 'scan', '', 'primary', 'arrow'));
+        content = hero('扫描配对码', 'Mac 已生成配对码。模拟扫码后，在两端确认本次备份方向。',
+          action('模拟扫码', 'scan', '', 'primary', 'scan'));
       }
       if (state.pairing === 'scanned') {
         const confirmed = state.approvals.has('phone');
@@ -448,7 +402,7 @@
         const picked = selecting && state.selected.has(id);
         return `<button class="photo-card" type="button" data-action="${selecting ? 'select' : 'preview'}" data-value="${id}" aria-label="${selecting ? '选择' : '预览'}${photo.title}，${photo.name}"${selecting ? ` aria-pressed="${picked}"` : ''}>
             <span class="thumb">${image(id)}</span>
-            <span class="filename">${photo.name}</span>
+            <span class="filename">${photo.name}</span>${selecting ? '' : `<span class="filesize">${photo.size.toFixed(1)} MB</span>`}
             ${selecting ? `<span class="photo-check" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}
           </button>`;
       }).join('')}</div>`;
@@ -467,12 +421,14 @@
       return `${notice}${selection}${photoCards(ids, true)}<div class="${side === 'mac' ? 'action-row' : 'result'}">${send} <span class="hint">${status}</span></div>`;
     }
 
+
     function libraryView(side) {
       const ids = [...library[side]];
-      const heading = side === 'mac' ? 'Mac 备份库' : 'iPhone 备份库';
-      return `<h3>${heading}</h3><p>${devices[side].storage}</p>${ids.length
-        ? `<p><strong>${ids.length}</strong> 张已备份照片</p>${photoCards(ids, false)}`
-        : '<div class="empty">备份完成的照片会出现在这里。</div>'}`;
+      const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids, false)}`
+        : `<div class="empty"><div>${icon('photos')}<strong>备份库还是空的</strong><span>备份完成的照片会出现在这里。</span></div></div>`;
+      const storage = side === 'mac' ? 'Mac 备份文件夹' : 'iPhone 应用内备份库';
+      return `<div class="library-view">${photos}<div class="shelf-link">
+        <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
     }
 
     function resultStats() {
@@ -491,7 +447,11 @@
         return action(`前往 ${sourceName()}${retry ? ' 重试' : ' 重发'}`, 'jump', `${state.sender}-retry`, 'secondary', 'arrow');
       }
       return retry ? action('重试这一批', 'replay', '', 'primary', 'arrow')
-        : action('重发同一批', 'replay', '', 'secondary') + action('再选一批', 'new-job', '', 'text-button');
+        : action('再选一批', 'new-job', '', 'primary', 'photos') + action('重发同一批', 'replay', '', 'secondary');
+    }
+
+    function interruptActions() {
+      return action('模拟断网', 'interrupt', '', 'secondary', 'wifi') + action('模拟确认丢失', 'interrupt', 'ack', 'text-button');
     }
 
     function macJob() {
@@ -503,13 +463,13 @@
       }
       if (working()) {
         const name = photos[job.ids[job.index]].name;
-        return `<div class="stage"><h3>正在备份照片</h3><p>${sourceName()} → ${targetName()} · ${name}</p><div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>${resultStats()}<div class="action-row">${action('模拟断网', 'interrupt', '', 'secondary', 'wifi')}${action('模拟确认丢失', 'interrupt', 'ack', 'text-button')}</div></div>`;
+        return `<div class="stage"><h3>正在备份照片</h3><p>${sourceName()} → ${targetName()} · ${name}</p><div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>${resultStats()}<div class="action-row">${interruptActions()}</div></div>`;
       }
       if (job?.phase === 'interrupted') {
         return `<div class="stage">${titleIcon('pair')}<h3>连接恢复，可以重试</h3><p>${job.lostAck ? '接收端已保存当时传输的照片，但发送端没有收到确认。' : '未传完的照片会从头传输，接收端已有的照片会自动跳过。'}</p>${resultStats()}<div class="action-row">${replayActions('mac')}${action('查看接收端备份库', 'open-receiver', '', 'text-button')}</div></div>`;
       }
       if (job?.phase === 'done') {
-        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', 'primary', 'arrow')}${replayActions('mac')}</div></div>`;
+        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', state.sender === 'mac' ? 'secondary' : 'primary', 'arrow')}${replayActions('mac')}</div></div>`;
       }
       if (state.sender === 'mac') return `<div class="stage">${photoPicker('mac')}</div>`;
       return `<div class="stage">${titleIcon('photos')}<h3>在 iPhone 选照片</h3><p>Mac 将接收这一批照片。选好后，在 iPhone 点击发送，再回到 Mac 确认接收。</p><div class="action-row">${action('前往 iPhone 选照片', 'jump', 'phone-photos', 'primary', 'arrow')}</div></div>`;
@@ -523,31 +483,45 @@
           : phonePanel('等待 Mac 确认', `已准备发送 ${job.ids.length} 张照片。`, 'pair',
             action('前往 Mac 确认', 'jump', 'mac-accept', 'secondary', 'arrow') + action('返回选照片', 'cancel-review', '', 'text-button'));
       }
-      if (working()) return phonePanel(state.sender === 'phone' ? '正在发送' : '正在接收', `已处理 ${job.index} / ${job.ids.length} 张照片。请保持应用打开。`, 'wifi');
+      if (working()) return `<div class="stage"><h3>${state.sender === 'phone' ? '正在发送' : '正在接收'}</h3>
+        <div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>
+        ${resultStats()}<div class="action-row">${interruptActions()}</div></div>`;
       if (job?.phase === 'interrupted') return phonePanel('连接已恢复', `可以从 ${sourceName()} 重试这一批照片。`, 'pair', replayActions('phone'));
       if (job?.phase === 'done') return phonePanel('备份完成', `新增 ${job.added} 张，已备份 ${job.skipped} 张。照片原件保留在发送端。`, 'check',
         receiver() === 'phone' ? action('打开 iPhone 备份库', 'open-receiver', '', 'secondary', 'folder') : replayActions('phone'));
-      if (state.sender === 'phone') return photoPicker('phone');
+      if (state.sender === 'phone') return `<div class="phone-picker">${photoPicker('phone')}</div>`;
       return phonePanel('等待 Mac 发送', '在 Mac 选好照片，然后在这里确认接收。', 'photos') + samplePreview();
     }
+
 
     function render() {
       const active = document.activeElement;
       const previous = active?.dataset?.action;
       const value = active?.dataset?.value ?? '';
-      const pane = active?.closest('.device');
+      const pane = active?.closest('[data-side]');
+      const side = state.device;
+      const onMac = side === 'mac';
+      document.querySelector('.shell').dataset.device = side;
+      byId('workbench-title').textContent = state.tabs[side] === 'library' ? '备份库' : onMac ? '工作台' : '备份';
       byId('connection-label').dataset.paired = paired();
-      byId('connection-label').textContent = paired() ? '设备已配对' : state.pairing === 'offline' ? '设备未配对' : '等待配对';
-      byId('mac-role').textContent = state.sender === 'mac' ? '发送端' : '接收端';
-      byId('iphone-role').textContent = state.sender === 'phone' ? '发送端' : '接收端';
+      byId('connection-label').textContent = { offline: '设备未配对', code: '等待扫码', scanned: '等待确认配对', paired: '设备已配对' }[state.pairing];
+      byId('local-icon').innerHTML = icon(side);
+      byId('local-device-name').textContent = onMac ? '本机 Mac' : '本机 iPhone';
+      byId('local-role').textContent = state.sender === side ? '发送端' : '接收端';
+      for (const button of document.querySelectorAll('[data-action="device"]')) {
+        button.setAttribute('aria-pressed', String(button.dataset.value === side));
+      }
+      byId('mac-nav').hidden = !onMac;
+      byId('phone-nav').hidden = onMac;
+      byId('mac-content').hidden = !onMac;
+      byId('phone-body').hidden = onMac;
       byId('mac-nav').innerHTML = renderNav('mac');
       byId('phone-nav').innerHTML = renderNav('phone');
-      byId('mac-content').innerHTML = state.tabs.mac === 'library'
-        ? `<div class="stage">${libraryView('mac')}</div>`
-        : controls() + (paired() ? macJob() : macPairing());
-      byId('phone-body').innerHTML = state.tabs.phone === 'library'
-        ? libraryView('phone') : paired() ? phoneJob() : phonePairing();
-      if (previous && pane) {
+      byId('mac-content').innerHTML = state.tabs.mac === 'library' ? libraryView('mac')
+        : (paired() ? macJob() : macPairing()) + controls();
+      byId('phone-body').innerHTML = state.tabs.phone === 'library' ? libraryView('phone')
+        : paired() ? phoneJob() : phonePairing();
+      if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
           candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
         );
@@ -556,10 +530,16 @@
     }
 
     function focusControl(selector) {
-      const control = document.querySelector(selector);
+      let control = document.querySelector(selector);
       if (!control) return;
-      const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      control.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+      const side = control.closest('[data-side]')?.dataset.side;
+      if (side && side !== state.device) {
+        state.device = side;
+        render();
+        control = document.querySelector(selector);
+      }
+      if (control.closest('[hidden]')) return;
+      control.scrollIntoView({ behavior: 'instant', block: 'nearest' });
       control.focus({ preventScroll: true });
     }
 
@@ -608,7 +588,11 @@
         announce(`备份完成，新增 ${job.added} 张，已备份 ${job.skipped} 张。`);
       } else schedule();
       render();
-      if (job.phase === 'done' && hadProgressFocus) focusControl('#mac-content [data-action="open-receiver"]');
+      if (job.phase === 'done' && hadProgressFocus) {
+        const pane = state.device === 'mac' ? '#mac-content' : '#phone-body';
+        const next = state.device === receiver() ? 'open-receiver' : 'new-job';
+        focusControl(`${pane} [data-action="${next}"]`);
+      }
     }
 
     function schedule() {
@@ -630,6 +614,7 @@
     }
 
     const jumpTargets = {
+      'mac-code': ['mac', '[data-action="make-code"]'],
       'phone-scan': ['phone', '[data-action="scan"]'],
       'phone-pair': ['phone', '[data-action="pair"][data-value="phone"]'],
       'mac-pair': ['mac', '[data-action="pair"][data-value="mac"]'],
@@ -659,6 +644,10 @@
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
           return;
+        case 'device':
+          state.device = value;
+          window.scrollTo({ top: 0, behavior: 'instant' });
+          break;
         case 'direction':
           if (state.sender === value || directionLocked()) return;
           state.sender = value;
@@ -672,7 +661,10 @@
           break;
         case 'tab': {
           const [side, tab] = value.split('-');
+          state.device = side;
           state.tabs[side] = tab;
+          focus = `[data-action="tab"][data-value="${side}-${tab}"]`;
+          window.scrollTo({ top: 0, behavior: 'instant' });
           break;
         }
         case 'make-code':
@@ -681,6 +673,7 @@
           break;
         case 'jump': {
           const [side, selector] = jumpTargets[value];
+          state.device = side;
           state.tabs[side] = 'work';
           focus = selector;
           break;
@@ -702,10 +695,11 @@
             break;
           }
           state.pairing = 'paired';
+          state.device = state.sender;
           state.code = '';
           announce('设备已配对。');
           focus = state.job?.phase === 'interrupted' ? '[data-action="replay"]'
-            : state.sender === 'phone' ? '[data-action="jump"][data-value="phone-photos"]' : '#mac-content [data-action="select"]';
+            : state.sender === 'phone' ? '#phone-body [data-action="select"]' : '#mac-content [data-action="select"]';
           break;
         case 'select':
           if (state.selected.has(value)) state.selected.delete(value);
@@ -744,13 +738,14 @@
           state.job.phase = 'running';
           announce('开始备份。');
           schedule();
-          focus = '[data-action="interrupt"][data-value=""]';
+          focus = `#${receiver() === 'mac' ? 'mac-content' : 'phone-body'} [data-action="interrupt"][data-value=""]`;
           break;
         case 'interrupt':
           interrupt(value === 'ack');
           focus = '[data-action="make-code"]';
           break;
         case 'open-receiver':
+          state.device = receiver();
           state.tabs[receiver()] = 'library';
           focus = `[data-action="tab"][data-value="${receiver()}-library"]`;
           break;

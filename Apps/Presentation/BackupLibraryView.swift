@@ -1,9 +1,11 @@
+import BackupStorage
 import SwiftUI
 #if os(macOS)
 import AppKit
 #endif
 
 struct BackupLibraryView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let model: BackupModel
     #if os(macOS)
     let chooseFolder: () -> Void
@@ -12,68 +14,169 @@ struct BackupLibraryView: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            #if os(macOS)
-            BackupStageTitle("Mac 备份库", icon: "folder", detail: model.folder?.path ?? "还没有选择保存位置。")
-            HStack {
-                if let folder = model.folder {
-                    Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
-                }
-                if !model.hasSession && !model.isBusy {
-                    Button(model.folder == nil ? "选择保存位置" : "更改保存位置") { chooseFolder() }
-                }
-            }
-            .buttonStyle(.bordered)
-            #else
-            BackupStageTitle("iPhone 备份库", icon: "folder", detail: "照片存储在应用内，可查看或通过系统分享导出。")
-            #endif
-
-            if model.folder == nil {
-                #if os(iOS)
-                Button("重试打开备份库") { Task { await model.load() } }
-                    .buttonStyle(.borderedProminent)
-                #endif
-            } else if model.records.isEmpty {
-                Text("备份完成的照片会出现在这里。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 95)
-                    .background(BackupPalette.softGreen, in: RoundedRectangle(cornerRadius: 6))
+        VStack(alignment: .leading, spacing: 22) {
+            if model.folder == nil || model.records.isEmpty {
+                emptyLibrary
             } else {
-                Text("已备份 \(model.records.count) 张照片")
-                    .font(.callout)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 9) {
-                    ForEach(model.records) { record in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Button {
-                                #if os(macOS)
-                                NSWorkspace.shared.open(record.fileURL)
-                                #else
-                                previewPhoto(record.fileURL)
-                                #endif
-                            } label: {
-                                PhotoThumbnail(file: record.fileURL).frame(height: 88)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("查看 \(record.photo.displayName)")
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("已备份的照片")
+                        .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(model.records.count, format: .number)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("已备份 \(model.records.count) 张照片")
 
-                            HStack {
-                                Text(record.photo.displayName)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                #if os(iOS)
-                                Spacer(minLength: 0)
-                                ShareLink(item: record.fileURL) {
-                                    Image(systemName: "square.and.arrow.up")
-                                }
-                                .accessibilityLabel("分享 \(record.photo.displayName)")
-                                #endif
-                            }
-                        }
-                    }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                    ForEach(model.records) { record in photoTile(record) }
                 }
             }
+            #if os(macOS)
+            if let folder = model.folder { storageLocation(folder) }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    private var columns: [GridItem] {
+        #if os(macOS)
+        [GridItem(.adaptive(minimum: 160), spacing: 14, alignment: .topLeading)]
+        #else
+        typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 122), spacing: 12)]
+        #endif
+    }
+
+    private var emptyLibrary: some View {
+        VStack(spacing: 15) {
+            emptyPrints
+            VStack(spacing: 7) {
+                Text(emptyTitle)
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(emptyDetail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if model.folder == nil {
+                #if os(macOS)
+                if !model.isBusy && (!model.hasSession || !model.isReady && !model.isSender) {
+                    Button("选择保存位置", action: chooseFolder).backupPrimaryAction()
+                }
+                #else
+                Button("重试打开备份库") { Task { await model.load() } }.backupPrimaryAction()
+                #endif
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 230)
+        .backupPanel()
+    }
+
+    private var emptyPrints: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(BackupPalette.accentSoft)
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(BackupPalette.line) }
+                .rotationEffect(.degrees(-13))
+                .offset(x: -10, y: -3)
+            Image(systemName: "mountain.2")
+                .font(.system(size: 25, weight: .light))
+                .foregroundStyle(BackupPalette.accent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(BackupPalette.accentSoft, in: RoundedRectangle(cornerRadius: 4))
+                .padding(5)
+                .padding(.bottom, 5)
+                .background(BackupPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(BackupPalette.line) }
+                .rotationEffect(.degrees(7))
+                .offset(x: 7, y: 4)
+        }
+        .frame(width: 76, height: 62)
+        .padding(12)
+        .accessibilityHidden(true)
+    }
+
+    private var emptyTitle: String {
+        guard model.folder == nil else { return "还没有备份的照片" }
+        #if os(macOS)
+        return "先选一个保存位置"
+        #else
+        return "暂时无法打开备份库"
+        #endif
+    }
+
+    private var emptyDetail: String {
+        #if os(macOS)
+        return model.folder == nil ? "选定文件夹后，Mac 会将收到的原件保存在其中的 Memolight 目录。"
+            : "从 iPhone 收到的照片会出现在这里。"
+        #else
+        return model.folder == nil ? "请检查设备存储空间，再试一次。" : "从 Mac 收到的照片会出现在这里，可预览或通过系统分享导出。"
+        #endif
+    }
+
+    private func photoTile(_ record: BackupRecord) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                #if os(macOS)
+                NSWorkspace.shared.open(record.fileURL)
+                #else
+                previewPhoto(record.fileURL)
+                #endif
+            } label: {
+                Rectangle().fill(Color.clear)
+                    .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                    .overlay { PhotoThumbnail(file: record.fileURL) }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看 \(record.photo.displayName)")
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: record.photo.displayName)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(record.photo.byteCount, format: .byteCount(style: .file))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                #if os(iOS)
+                Spacer(minLength: 0)
+                ShareLink(item: record.fileURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("分享 \(record.photo.displayName)")
+                #endif
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    #if os(macOS)
+    private func storageLocation(_ folder: URL) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Label("保存位置", systemImage: "folder")
+                .font(.headline)
+            Text(verbatim: folder.path(percentEncoded: false))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
+                    .buttonStyle(.bordered)
+                if !model.hasSession && !model.isBusy {
+                    Button("更改保存位置", action: chooseFolder)
+                        .buttonStyle(.link)
+                }
+            }
+        }
+        .backupPanel()
+    }
+    #endif
 }

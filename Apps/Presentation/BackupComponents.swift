@@ -3,13 +3,34 @@ import ImageIO
 import SwiftUI
 
 enum BackupPalette {
-    static let paper = Color(red: 0.965, green: 0.953, blue: 0.922)
-    static let surface = Color(red: 1, green: 0.989, blue: 0.961)
-    static let ink = Color(red: 0.145, green: 0.173, blue: 0.145)
-    static let olive = Color(red: 0.263, green: 0.333, blue: 0.263)
-    static let softGreen = Color(red: 0.929, green: 0.941, blue: 0.906)
-    static let accent = Color(red: 0.643, green: 0.259, blue: 0.153)
-    static let line = Color(red: 0.831, green: 0.819, blue: 0.769)
+    static let canvas = Color("Canvas")
+    static let surface = Color("Surface")
+    static let ink = Color("Ink")
+    static let muted = Color("Muted")
+    static let line = Color("Line")
+    static let accent = Color("Accent")
+    static let actionFill = Color(red: 87 / 255, green: 73 / 255, blue: 197 / 255)
+    static let accentSoft = Color("AccentSoft")
+    static let success = Color("Success")
+    static let warning = Color("Warning")
+    static let sidebar = Color(red: 29 / 255, green: 33 / 255, blue: 57 / 255)
+}
+
+extension View {
+    func backupPrimaryAction() -> some View {
+        buttonStyle(.borderedProminent).tint(BackupPalette.actionFill)
+    }
+
+    func backupPanel() -> some View {
+        self
+            .padding(22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(BackupPalette.surface, in: RoundedRectangle(cornerRadius: 18))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18).strokeBorder(BackupPalette.line, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+    }
 }
 
 struct BackupDisconnectButton: View {
@@ -19,8 +40,9 @@ struct BackupDisconnectButton: View {
         let isTransferring = model.isRunning || model.incomingProgress?.isFinished == false
         Button(isTransferring ? "中止并断开" : "断开连接") { model.disconnect() }
             .buttonStyle(.borderless)
-            .foregroundStyle(BackupPalette.olive)
+            .foregroundStyle(BackupPalette.muted)
             .font(.callout)
+            .accessibilityHint("重新配对后可以继续备份。")
     }
 }
 
@@ -36,17 +58,20 @@ struct BackupStageTitle: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        HStack(alignment: .top, spacing: 14) {
             Image(systemName: icon)
-                .font(.callout)
-                .foregroundStyle(BackupPalette.olive)
-                .frame(width: 32, height: 32)
-                .background(BackupPalette.paper, in: RoundedRectangle(cornerRadius: 5))
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(BackupPalette.accent)
+                .frame(width: 44, height: 44)
+                .background(BackupPalette.accentSoft, in: RoundedRectangle(cornerRadius: 13))
                 .accessibilityHidden(true)
-            Text(title).font(.system(.title2, design: .serif, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            if let detail {
-                Text(detail).font(.callout).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.title2.weight(.bold)).foregroundStyle(BackupPalette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                if let detail {
+                    Text(detail).font(.callout).foregroundStyle(BackupPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -57,16 +82,19 @@ struct BackupProgressBar: View {
     let total: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("已处理")
+                Text("已处理").foregroundStyle(BackupPalette.muted)
                 Spacer()
-                Text("\(completed) / \(total)").monospacedDigit()
+                Text("\(completed) / \(total)").monospacedDigit().fontWeight(.semibold)
             }
-            .font(.caption)
+            .font(.callout)
             ProgressView(value: Double(completed), total: Double(max(1, total)))
-                .accessibilityLabel("备份进度")
+                .tint(BackupPalette.accent)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("备份进度")
+        .accessibilityValue("已处理 \(completed) 张，共 \(total) 张")
     }
 }
 
@@ -78,26 +106,26 @@ struct BackupCounters: View {
     let failed: Int
 
     var body: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
-            : AnyLayout(HStackLayout(spacing: 5))
-        layout {
-            countTile("新增", stored)
-            countTile("已备份", skipped)
-            countTile("未完成", pending)
-            if failed > 0 { countTile("失败", failed) }
+        let columns = [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 145 : 84),
+                                spacing: 8, alignment: .leading)]
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+            tile("新增", stored, tone: BackupPalette.success)
+            tile("已备份", skipped, tone: BackupPalette.ink)
+            tile("未完成", pending, tone: BackupPalette.ink)
+            if failed > 0 { tile("失败", failed, tone: BackupPalette.warning) }
         }
     }
 
-    private func countTile(_ label: String, _ value: Int) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption).foregroundStyle(BackupPalette.olive)
-            Text(value, format: .number).font(.title3.monospacedDigit())
+    private func tile(_ label: String, _ value: Int, tone: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value, format: .number).font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(tone)
+            Text(label).font(.caption).foregroundStyle(BackupPalette.muted)
         }
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(BackupPalette.paper, in: RoundedRectangle(cornerRadius: 4))
-        .accessibilityElement(children: .combine)
+        .background(BackupPalette.canvas, in: RoundedRectangle(cornerRadius: 11))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) \(value) 张")
     }
 }
 
@@ -130,7 +158,7 @@ struct PhotoThumbnail: View {
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 256
+                    kCGImageSourceThumbnailMaxPixelSize: 480
                 ] as CFDictionary)
             }.value
             if !Task.isCancelled { thumbnail = value }

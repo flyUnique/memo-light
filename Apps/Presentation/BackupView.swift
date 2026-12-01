@@ -9,10 +9,8 @@ import QuickLook
 #endif
 
 struct BackupView: View {
-    private enum Section { case work, library }
-
     @State private var model = BackupModel()
-    @State private var section = Section.work
+    @State private var section = WorkspaceSection.work
     #if os(macOS)
     @State private var direction = BackupDirection.iphoneToMac
     @State private var selectedFiles: [URL] = []
@@ -25,10 +23,9 @@ struct BackupView: View {
 
     var body: some View {
         layout
-            .background(BackupPalette.paper.ignoresSafeArea())
+            .background(BackupPalette.canvas.ignoresSafeArea())
             .foregroundStyle(BackupPalette.ink)
             .tint(BackupPalette.accent)
-            .preferredColorScheme(.light)
             .task { await model.load() }
             .onChange(of: section) { _, selected in
                 if selected == .library { Task { await model.refresh() } }
@@ -71,175 +68,178 @@ struct BackupView: View {
         #endif
     }
 
+    @ViewBuilder
     private var layout: some View {
         #if os(macOS)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                brand
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Label("Mac", systemImage: "desktopcomputer")
-                            .font(.headline)
-                        Text(role)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        navigation
-                    }
-                    .padding(14)
-                    Divider()
-                    if section == .work {
-                        directionControls
-                        Divider()
-                        workspace
-                            .padding(22)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        library
-                            .padding(22)
-                    }
-                }
-                .background(BackupPalette.surface)
-                .overlay { Rectangle().strokeBorder(BackupPalette.line, lineWidth: 1).allowsHitTesting(false) }
-                notice
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 800
+            HStack(spacing: 0) {
+                WorkspaceSidebar(selection: $section, compact: compact, direction: direction,
+                                 libraryCount: model.records.count)
+                page(section, compact: compact)
             }
-            .frame(maxWidth: 830)
-            .padding(26)
-            .frame(maxWidth: .infinity)
         }
+        .frame(minWidth: 640, minHeight: 450)
         #else
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                brand
-                if section == .work {
-                    workspace
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(BackupPalette.softGreen, in: RoundedRectangle(cornerRadius: 13))
-                } else {
-                    library
-                }
-                notice
+        TabView(selection: $section) {
+            ForEach(WorkspaceSection.allCases) { destination in
+                page(destination, compact: true)
+                    .tabItem { Label(destination.title, systemImage: destination.symbol) }
+                    .tag(destination)
             }
-            .padding(18)
-            .frame(maxWidth: 600)
-            .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Divider()
-                navigation
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-            }
-            .background(BackupPalette.surface)
         }
         #endif
     }
 
-    private var brand: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "viewfinder")
-                .overlay { Image(systemName: "sparkle").font(.caption2) }
-                .foregroundStyle(.white)
-                .frame(width: 33, height: 33)
-                .background(BackupPalette.accent, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
+    private func page(_ destination: WorkspaceSection, compact: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                pageHeader(destination)
+                if destination == .work {
+                    workspace
+                    notice
+                    #if os(macOS)
+                    WorkspaceDirectionPicker(selection: $direction,
+                                             locked: model.isBusy || model.hasSession || model.invitation != nil)
+                    storageLocation
+                    #endif
+                } else {
+                    library
+                    notice
+                }
+            }
+            .frame(maxWidth: 960)
+            #if os(macOS)
+            .padding(.horizontal, compact ? 24 : 32)
+            .padding(.top, 24)
+            .padding(.bottom, 28)
+            #else
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .background(BackupPalette.canvas)
+        .accessibilityIdentifier(destination == .work ? "workspace" : "library")
+    }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Memolight").font(.headline)
-                Text("光影拾记").font(.caption).foregroundStyle(.secondary)
+    private func pageHeader(_ destination: WorkspaceSection) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            #if os(iOS)
+            HStack(spacing: 7) {
+                MemolightMark(size: 22).accessibilityHidden(true)
+                Text("Memolight").font(.subheadline.weight(.semibold))
             }
             .accessibilityElement(children: .combine)
-            Spacer()
-            Label(model.isReady ? "设备已配对" : (model.hasSession ? "确认配对" : "设备未配对"),
-                  systemImage: model.isReady ? "wifi" : "circle.dotted")
-                .font(.caption)
-                .foregroundStyle(BackupPalette.olive)
-        }
-    }
-
-    private var navigation: some View {
-        HStack(spacing: 5) {
-            #if os(macOS)
-            navigationButton(.work, title: "工作台", icon: "link")
-            #else
-            navigationButton(.work, title: "备份", icon: "link")
-                .frame(maxWidth: .infinity)
             #endif
-            navigationButton(.library, title: "备份库", icon: "folder", count: model.records.count)
-                #if os(iOS)
-                .frame(maxWidth: .infinity)
-                #endif
-        }
-    }
-
-    private func navigationButton(_ target: Section, title: String, icon: String, count: Int? = nil) -> some View {
-        Button {
-            section = target
-        } label: {
-            HStack(spacing: 5) {
-                Label(title, systemImage: icon)
-                if let count { Text(count, format: .number).monospacedDigit() }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 16) {
+                    pageTitle(destination)
+                    Spacer(minLength: 0)
+                    connectionStatus
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    pageTitle(destination)
+                    connectionStatus
+                }
             }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 10)
-            #if os(iOS)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            #else
-            .frame(minHeight: 29)
-            #endif
-            .background(section == target ? BackupPalette.softGreen : .clear, in: RoundedRectangle(cornerRadius: 5))
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(BackupPalette.olive)
-        .accessibilityAddTraits(section == target ? .isSelected : [])
     }
 
+    private func pageTitle(_ destination: WorkspaceSection) -> some View {
+        Text(destination.title)
+            .font(.largeTitle.bold())
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var connectionStatus: some View {
+        let label: String
+        let color: Color
+        if model.isReady {
+            label = "设备已配对"
+            color = BackupPalette.success
+        } else if model.hasSession {
+            label = "等待确认配对"
+            color = BackupPalette.warning
+        } else if model.invitation != nil {
+            label = "等待扫码"
+            color = BackupPalette.warning
+        } else if model.isBusy {
+            label = "正在连接"
+            color = BackupPalette.warning
+        } else {
+            label = "设备未配对"
+            color = BackupPalette.muted
+        }
+        return HStack(spacing: 7) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).font(.subheadline.weight(.medium))
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(BackupPalette.ink)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(BackupPalette.surface, in: Capsule())
+        .overlay { Capsule().strokeBorder(BackupPalette.line, lineWidth: 1) }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
     private var notice: some View {
-        Group {
-            if let message = model.notice {
-                Label(message, systemImage: "info.circle")
-                    .font(.callout)
-                    .foregroundStyle(BackupPalette.olive)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("backupNotice")
-            }
+        if let message = model.notice {
+            Label(message, systemImage: "info.circle.fill")
+                .font(.callout)
+                .foregroundStyle(BackupPalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(BackupPalette.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityIdentifier("backupNotice")
         }
     }
 
     #if os(macOS)
-    private var role: String { direction == .macToIPhone ? "发送端" : "接收端" }
-
-    private var step: Int {
-        if !model.isReady { return 1 }
-        if model.isRunning || model.incomingCount != nil || model.incomingProgress != nil
-            || (model.isSender && model.progress != nil) { return 3 }
-        return 2
-    }
-
-    private var directionControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("备份方向").font(.caption.weight(.semibold))
-                ForEach(BackupDirection.allCases, id: \.self) { option in
-                    Button(option.title) { direction = option }
-                        .buttonStyle(.bordered)
-                        .tint(direction == option ? BackupPalette.accent : BackupPalette.olive)
-                        .accessibilityAddTraits(direction == option ? .isSelected : [])
+    private var storageLocation: some View {
+        HStack(spacing: 12) {
+            Image(systemName: direction == .iphoneToMac ? "folder" : "iphone")
+                .font(.title3.weight(.medium))
+                .foregroundStyle(BackupPalette.accent)
+                .frame(width: 38, height: 38)
+                .background(BackupPalette.accentSoft, in: RoundedRectangle(cornerRadius: 11))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("接收位置").font(.caption).foregroundStyle(BackupPalette.muted)
+                if direction == .iphoneToMac {
+                    Text(model.folder?.path(percentEncoded: false) ?? "尚未选择保存位置")
+                        .font(.body.weight(.medium))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(model.folder?.path(percentEncoded: false) ?? "选择存放照片副本的文件夹")
+                } else {
+                    Text("iPhone 应用内备份库").font(.body.weight(.medium))
                 }
             }
-            .disabled(model.isBusy || model.hasSession || model.invitation != nil)
-            HStack(spacing: 14) {
-                ForEach(Array(["配对", "选照片", "备份"].enumerated()), id: \.offset) { index, label in
-                    Label(label, systemImage: index + 1 < step ? "checkmark.circle.fill" : "\(index + 1).circle")
-                        .font(.caption.weight(index + 1 == step ? .semibold : .regular))
-                        .foregroundStyle(index + 1 == step ? BackupPalette.accent : BackupPalette.olive)
+            Spacer(minLength: 6)
+            if direction == .iphoneToMac {
+                if !model.isBusy && !model.hasSession {
+                    Button(model.folder == nil ? "选择文件夹" : "更改文件夹", action: chooseFolder)
+                        .controlSize(.regular)
+                } else if let folder = model.folder {
+                    Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
+                        .controlSize(.regular)
                 }
             }
-            .accessibilityLabel("第 \(step) 步，\(["配对", "选照片", "备份"][step - 1])")
         }
-        .padding(14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(BackupPalette.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(BackupPalette.line)
+                .allowsHitTesting(false)
+        }
     }
     #endif
 
@@ -261,7 +261,7 @@ struct BackupView: View {
                 }
             }
         }
-        .buttonBorderShape(.roundedRectangle(radius: 5))
+        .buttonBorderShape(.roundedRectangle(radius: 9))
         #if os(iOS)
         .controlSize(.large)
         #endif

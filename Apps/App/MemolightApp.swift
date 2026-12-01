@@ -7,7 +7,9 @@ struct MemolightApp: App {
             BackupView()
         }
         #if os(macOS)
-        .defaultSize(width: 840, height: 700)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1040, height: 720)
+        .windowResizability(.contentMinSize)
         #endif
     }
 }
