@@ -8,7 +8,7 @@
 | 工程与模块 | `Memolight.xcodeproj` 和仓库内的 Swift Package | Xcode 管理两个应用目标的打包、签名与权限。SwiftPM 管理核心、来源、仓储、局域网模块及各自测试。 |
 | 照片来源 | iPhone 用 PhotoKit 读取授权的本地原件。Mac 用 `NSOpenPanel` 和文件 URL | 通过平台选择器取得用户授权。封装为 `PhotoSource`，现有备份流程可继续支持新的来源。 |
 | 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | Mac 广播局域网服务，iPhone 通过一次性二维码定位并验证对端。同一条连接支持任一备份方向。 |
-| 局域网身份 | Security、Keychain、Swift Certificates 的 `X509` | 系统负责密钥、TLS 和信任回调。Mac 使用 `X509` 生成安装证书，客户端校验二维码中的证书指纹。 |
+| 局域网身份 | Security、Swift Certificates 的 `X509`、应用沙盒文件 | Mac 将 P-256 私钥和自签证书保存在仅属主可读写的本地文件中，建立连接时载入内存。iPhone 校验本次二维码中的证书指纹。 |
 | 校验和存储 | CryptoKit SHA-256，ImageIO/Uniform Type Identifiers，Foundation 文件 API，Darwin 独占重命名 | 保留原始字节并按内容去重。单张照片及其元数据在同一卷上一次提交，存储格式可独立演进。 |
 | 浏览和导出 | ImageIO 缩略图，Mac 通过 Finder 或系统默认 App 打开，iPhone 通过 Quick Look 和 `ShareLink` | 可复用系统的图片查看和分享能力。缩略图与原件传输分开，导出由用户发起。 |
 | 测试 | XCTest、Swift Testing、Xcode 构建 | 用临时文件库和真实 TLS 本机回环测试覆盖存储、配对、批准和重试。 |
@@ -37,13 +37,13 @@
 
 ```bash
 swift test
-MEMOLIGHT_TEST_BONJOUR=1 MEMOLIGHT_TEST_KEYCHAIN=1 swift test
+MEMOLIGHT_TEST_BONJOUR=1 swift test
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight Mac' -destination 'platform=macOS' build
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-第二条命令会启用本机 Bonjour 和钥匙串检查。iOS 构建命令验证编译与打包，安装和真机联调还需要签名、设备与局域网。相关数据兼容性见 [架构设计](architecture.md)。
+默认测试在独立的临时目录中验证配对身份的首次创建、权限和复用。第二条命令额外启用本机 Bonjour 检查。iOS 构建命令验证编译与打包，安装和真机联调还需要签名、设备与局域网。相关数据兼容性见 [架构设计](architecture.md)。
 
 可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
 

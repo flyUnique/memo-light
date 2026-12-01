@@ -30,7 +30,7 @@ public enum LANError: Error, LocalizedError, Equatable, Sendable {
         case .sessionBusy: "当前连接正在处理另一个操作。"
         case .invalidBatch: "当前备份批次的照片数量无效，或批次尚未开始。"
         case .batchApprovalRequired: "接收端确认这一批照片后才能传输。"
-        case .identityUnavailable: "无法从钥匙串准备安全配对身份。"
+        case .identityUnavailable: "无法读取或创建本机配对身份，请检查应用存储后重试。"
         }
     }
 }

@@ -5,126 +5,85 @@ import Security
 import X509
 
 struct TLSIdentity {
-    private static let lock = NSLock()
     let identity: SecIdentity
     let fingerprint: Data
 
-    private init(certificate: SecCertificate, key: SecKey) throws {
-        guard let identity = SecIdentityCreate(nil, certificate, key) else {
-            throw LANError.identityUnavailable("TLS identity")
-        }
-        self.identity = identity
-        fingerprint = Data(SHA256.hash(data: SecCertificateCopyData(certificate) as Data))
+    static func installation() throws -> Self {
+        let directory = try PairingIdentityFile.installationDirectory()
+        return try installation(in: directory)
     }
 
-    static func installation(label: String = (Bundle.main.bundleIdentifier ?? "Memolight") + ".backup.local-tls.v1") throws -> Self {
-        try lock.withLock {
-            let tag = Data(label.utf8)
-            let key = try installedKey(label: label, tag: tag)
-            return try installedIdentity(label: label, key: key)
+    static func installation(in directory: URL) throws -> Self {
+        do {
+            let data = try PairingIdentityFile.loadOrCreate(in: directory) {
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                return try encoder.encode(StoredIdentity())
+            }
+            let stored = try PropertyListDecoder().decode(StoredIdentity.self, from: data)
+            return try Self(stored)
+        } catch let error as LANError {
+            throw error
+        } catch {
+            throw LANError.identityUnavailable("Invalid local TLS identity")
         }
     }
 
     static func generate() throws -> Self {
-        let key = try makeKey()
-        return try Self(certificate: makeCertificate(key: key), key: key)
+        try Self(StoredIdentity())
     }
 
-    private static func installedKey(label: String, tag: Data) throws -> SecKey {
-        var item: CFTypeRef?
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-            kSecAttrApplicationTag as String: tag,
-            kSecReturnRef as String: true
-        ]
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() {
-            return item as! SecKey
+    private init(_ stored: StoredIdentity) throws {
+        guard stored.version == 1 else { throw LANError.identityUnavailable("Unsupported identity version") }
+        let key = try P256.Signing.PrivateKey(rawRepresentation: stored.privateKey)
+        let certificate = try Certificate(derEncoded: Array(stored.certificate))
+        guard certificate.publicKey == Certificate.PublicKey(key.publicKey),
+              certificate.issuer == certificate.subject,
+              certificate.publicKey.isValidSignature(certificate.signature, for: certificate) else {
+            throw LANError.identityUnavailable("Certificate does not match the local identity")
         }
-        guard status == errSecItemNotFound else { throw keychainError(status) }
-        return try makeKey(privateAttributes: [
-            kSecAttrApplicationTag as String: tag,
-            kSecAttrLabel as String: label,
-            kSecAttrIsPermanent as String: true
-        ])
-    }
 
-    private static func makeKey(privateAttributes: [String: Any] = [:]) throws -> SecKey {
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 256,
-            kSecAttrIsExtractable as String: false,
-            kSecPrivateKeyAttrs as String: privateAttributes
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecAttrIsPermanent as String: false,
+            kSecAttrIsExtractable as String: false
         ]
-        var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-            throw LANError.identityUnavailable(error?.takeRetainedValue().localizedDescription ?? "Keychain")
+        guard let securityKey = SecKeyCreateWithData(key.x963Representation as CFData, attributes as CFDictionary, nil),
+              let securityCertificate = SecCertificateCreateWithData(nil, stored.certificate as CFData),
+              let identity = SecIdentityCreate(nil, securityCertificate, securityKey) else {
+            throw LANError.identityUnavailable("Cannot construct TLS identity")
         }
-        return key
+        self.identity = identity
+        fingerprint = Data(SHA256.hash(data: stored.certificate))
     }
 
-    private static func installedIdentity(label: String, key: SecKey) throws -> Self {
-        var item: CFTypeRef?
-        // The file-based Keychain normalizes a certificate item's label to the
-        // certificate's subject. A generic item provides a stable unique lookup.
-        let record: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: label,
-            kSecAttrAccount as String: "x509"
-        ]
-        var query = record
-        query[kSecReturnData as String] = true
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw keychainError(status) }
-        if status == errSecSuccess, let bytes = item as? Data,
-           let certificate = SecCertificateCreateWithData(nil, bytes as CFData),
-           let identity = try? Self(certificate: certificate, key: key) {
-            return identity
-        }
-        // A restored certificate can outlive its non-exportable private key.
-        let certificate = try makeCertificate(key: key)
-        let identity = try Self(certificate: certificate, key: key)
-        let data = SecCertificateCopyData(certificate)
-        let saved: OSStatus
-        if status == errSecSuccess {
-            saved = SecItemUpdate(record as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        } else {
-            var attributes = record
-            attributes[kSecValueData as String] = data
-            saved = SecItemAdd(attributes as CFDictionary, nil)
-        }
-        guard saved == errSecSuccess else { throw keychainError(saved) }
-        return identity
-    }
+    private struct StoredIdentity: Codable {
+        let version: Int
+        let privateKey: Data
+        let certificate: Data
 
-    private static func makeCertificate(key: SecKey) throws -> SecCertificate {
-        let key = try Certificate.PrivateKey(key)
-        let name = try DistinguishedName { CommonName("Memolight Local Backup") }
-        let now = Date()
-        let certificate = try Certificate(
-            version: .v3,
-            serialNumber: .init(),
-            publicKey: key.publicKey,
-            notValidBefore: now.addingTimeInterval(-3600),
-            notValidAfter: now.addingTimeInterval(10 * 365 * 24 * 3600),
-            issuer: name,
-            subject: name,
-            signatureAlgorithm: .ecdsaWithSHA256,
-            extensions: .init(),
-            issuerPrivateKey: key
-        )
-        let bytes = try certificate.serializeAsPEM().derBytes
-        guard let result = SecCertificateCreateWithData(nil, Data(bytes) as CFData) else {
-            throw LANError.identityUnavailable("X.509")
+        init() throws {
+            let signingKey = P256.Signing.PrivateKey()
+            let key = Certificate.PrivateKey(signingKey)
+            let name = try DistinguishedName { CommonName("Memolight Local Backup") }
+            let now = Date()
+            let certificate = try Certificate(
+                version: .v3,
+                serialNumber: .init(),
+                publicKey: key.publicKey,
+                notValidBefore: now.addingTimeInterval(-3600),
+                notValidAfter: now.addingTimeInterval(10 * 365 * 24 * 3600),
+                issuer: name,
+                subject: name,
+                signatureAlgorithm: .ecdsaWithSHA256,
+                extensions: .init(),
+                issuerPrivateKey: key
+            )
+            version = 1
+            privateKey = signingKey.rawRepresentation
+            self.certificate = Data(try certificate.serializeAsPEM().derBytes)
         }
-        return result
-    }
-
-    private static func keychainError(_ status: OSStatus) -> LANError {
-        let message = SecCopyErrorMessageString(status, nil) as String? ?? String(status)
-        return .identityUnavailable(message)
     }
 }
 #endif

@@ -6,13 +6,13 @@ import Testing
 struct ProtocolCompatibilityTests {
     @Test
     func identityFailureShowsStableMessageAndKeepsDiagnosticContext() {
-        let error = LANError.identityUnavailable("Keychain diagnostic")
-        #expect(error.localizedDescription == "无法从钥匙串准备安全配对身份。")
+        let error = LANError.identityUnavailable("Identity storage diagnostic")
+        #expect(error.localizedDescription == "无法读取或创建本机配对身份，请检查应用存储后重试。")
         guard case .identityUnavailable(let diagnostic) = error else {
             Issue.record("Expected the identity error to preserve its diagnostic context")
             return
         }
-        #expect(diagnostic == "Keychain diagnostic")
+        #expect(diagnostic == "Identity storage diagnostic")
     }
 
     @Test
