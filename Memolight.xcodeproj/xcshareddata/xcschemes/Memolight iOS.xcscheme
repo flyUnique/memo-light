@@ -5,7 +5,9 @@
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="00000000000000000000003C" BuildableName="Memolight.app" BlueprintName="Memolight iOS" ReferencedContainer="container:Memolight.xcodeproj"/>
     </BuildActionEntry></BuildActionEntries>
   </BuildAction>
-  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB"><Testables/></TestAction>
+  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
+    <Testables><TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="000000000000000000000217" BuildableName="PhotoSelectionTests.xctest" BlueprintName="PhotoSelectionTests" ReferencedContainer="container:Memolight.xcodeproj"/></TestableReference></Testables>
+  </TestAction>
   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
     <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="00000000000000000000003C" BuildableName="Memolight.app" BlueprintName="Memolight iOS" ReferencedContainer="container:Memolight.xcodeproj"/></BuildableProductRunnable>
   </LaunchAction>

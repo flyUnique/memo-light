@@ -310,12 +310,7 @@ struct BackupView: View {
                 model.showNotice("请在设置中允许 Memolight 读取照片。")
                 return
             }
-            let options = PHFetchOptions()
-            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-            options.predicate = NSPredicate(
-                format: "(mediaSubtypes & %d) == 0", PHAssetMediaSubtype.photoLive.rawValue
-            )
-            assets = PHAsset.fetchAssets(with: .image, options: options)
+            assets = IOSPhotoSource.selectableAssets()
             showPhotos = true
         }
         #endif

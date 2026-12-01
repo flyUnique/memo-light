@@ -6,6 +6,15 @@ import Photos
 import UniformTypeIdentifiers
 
 struct IOSPhotoSource: PhotoSource {
+    static func selectableAssets() -> PHFetchResult<PHAsset> {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        // Negate the Live Photo match so Photos also includes assets without any subtype.
+        let live = PHAssetMediaSubtype.photoLive.rawValue
+        options.predicate = NSPredicate(format: "NOT ((mediaSubtypes & %d) == %d)", live, live)
+        return PHAsset.fetchAssets(with: .image, options: options)
+    }
+
     func prepare(_ item: SourceItemID) async throws -> PreparedPhoto {
         try Task.checkCancellation()
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [item.value], options: nil)
