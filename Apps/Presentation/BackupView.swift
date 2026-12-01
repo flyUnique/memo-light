@@ -16,9 +16,13 @@ struct BackupView: View {
     @State private var selectedFiles: [URL] = []
     #else
     @State private var showScanner = false
-    @State private var showPhotos = false
-    @State private var assets: PHFetchResult<PHAsset>?
+    @State private var photoPicker: PhotoPickerRequest?
     @State private var preview: URL?
+
+    private struct PhotoPickerRequest: Identifiable {
+        let id = UUID()
+        let assets: PHFetchResult<PHAsset>
+    }
     #endif
 
     var body: some View {
@@ -37,14 +41,12 @@ struct BackupView: View {
             .onDisappear { model.closeWindow() }
         #else
             .onChange(of: model.isReady) { _, ready in
-                if !ready { showPhotos = false }
+                if !ready { photoPicker = nil }
             }
             .quickLookPreview($preview)
-            .sheet(isPresented: $showPhotos) {
-                if let assets {
-                    PhotoSelectionView(assets: assets) {
-                        model.select(items: $0, source: IOSPhotoSource())
-                    }
+            .sheet(item: $photoPicker) { request in
+                PhotoSelectionView(assets: request.assets) {
+                    model.select(items: $0, source: IOSPhotoSource())
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -310,8 +312,7 @@ struct BackupView: View {
                 model.showNotice("请在设置中允许 Memolight 读取照片。")
                 return
             }
-            assets = IOSPhotoSource.selectableAssets()
-            showPhotos = true
+            photoPicker = PhotoPickerRequest(assets: IOSPhotoSource.selectableAssets())
         }
         #endif
     }
