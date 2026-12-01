@@ -22,10 +22,12 @@ public struct LANBatchUpdate: Equatable, Sendable {
         return true
     }
 
+    func canFinish(failed: Int) -> Bool {
+        failed >= self.failed && failed == total - stored - skipped
+    }
+
     mutating func finish(failed: Int) throws {
-        guard failed >= self.failed, failed == total - stored - skipped else {
-            throw LANError.invalidMessage
-        }
+        guard canFinish(failed: failed) else { throw LANError.invalidMessage }
         self.failed = failed
         isFinished = true
     }

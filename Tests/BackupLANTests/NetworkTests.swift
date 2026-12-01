@@ -100,6 +100,37 @@ struct NetworkTests {
     }
 
     @Test(arguments: BackupDirection.allCases)
+    func localBatchCountErrorsPreservePairing(direction: BackupDirection) async throws {
+        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+        async let accepting = host.accept()
+        let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
+        let server = try await accepting
+        let sender = server.isSender ? server : client
+        let recipient = server.isSender ? client : server
+        let receiver = ReceivingLibrary()
+        async let approval: Void = recipient.approve(receiver: receiver, onBatchOffer: { _ in true })
+        try await sender.approve()
+        try await approval
+        try #require(try await sender.beginBatch(count: 2))
+
+        let contents = Data([0x42])
+        let photo = descriptor(length: contents.count)
+        #expect(try await sender.commit(photo, body: OutgoingBody(contents)) == .stored)
+        await #expect(throws: LANError.invalidBatch) { try await sender.finishBatch(failed: 0) }
+        #expect(try await sender.probe(photo) == .alreadyPresent)
+        await #expect(throws: LANError.invalidBatch) { _ = try await sender.probe(photo) }
+        await #expect(throws: LANError.invalidBatch) {
+            _ = try await sender.commit(photo, body: OutgoingBody(contents))
+        }
+        try await sender.finishBatch(failed: 0)
+        try #require(try await sender.beginBatch(count: 1))
+        try await sender.finishBatch(failed: 1)
+        #expect(await receiver.probeCount == 1)
+        #expect(await receiver.commitCount == 1)
+        await sender.disconnect()
+    }
+
+    @Test(arguments: BackupDirection.allCases)
     func batchApprovalGatesPhotosAndSupportsDeclineAndReplay(direction: BackupDirection) async throws {
         let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
@@ -332,19 +363,19 @@ struct NetworkTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_KEYCHAIN"] == "1"))
-    func installationIdentityIsPersistentAndPrivateKeyCannotBeExported() async throws {
+    func installationIdentityPersistsAndRecoversAfterPrivateKeyLoss() async throws {
         let label = "Memolight.BackupLANTests.\(UUID())"
+        let keyQuery = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: Data(label.utf8)
+        ] as CFDictionary
         defer {
-            let key = [
-                kSecClass as String: kSecClassKey,
-                kSecAttrApplicationTag as String: Data(label.utf8)
-            ] as CFDictionary
             let certificate = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: label,
                 kSecAttrAccount as String: "x509"
             ] as CFDictionary
-            SecItemDelete(key)
+            SecItemDelete(keyQuery)
             SecItemDelete(certificate)
         }
         let initial = try TLSIdentity.installation(label: label)
@@ -356,12 +387,14 @@ struct NetworkTests {
         let isExportable = SecKeyCopyExternalRepresentation(privateKey, nil) != nil
         #expect(!isExportable)
 
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: reloaded, advertise: false)
-        async let accepting = host.accept()
-        let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
-        let server = try await accepting
-        await client.disconnect()
-        await server.waitForDisconnect()
+        try await checkPairing(identity: reloaded)
+
+        // A migrated Keychain may retain the certificate without its non-exportable private key.
+        try #require(SecItemDelete(keyQuery) == errSecSuccess)
+        let replacement = try TLSIdentity.installation(label: label)
+        try #require(replacement.fingerprint != initial.fingerprint)
+        #expect(try TLSIdentity.installation(label: label).fingerprint == replacement.fingerprint)
+        try await checkPairing(identity: replacement)
     }
 
     @Test
@@ -373,6 +406,15 @@ struct NetworkTests {
         #expect(throws: LANError.invitationExpired) {
             _ = try LANInvitation(qrPayload: invitation.qrPayload)
         }
+    }
+
+    private func checkPairing(identity: TLSIdentity) async throws {
+        let host = try await LANHost.start(direction: .iphoneToMac, identity: identity, advertise: false)
+        async let accepting = host.accept()
+        let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
+        let server = try await accepting
+        await client.disconnect()
+        await server.waitForDisconnect()
     }
 
     private func connectRawPeer(direction: BackupDirection = .iphoneToMac) async throws -> (LANWire, LANSession) {

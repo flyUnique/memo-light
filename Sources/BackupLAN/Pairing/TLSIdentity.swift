@@ -21,8 +21,7 @@ struct TLSIdentity {
         try lock.withLock {
             let tag = Data(label.utf8)
             let key = try installedKey(label: label, tag: tag)
-            let certificate = try installedCertificate(label: label, key: key)
-            return try Self(certificate: certificate, key: key)
+            return try installedIdentity(label: label, key: key)
         }
     }
 
@@ -66,7 +65,7 @@ struct TLSIdentity {
         return key
     }
 
-    private static func installedCertificate(label: String, key: SecKey) throws -> SecCertificate {
+    private static func installedIdentity(label: String, key: SecKey) throws -> Self {
         var item: CFTypeRef?
         // The file-based Keychain normalizes a certificate item's label to the
         // certificate's subject. A generic item provides a stable unique lookup.
@@ -78,17 +77,26 @@ struct TLSIdentity {
         var query = record
         query[kSecReturnData as String] = true
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw keychainError(status) }
         if status == errSecSuccess, let bytes = item as? Data,
-           let certificate = SecCertificateCreateWithData(nil, bytes as CFData) {
-            return certificate
+           let certificate = SecCertificateCreateWithData(nil, bytes as CFData),
+           let identity = try? Self(certificate: certificate, key: key) {
+            return identity
         }
-        guard status == errSecItemNotFound else { throw keychainError(status) }
+        // A restored certificate can outlive its non-exportable private key.
         let certificate = try makeCertificate(key: key)
-        var attributes = record
-        attributes[kSecValueData as String] = SecCertificateCopyData(certificate)
-        let added = SecItemAdd(attributes as CFDictionary, nil)
-        guard added == errSecSuccess else { throw keychainError(added) }
-        return certificate
+        let identity = try Self(certificate: certificate, key: key)
+        let data = SecCertificateCopyData(certificate)
+        let saved: OSStatus
+        if status == errSecSuccess {
+            saved = SecItemUpdate(record as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        } else {
+            var attributes = record
+            attributes[kSecValueData as String] = data
+            saved = SecItemAdd(attributes as CFDictionary, nil)
+        }
+        guard saved == errSecSuccess else { throw keychainError(saved) }
+        return identity
     }
 
     private static func makeCertificate(key: SecKey) throws -> SecCertificate {

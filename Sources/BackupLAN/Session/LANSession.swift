@@ -12,7 +12,7 @@ public actor LANSession: BackupReceiver {
     private var approving = false
     private var active = false
     private var disconnected = false
-    private var outgoingBatch: Int?
+    private var outgoingBatch: LANBatchUpdate?
     private var pendingRequest: UUID?
     private var replies: AsyncStream<LANMessage>?
     private var replyChannel: AsyncStream<LANMessage>.Continuation?
@@ -164,11 +164,13 @@ public actor LANSession: BackupReceiver {
 
     private func reply(timeout: Duration = LANWire.timeout) async throws -> LANMessage {
         guard let replies else { throw BackupError.disconnected }
-        return try await before(timeout) {
+        let reply = try await before(timeout) {
             var iterator = replies.makeAsyncIterator()
             guard let message = await iterator.next() else { throw BackupError.disconnected }
             return message
         }
+        _ = outgoingBatch?.record(reply)
+        return reply
     }
 
     /// Waits for the recipient to approve this batch. An explicit decline leaves the session available.
@@ -178,7 +180,7 @@ public actor LANSession: BackupReceiver {
             try await wire.send(.offerBatch(id: id, total: count))
             guard case .batchDecision(let reply, let accepted) = try await reply(timeout: LANWire.batchReplyTimeout),
                   reply == id else { throw LANError.invalidMessage }
-            if accepted { outgoingBatch = count }
+            if accepted { outgoingBatch = LANBatchUpdate(total: count) }
             return accepted
         }
     }
@@ -186,7 +188,7 @@ public actor LANSession: BackupReceiver {
     /// Reports all item failures, including those that occurred before an item reached the receiver.
     public func finishBatch(failed: Int) async throws {
         guard !disconnected else { throw BackupError.disconnected }
-        guard let outgoingBatch, (0...outgoingBatch).contains(failed) else { throw LANError.invalidBatch }
+        guard let outgoingBatch, outgoingBatch.canFinish(failed: failed) else { throw LANError.invalidBatch }
         try await request { id in
             try await wire.send(.finishBatch(id: id, failed: failed))
             guard case .batchFinished(let reply) = try await reply(), reply == id else {
@@ -253,7 +255,10 @@ public actor LANSession: BackupReceiver {
     private func request<T>(requiresBatch: Bool = false, _ work: (UUID) async throws -> T) async throws -> T {
         guard !disconnected, active else { throw BackupError.disconnected }
         guard isSender else { throw LANError.wrongRole }
-        if requiresBatch, outgoingBatch == nil { throw LANError.batchApprovalRequired }
+        if requiresBatch {
+            guard let outgoingBatch else { throw LANError.batchApprovalRequired }
+            guard outgoingBatch.pending > 0 else { throw LANError.invalidBatch }
+        }
         guard pendingRequest == nil else { throw LANError.sessionBusy }
         let id = UUID()
         pendingRequest = id
