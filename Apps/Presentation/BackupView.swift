@@ -33,13 +33,17 @@ struct BackupView: View {
             .task { await model.load() }
             .onChange(of: section) { _, selected in
                 if selected == .library { Task { await model.refresh() } }
+                #if os(macOS)
+                if selected == .settings { model.openSettings() }
+                #endif
             }
+        #if os(macOS)
+            .focusedSceneValue(\.workspaceDestination, $section)
+            .onDisappear { model.closeWindow() }
+        #else
             .onChange(of: model.incomingCount) { _, count in
                 if count != nil { section = .work }
             }
-        #if os(macOS)
-            .onDisappear { model.closeWindow() }
-        #else
             .onChange(of: model.isReady) { _, ready in
                 if !ready { photoPicker = nil }
             }
@@ -97,22 +101,25 @@ struct BackupView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 pageHeader(destination)
-                if destination == .work {
+                switch destination {
+                case .work:
+                    #if os(macOS)
+                    WorkspaceSummary(channel: model.activeChannel ?? model.channelForm.channel,
+                                     direction: direction, folder: model.folder) { section = .settings }
+                    #endif
                     workspace
                     #if os(macOS)
-                    // Before a session starts, the pairing card presents notices alongside its action.
                     if model.hasSession { notice }
-                    WorkspaceDirectionPicker(
-                        selection: Binding(get: { direction }, set: model.setPreferredDirection),
-                        locked: model.isDirectionLocked
-                    )
-                    storageLocation
                     #else
                     notice
                     #endif
-                } else {
+                case .library:
                     library
                     notice
+                #if os(macOS)
+                case .settings:
+                    WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
+                #endif
                 }
             }
             .frame(maxWidth: 960)
@@ -126,8 +133,9 @@ struct BackupView: View {
             #endif
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .id(destination)
         .background(BackupPalette.canvas)
-        .accessibilityIdentifier(destination == .work ? "workspace" : "library")
+        .accessibilityIdentifier(destination.identifier)
     }
 
     private func pageHeader(_ destination: WorkspaceSection) -> some View {
@@ -143,14 +151,27 @@ struct BackupView: View {
                 HStack(alignment: .center, spacing: 16) {
                     pageTitle(destination)
                     Spacer(minLength: 0)
-                    connectionStatus
+                    headerAccessory(destination)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     pageTitle(destination)
-                    connectionStatus
+                    headerAccessory(destination)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func headerAccessory(_ destination: WorkspaceSection) -> some View {
+        #if os(macOS)
+        if destination != .work, model.incomingCount != nil {
+            Button("查看接收请求") { section = .work }.backupPrimaryAction()
+        } else if destination != .settings {
+            connectionStatus
+        }
+        #else
+        connectionStatus
+        #endif
     }
 
     private func pageTitle(_ destination: WorkspaceSection) -> some View {
@@ -206,58 +227,11 @@ struct BackupView: View {
         }
     }
 
-    #if os(macOS)
-    private var storageLocation: some View {
-        HStack(spacing: 12) {
-            Image(systemName: direction == .iphoneToMac ? "folder" : "iphone")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(BackupPalette.accent)
-                .frame(width: 38, height: 38)
-                .background(BackupPalette.accentSoft, in: RoundedRectangle(cornerRadius: 11))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("接收位置").font(.caption).foregroundStyle(BackupPalette.muted)
-                if direction == .iphoneToMac {
-                    Text(model.folder?.path(percentEncoded: false) ?? "尚未选择保存位置")
-                        .font(.body.weight(.medium))
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(model.folder?.path(percentEncoded: false) ?? "选择存放照片副本的文件夹")
-                } else {
-                    Text("iPhone 应用内备份库").font(.body.weight(.medium))
-                }
-            }
-            Spacer(minLength: 6)
-            if direction == .iphoneToMac {
-                if !model.isBusy && !model.hasSession {
-                    Button(model.folder == nil ? "选择文件夹" : "更改文件夹", action: chooseFolder)
-                        .controlSize(.regular)
-                } else if let folder = model.folder {
-                    Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
-                        .controlSize(.regular)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(BackupPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(BackupPalette.line)
-                .allowsHitTesting(false)
-        }
-    }
-    #endif
-
     private var workspace: some View {
         VStack(alignment: .leading, spacing: 14) {
             if model.isReady {
                 batch
             } else {
-                #if os(macOS)
-                if !model.hasSession { WorkspaceAccessPicker(model: model) }
-                #endif
                 pairing
                 if !model.hasSession {
                     if let progress = model.progress, model.sendPhase == .interrupted {
@@ -279,7 +253,7 @@ struct BackupView: View {
 
     private var pairing: some View {
         #if os(macOS)
-        BackupPairingView(model: model, direction: direction, chooseFolder: chooseFolder)
+        BackupPairingView(model: model, chooseFolder: chooseFolder)
         #else
         BackupPairingView(model: model, openScanner: { showScanner = true })
         #endif

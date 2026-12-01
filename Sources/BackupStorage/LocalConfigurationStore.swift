@@ -9,11 +9,20 @@ public struct LocalConfiguration: Sendable {
     public let folderBookmark: Data?
     /// The direction to offer when starting a new pairing.
     public let preferredDirection: BackupDirection
+    /// Saved endpoints and the relay credential for the configured Mac.
+    public let connectionSettings: SavedConnectionSettings
+    /// A credential was saved but could not be opened on this installation. Other preferences remain usable.
+    public let relayKeyUnavailable: Bool
+    fileprivate let sealedCredential: Data?
 }
 
 /// Persists local settings in SQLite. Each operation opens its own connection and transaction.
 public struct LocalConfigurationStore: Sendable {
     private let databaseURL: URL
+    private var credentialProtection: RelayCredentialProtection {
+        RelayCredentialProtection(directory: databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("ConnectionSecrets", isDirectory: true))
+    }
     private static let unavailable = BackupError.storage("无法读写本机配置，请检查应用存储后重试。")
     // SQLite's SQLITE_TRANSIENT macro asks it to copy Swift's temporary binding storage.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -38,27 +47,92 @@ public struct LocalConfigurationStore: Sendable {
             let current = try readConfiguration(in: db)
             guard current.folderBookmark == nil, let legacy else { return current }
             try writeBookmark(legacy, in: db)
-            return LocalConfiguration(folderBookmark: legacy, preferredDirection: current.preferredDirection)
+            return LocalConfiguration(folderBookmark: legacy, preferredDirection: current.preferredDirection,
+                                      connectionSettings: current.connectionSettings, relayKeyUnavailable: current.relayKeyUnavailable,
+                                      sealedCredential: current.sealedCredential)
         }
     }
 
     private func readConfiguration(in db: OpaquePointer) throws -> LocalConfiguration {
-        let sql = "SELECT preferred_direction, folder_bookmark FROM settings WHERE id = 1"
+        let sql = """
+            SELECT preferred_direction, folder_bookmark, access_channel, tailscale_host,
+                   relay_host, relay_port, relay_credential
+            FROM settings WHERE id = 1
+            """
         return try withStatement(sql, in: db) { row in
-            guard sqlite3_step(row) == SQLITE_ROW, sqlite3_column_type(row, 0) == SQLITE_TEXT,
-                  let text = sqlite3_column_text(row, 0),
-                  let direction = BackupDirection(rawValue: String(cString: text)) else { throw Self.unavailable }
-            if sqlite3_column_type(row, 1) == SQLITE_NULL {
-                return LocalConfiguration(folderBookmark: nil, preferredDirection: direction)
+            guard sqlite3_step(row) == SQLITE_ROW,
+                  let direction = try BackupDirection(rawValue: text(row, 0)),
+                  let channel = try SavedAccessChannel(rawValue: text(row, 2)),
+                  sqlite3_column_type(row, 5) == SQLITE_INTEGER,
+                  let port = UInt16(exactly: sqlite3_column_int64(row, 5)), port > 0 else { throw Self.unavailable }
+            let relayHost = try text(row, 4)
+            let sealed = try blob(row, 6)
+            let credential = sealed.flatMap { try? credentialProtection.open($0, host: relayHost, port: port) }
+            let connection = try SavedConnectionSettings(channel: channel, tailscaleHost: text(row, 3), relayHost: relayHost,
+                                                         relayPort: port, relayAccessKey: credential ?? "")
+            return try LocalConfiguration(folderBookmark: blob(row, 1), preferredDirection: direction,
+                                          connectionSettings: connection, relayKeyUnavailable: sealed != nil && credential == nil,
+                                          sealedCredential: sealed)
+        }
+    }
+
+    private func text(_ row: OpaquePointer, _ index: Int32) throws -> String {
+        guard sqlite3_column_type(row, index) == SQLITE_TEXT,
+              let pointer = sqlite3_column_text(row, index) else { throw Self.unavailable }
+        let bytes = UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(row, index)))
+        guard !bytes.contains(0), let value = String(bytes: bytes, encoding: .utf8) else { throw Self.unavailable }
+        return value
+    }
+
+    private func blob(_ row: OpaquePointer, _ index: Int32) throws -> Data? {
+        if sqlite3_column_type(row, index) == SQLITE_NULL { return nil }
+        guard sqlite3_column_type(row, index) == SQLITE_BLOB else { throw Self.unavailable }
+        let length = Int(sqlite3_column_bytes(row, index))
+        if length == 0 { return Data() }
+        guard let bytes = sqlite3_column_blob(row, index) else { throw Self.unavailable }
+        return Data(bytes: bytes, count: length)
+    }
+
+    /// Saves the settings draft in one transaction, leaving the authorized folder untouched.
+    /// Passing the draft's original snapshot rejects conflicting changes from another window.
+    public func setBackupPreferences(connectionSettings settings: SavedConnectionSettings,
+                                     preferredDirection direction: BackupDirection,
+                                     replacing original: LocalConfiguration? = nil) throws {
+        guard settings.relayPort > 0,
+              [settings.tailscaleHost, settings.relayHost].allSatisfy({ $0.utf8.count <= 255 && !$0.utf8.contains(0) })
+        else { throw Self.unavailable }
+        try transaction { db in
+            let current = try readConfiguration(in: db)
+            if let original, original.preferredDirection != current.preferredDirection ||
+                original.connectionSettings != current.connectionSettings || original.sealedCredential != current.sealedCredential {
+                throw BackupError.storage("其他窗口已更新设置。请点「放弃修改」载入最新设置。")
             }
-            guard sqlite3_column_type(row, 1) == SQLITE_BLOB else { throw Self.unavailable }
-            let length = Int(sqlite3_column_bytes(row, 1))
-            var bookmark = Data()
-            if length > 0 {
-                guard let bytes = sqlite3_column_blob(row, 1) else { throw Self.unavailable }
-                bookmark = Data(bytes: bytes, count: length)
+            // Also retain undecipherable bytes when only the direction, selected channel or other settings change.
+            let old = current.connectionSettings
+            let sameCredential = settings.relayHost.caseInsensitiveCompare(old.relayHost) == .orderedSame &&
+                settings.relayPort == old.relayPort && settings.relayAccessKey == old.relayAccessKey
+            let encrypted: Data?
+            if sameCredential {
+                encrypted = current.sealedCredential
+            } else if settings.relayAccessKey.isEmpty {
+                encrypted = nil
+            } else {
+                encrypted = try credentialProtection.seal(settings.relayAccessKey, host: settings.relayHost, port: settings.relayPort)
             }
-            return LocalConfiguration(folderBookmark: bookmark, preferredDirection: direction)
+            let update = """
+                UPDATE settings SET preferred_direction = ?, access_channel = ?, tailscale_host = ?,
+                    relay_host = ?, relay_port = ?, relay_credential = ? WHERE id = 1
+                """
+            try withStatement(update, in: db) { statement in
+                for (offset, value) in [direction.rawValue, settings.channel.rawValue, settings.tailscaleHost, settings.relayHost].enumerated() {
+                    guard sqlite3_bind_text(statement, Int32(offset + 1), value, -1, Self.transient) == SQLITE_OK else {
+                        throw Self.unavailable
+                    }
+                }
+                guard sqlite3_bind_int(statement, 5, Int32(settings.relayPort)) == SQLITE_OK,
+                      bindBlob(encrypted, at: 6, to: statement) == SQLITE_OK,
+                      sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Self.unavailable }
+            }
         }
     }
 
@@ -81,12 +155,16 @@ public struct LocalConfigurationStore: Sendable {
 
     private func writeBookmark(_ bookmark: Data, in db: OpaquePointer) throws {
         try withStatement("UPDATE settings SET folder_bookmark = ? WHERE id = 1", in: db) { statement in
-            let bound = bookmark.withUnsafeBytes { buffer in
-                if buffer.isEmpty { return sqlite3_bind_zeroblob(statement, 1, 0) }
-                return sqlite3_bind_blob64(statement, 1, buffer.baseAddress, UInt64(buffer.count), Self.transient)
-            }
-            guard bound == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE,
+            guard bindBlob(bookmark, at: 1, to: statement) == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE,
                   sqlite3_changes(db) == 1 else { throw Self.unavailable }
+        }
+    }
+
+    private func bindBlob(_ value: Data?, at index: Int32, to statement: OpaquePointer) -> Int32 {
+        guard let value else { return sqlite3_bind_null(statement, index) }
+        return value.withUnsafeBytes { buffer in
+            if buffer.isEmpty { return sqlite3_bind_zeroblob(statement, index, 0) }
+            return sqlite3_bind_blob64(statement, index, buffer.baseAddress, UInt64(buffer.count), Self.transient)
         }
     }
 
@@ -110,7 +188,7 @@ public struct LocalConfigurationStore: Sendable {
         let status = sqlite3_open_v2(file.path, &handle, flags, nil)
         defer { sqlite3_close(handle) }
         guard status == SQLITE_OK, let db = handle,
-              sqlite3_busy_timeout(db, 100) == SQLITE_OK else { throw Self.unavailable }
+              sqlite3_busy_timeout(db, 1000) == SQLITE_OK else { throw Self.unavailable }
 
         try execute("BEGIN IMMEDIATE", in: db)
         do {
@@ -130,7 +208,7 @@ public struct LocalConfigurationStore: Sendable {
             return sqlite3_column_int(statement, 0)
         }
         switch version {
-        case 1: return
+        case 2: return
         case 0:
             // Only initialize an empty database. An unversioned database may belong to another format.
             try withStatement("SELECT 1 FROM sqlite_schema LIMIT 1", in: db) { statement in
@@ -143,7 +221,17 @@ public struct LocalConfigurationStore: Sendable {
                     preferred_direction TEXT NOT NULL CHECK (preferred_direction IN ('iphoneToMac', 'macToIPhone'))
                 ) STRICT;
                 INSERT INTO settings VALUES (1, NULL, 'iphoneToMac');
-                PRAGMA user_version = 1;
+                """, in: db)
+            fallthrough
+        case 1:
+            try execute("""
+                ALTER TABLE settings ADD COLUMN access_channel TEXT NOT NULL DEFAULT 'localNetwork'
+                    CHECK (access_channel IN ('localNetwork', 'tailscale', 'relay'));
+                ALTER TABLE settings ADD COLUMN tailscale_host TEXT NOT NULL DEFAULT '';
+                ALTER TABLE settings ADD COLUMN relay_host TEXT NOT NULL DEFAULT '';
+                ALTER TABLE settings ADD COLUMN relay_port INTEGER NOT NULL DEFAULT 443 CHECK (relay_port BETWEEN 1 AND 65535);
+                ALTER TABLE settings ADD COLUMN relay_credential BLOB;
+                PRAGMA user_version = 2;
                 """, in: db)
         default:
             throw BackupError.storage("此版本无法读取本机配置，请更新 Memolight 后重试。")

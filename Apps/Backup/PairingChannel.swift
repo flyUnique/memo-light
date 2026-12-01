@@ -1,8 +1,11 @@
+import BackupCore
 import BackupLAN
+import BackupStorage
 import Foundation
 
-enum PairingChannel: CaseIterable {
-    case localNetwork, tailscale, relay
+typealias PairingChannel = SavedAccessChannel
+
+extension SavedAccessChannel {
 
     init(_ route: BackupAccessRoute) {
         switch route {
@@ -30,10 +33,9 @@ enum PairingChannel: CaseIterable {
 }
 
 #if os(macOS)
-struct PairingChannelForm {
-    var channel = PairingChannel.localNetwork {
-        didSet { if channel != oldValue { relayAccessKey = "" } }
-    }
+struct PairingChannelForm: Equatable {
+    var channel = PairingChannel.localNetwork
+    var direction = BackupDirection.iphoneToMac
     var tailscaleHost = ""
     var relayHost = "" {
         didSet { if relayHost != oldValue { relayAccessKey = "" } }
@@ -41,11 +43,54 @@ struct PairingChannelForm {
     var relayPort = "443" {
         didSet { if relayPort != oldValue { relayAccessKey = "" } }
     }
-    // A creation key belongs only to the chosen server and this window.
     var relayAccessKey = ""
 
-    func route() throws -> BackupAccessRoute {
-        switch channel {
+    init() {}
+
+    init(_ configuration: LocalConfiguration) {
+        let settings = configuration.connectionSettings
+        direction = configuration.preferredDirection
+        channel = settings.channel
+        tailscaleHost = settings.tailscaleHost
+        relayHost = settings.relayHost
+        relayPort = String(settings.relayPort)
+        relayAccessKey = settings.relayAccessKey
+    }
+
+    func settings(updating previous: SavedConnectionSettings) throws -> SavedConnectionSettings {
+        var result = previous
+        result.channel = channel
+        let relayChanged = relayHost != previous.relayHost || relayPort != String(previous.relayPort)
+            || relayAccessKey != previous.relayAccessKey
+        let profiles: [(PairingChannel, Bool)] = [
+            (.tailscale, channel == .tailscale || tailscaleHost != previous.tailscaleHost),
+            (.relay, channel == .relay || relayChanged)
+        ]
+        for (profile, needsSave) in profiles where needsSave {
+            let endpoint: BackupAccessRoute
+            do {
+                endpoint = try route(for: profile)
+            } catch where profile != channel {
+                throw InputError.incompleteProfile(profile)
+            }
+            switch endpoint {
+            case .tailscale(let host):
+                result.tailscaleHost = host
+            case .relay(let host, let port):
+                result.relayHost = host
+                result.relayPort = port
+                result.relayAccessKey = relayAccessKey
+            case .localNetwork:
+                break
+            }
+        }
+        return result
+    }
+
+    func route() throws -> BackupAccessRoute { try route(for: channel) }
+
+    private func route(for profile: PairingChannel) throws -> BackupAccessRoute {
+        switch profile {
         case .localNetwork:
             return .localNetwork
         case .tailscale:
@@ -80,11 +125,13 @@ struct PairingChannelForm {
 
     private enum InputError: LocalizedError {
         case port, key
+        case incompleteProfile(PairingChannel)
 
         var errorDescription: String? {
             switch self {
             case .port: "请输入 1 至 65535 之间的 TLS 端口。"
             case .key: "请输入管理员提供的 64 位十六进制中继访问密钥。"
+            case .incompleteProfile(let profile): "请到「\(profile.title)」补全设置，或点「放弃修改」。"
             }
         }
     }

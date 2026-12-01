@@ -73,7 +73,7 @@ struct LocalConfigurationStoreTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try sql("CREATE TABLE newer_data (record TEXT); INSERT INTO newer_data VALUES ('preserve');")
-        for version in [0, 2] {
+        for version in [0, 2, 3] {
             try sql("PRAGMA user_version = \(version)")
             let original = try Data(contentsOf: url)
             #expect(throws: BackupError.self) { try store.configuration(importingLegacyBookmark: Data([10])) }
@@ -102,6 +102,153 @@ struct LocalConfigurationStoreTests {
         #expect(throws: BackupError.self) { try store.setPreferredDirection(.iphoneToMac) }
         let saved = try LocalConfigurationStore(databaseURL: original).configuration()
         #expect(saved.preferredDirection == .macToIPhone)
+    }
+
+    @Test
+    func upgradesVersionOneWithoutReplacingBookmarkOrDirection() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let bookmark = Data([0, 4, 0, 9])
+        try sql("""
+            CREATE TABLE settings (id INTEGER PRIMARY KEY, folder_bookmark BLOB, preferred_direction TEXT NOT NULL) STRICT;
+            INSERT INTO settings VALUES (1, X'00040009', 'macToIPhone');
+            PRAGMA user_version = 1;
+            """)
+        let upgraded = try store.configuration(importingLegacyBookmark: Data([8]))
+        #expect(upgraded.folderBookmark == bookmark)
+        #expect(upgraded.preferredDirection == .macToIPhone)
+        #expect(upgraded.connectionSettings == SavedConnectionSettings())
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("ConnectionSecrets").path))
+        var connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        #expect(try store.configuration().connectionSettings == connection)
+        connection.channel = .localNetwork
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        #expect(try store.configuration().folderBookmark == bookmark)
+        #expect(try store.configuration().connectionSettings == connection)
+    }
+
+    @Test
+    func interruptedSchemaUpgradeLeavesVersionOneIntact() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A conflicting column makes the fourth ALTER fail after three earlier ALTERs.
+        try sql("""
+            CREATE TABLE settings (id INTEGER PRIMARY KEY, folder_bookmark BLOB, preferred_direction TEXT, relay_port INTEGER);
+            INSERT INTO settings VALUES (1, X'12', 'macToIPhone', 8443);
+            PRAGMA user_version = 1;
+            """)
+        let original = try Data(contentsOf: url)
+        #expect(throws: BackupError.self) { try store.configuration() }
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test
+    func relayCredentialSurvivesRelaunchAndChannelSwitchesWithoutPlaintextInDatabase() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credential = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var connection = SavedConnectionSettings(channel: .relay, tailscaleHost: "100.64.0.1",
+                                                 relayHost: "relay.example.org", relayPort: 8443, relayAccessKey: credential)
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        let reopened = try LocalConfigurationStore(databaseURL: url).configuration()
+        #expect(reopened.preferredDirection == .macToIPhone)
+        #expect(reopened.connectionSettings == connection)
+        let keyFolder = directory.appendingPathComponent("ConnectionSecrets", isDirectory: true)
+        let keyFile = keyFolder.appendingPathComponent("wrapping-key-v1")
+        for (item, mode) in [(keyFile, 0o600), (keyFolder, 0o700)] {
+            let permissions = try FileManager.default.attributesOfItem(atPath: item.path)[.posixPermissions] as? NSNumber
+            #expect(permissions?.intValue == mode)
+            #expect(try item.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        }
+        let databaseBytes = try Data(contentsOf: url)
+        #expect(databaseBytes.range(of: Data(credential.utf8)) == nil)
+        #expect(try databaseBytes.range(of: Data(contentsOf: keyFile)) == nil)
+        connection.channel = .localNetwork
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        #expect(try store.configuration().connectionSettings == connection)
+        connection.relayAccessKey = ""
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        #expect(try store.configuration().connectionSettings.relayAccessKey.isEmpty == true)
+    }
+
+    @Test
+    func unreadableCredentialPreservesUnrelatedPreferencesAndSealedCredential() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var connection = SavedConnectionSettings(channel: .relay, relayHost: "relay.example.org",
+                                                 relayAccessKey: String(repeating: "a3", count: 32))
+        let bookmark = Data([4, 7, 3])
+        try store.setFolderBookmark(bookmark)
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        let keyFile = directory.appendingPathComponent("ConnectionSecrets/wrapping-key-v1")
+        let key = try Data(contentsOf: keyFile)
+        try FileManager.default.removeItem(at: keyFile)
+        let missing = try store.configuration()
+        #expect(missing.relayKeyUnavailable)
+        #expect(missing.connectionSettings.relayAccessKey.isEmpty)
+        #expect(missing.folderBookmark == bookmark)
+        var local = missing.connectionSettings
+        local.channel = .localNetwork
+        try store.setBackupPreferences(connectionSettings: local, preferredDirection: .iphoneToMac, replacing: missing)
+        #expect(try store.configuration().connectionSettings.channel == .localNetwork)
+        #expect(!FileManager.default.fileExists(atPath: keyFile.path))
+        try key.write(to: keyFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
+        connection.channel = .localNetwork
+        let restored = try store.configuration()
+        #expect(!restored.relayKeyUnavailable)
+        #expect(restored.connectionSettings == connection)
+        #expect(restored.preferredDirection == .iphoneToMac)
+        #expect(restored.folderBookmark == bookmark)
+        try sql("UPDATE settings SET relay_port = 4431")
+        #expect(try store.configuration().relayKeyUnavailable)
+        try sql("UPDATE settings SET relay_port = 443, relay_host = 'another.example.org'")
+        #expect(try store.configuration().relayKeyUnavailable)
+    }
+
+    @Test
+    func reenteringAnAccessKeyRecoversAMissingKeyAndPreservesMalformedKeyFiles() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var connection = SavedConnectionSettings(channel: .relay, relayHost: "relay.example.org",
+                                                 relayAccessKey: String(repeating: "12", count: 32))
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        let keyFile = directory.appendingPathComponent("ConnectionSecrets/wrapping-key-v1")
+        try Data([123]).write(to: keyFile)
+        let damaged = try store.configuration()
+        #expect(damaged.relayKeyUnavailable)
+        connection.relayAccessKey = String(repeating: "81", count: 32)
+        #expect(throws: BackupError.self) {
+            try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: damaged)
+        }
+        #expect(try Data(contentsOf: keyFile) == Data([123]))
+        try FileManager.default.removeItem(at: keyFile)
+        let missing = try store.configuration()
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: missing)
+        let recovered = try LocalConfigurationStore(databaseURL: url).configuration()
+        #expect(!recovered.relayKeyUnavailable)
+        #expect(recovered.connectionSettings == connection)
+    }
+
+    @Test
+    func settingsSaveChecksOriginalDraftAndIgnoresIndependentFolderChanges() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = try store.configuration()
+        let bookmark = Data([0, 41, 7])
+        try store.setFolderBookmark(bookmark)
+        let connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
+        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: original)
+        #expect(throws: BackupError.self) {
+            try store.setBackupPreferences(connectionSettings: .init(), preferredDirection: .iphoneToMac, replacing: original)
+        }
+        let saved = try store.configuration()
+        #expect(saved.connectionSettings == connection)
+        #expect(saved.preferredDirection == .macToIPhone)
+        #expect(saved.folderBookmark == bookmark)
+        try sql("CREATE TRIGGER reject_preferences AFTER UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'reject'); END;")
+        #expect(throws: BackupError.self) {
+            try store.setBackupPreferences(connectionSettings: .init(), preferredDirection: .iphoneToMac, replacing: saved)
+        }
+        #expect(try store.configuration().connectionSettings == connection)
+        #expect(try store.configuration().preferredDirection == .macToIPhone)
     }
 
     private func sql(_ statement: String) throws {

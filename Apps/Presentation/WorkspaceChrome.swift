@@ -3,6 +3,9 @@ import SwiftUI
 
 enum WorkspaceSection: CaseIterable, Identifiable {
     case work, library
+    #if os(macOS)
+    case settings
+    #endif
 
     var id: Self { self }
 
@@ -10,6 +13,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         switch self {
         #if os(macOS)
         case .work: "工作台"
+        case .settings: "设置"
         #else
         case .work: "备份"
         #endif
@@ -17,10 +21,23 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         }
     }
 
+    var identifier: String {
+        switch self {
+        case .work: "workspace"
+        case .library: "library"
+        #if os(macOS)
+        case .settings: "settings"
+        #endif
+        }
+    }
+
     var symbol: String {
         switch self {
         case .work: "rectangle.grid.2x2"
         case .library: "photo.on.rectangle.angled"
+        #if os(macOS)
+        case .settings: "gearshape"
+        #endif
         }
     }
 }
@@ -124,7 +141,7 @@ struct WorkspaceSidebar: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 ? destination : nil }
-        .keyboardShortcut(destination == .work ? "1" : "2", modifiers: .command)
+        .keyboardShortcut(destination == .settings ? nil : KeyboardShortcut(destination == .work ? "1" : "2", modifiers: .command))
         .help(destination.title)
         .accessibilityLabel(destination.title)
         .accessibilityAddTraits(selected ? .isSelected : [])

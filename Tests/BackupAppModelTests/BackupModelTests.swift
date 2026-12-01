@@ -15,37 +15,148 @@ struct BackupModelTests {
     }
 
     @Test
-    func explicitChannelsRequireValidConnectionSettings() throws {
+    func savedProfilesSurviveChannelChangesAndRestart() async throws {
         let model = settings.makeModel()
+        await model.load()
         #expect(try model.channelForm.route() == .localNetwork)
-        model.channelForm.channel = .tailscale
-        model.startPairing(.iphoneToMac)
-        #expect(!model.isBusy && model.invitation == nil && model.notice != nil)
-        model.channelForm.tailscaleHost = " 100.67.1.2 "
+        model.settingsDraft.channel = .tailscale
+        model.saveSettings()
+        #expect(model.settingsFeedback != nil && model.channelForm.channel == .localNetwork)
+        model.settingsDraft.tailscaleHost = " 100.67.1.2 "
+        model.saveSettings()
         #expect(try model.channelForm.route() == .tailscale(host: "100.67.1.2"))
 
-        model.channelForm.channel = .relay
-        model.channelForm.relayHost = "relay.example.com"
+        model.settingsDraft.channel = .relay
+        model.settingsDraft.relayHost = "relay.example.com"
         let testKey = String(repeating: "A0", count: 32)
-        model.channelForm.relayAccessKey = testKey
+        model.settingsDraft.relayAccessKey = testKey
+        model.settingsDraft.direction = .macToIPhone
+        model.openSettings()
+        #expect(model.hasSettingsChanges)
+        model.saveSettings()
+        #expect(!model.hasSettingsChanges && model.settingsFeedback == "设置已保存。")
+
+        model.settingsDraft.relayPort = "70000"
+        #expect(model.settingsDraft.relayAccessKey.isEmpty)
+        model.saveSettings()
+        #expect(model.settingsFeedback?.contains("TLS 端口") == true)
         #expect(try model.channelForm.route() == .relay(host: "relay.example.com", port: 443))
-        model.channelForm.relayPort = "70000"
-        #expect(model.channelForm.relayAccessKey.isEmpty)
-        model.startPairing(.iphoneToMac)
-        #expect(model.notice?.contains("TLS 端口") == true)
-        #expect(!model.isBusy && model.activeChannel == nil)
-        model.channelForm.relayPort = "8443"
-        model.channelForm.relayAccessKey = testKey
-        model.channelForm.relayHost = "other.example.com"
-        #expect(model.channelForm.relayAccessKey.isEmpty)
-        model.channelForm.relayAccessKey = testKey
-        model.channelForm.channel = .localNetwork
-        #expect(model.channelForm.relayAccessKey.isEmpty)
-        model.channelForm.channel = .relay
-        model.channelForm.relayAccessKey = testKey
+        model.openSettings(discardDraft: true)
+        model.settingsDraft.relayHost = "other.example.com"
+        #expect(model.settingsDraft.relayAccessKey.isEmpty)
+        model.openSettings(discardDraft: true)
+        model.settingsDraft.channel = .localNetwork
+        model.saveSettings()
         model.closeWindow()
         #expect(model.channelForm.relayAccessKey.isEmpty)
-        #expect(settings.makeModel().channelForm.channel == .localNetwork)
+
+        let reopened = settings.makeModel()
+        await reopened.load()
+        #expect(reopened.channelForm.channel == .localNetwork)
+        #expect(reopened.preferredDirection == .macToIPhone)
+        reopened.settingsDraft.channel = .relay
+        #expect(try reopened.settingsDraft.route() == .relay(host: "relay.example.com", port: 443))
+        #expect(reopened.settingsDraft.relayAccessKey == testKey)
+        reopened.settingsDraft.channel = .tailscale
+        #expect(try reopened.settingsDraft.route() == .tailscale(host: "100.67.1.2"))
+    }
+
+    @Test
+    func oneSaveCommitsEditsToBothRemoteProfilesWithLocalNetworkSelected() async throws {
+        let model = settings.makeModel()
+        await model.load()
+        model.settingsDraft.channel = .tailscale
+        model.settingsDraft.tailscaleHost = "mac.test.ts.net"
+        model.settingsDraft.channel = .relay
+        model.settingsDraft.relayHost = "relay.example.com"
+        model.settingsDraft.relayPort = "8443"
+        let key = String(repeating: "b3", count: 32)
+        model.settingsDraft.relayAccessKey = key
+        model.settingsDraft.channel = .localNetwork
+        model.settingsDraft.direction = .macToIPhone
+        #expect(model.inactiveProfileGuidance == nil)
+        model.saveSettings()
+        let reopened = settings.makeModel()
+        await reopened.load()
+        #expect(reopened.channelForm.channel == .localNetwork && reopened.preferredDirection == .macToIPhone)
+        #expect(reopened.channelForm.tailscaleHost == "mac.test.ts.net")
+        #expect(reopened.channelForm.relayHost == "relay.example.com")
+        #expect(reopened.channelForm.relayPort == "8443")
+        #expect(reopened.channelForm.relayAccessKey == key)
+
+        reopened.settingsDraft.channel = .relay
+        reopened.settingsDraft.relayHost = "new.example.com"
+        reopened.settingsDraft.channel = .tailscale
+        #expect(reopened.inactiveProfileGuidance?.contains("公网中继") == true)
+        reopened.saveSettings()
+        #expect(reopened.settingsFeedback?.contains("公网中继") == true)
+        #expect(reopened.channelForm.channel == .localNetwork)
+        #expect(reopened.settingsDraft.relayHost == "new.example.com" && reopened.settingsDraft.relayAccessKey.isEmpty)
+        let unchanged = settings.makeModel()
+        await unchanged.load()
+        #expect(unchanged.channelForm == model.channelForm)
+    }
+
+    @Test
+    func restoringSettingsWithoutTheProtectionKeyKeepsTheFolderAndAllowsRecovery() async throws {
+        let first = settings.makeModel()
+        await first.load()
+        first.useBackupFolder(settings.directory)
+        first.settingsDraft.channel = .relay
+        first.settingsDraft.relayHost = "relay.example.com"
+        first.settingsDraft.relayAccessKey = String(repeating: "19", count: 32)
+        first.saveSettings()
+        let restoredSettings = try TestSettings()
+        try FileManager.default.copyItem(at: settings.databaseURL, to: restoredSettings.databaseURL)
+        let restored = restoredSettings.makeModel()
+        await restored.load()
+        #expect(restored.relayKeyUnavailable)
+        #expect(restored.folder?.resolvingSymlinksInPath() == first.folder?.resolvingSymlinksInPath())
+        #expect(restored.channelForm.relayAccessKey.isEmpty)
+        #expect(restored.settingsDraft.relayHost == "relay.example.com")
+        restored.settingsDraft.channel = .localNetwork
+        restored.saveSettings()
+        #expect(try restored.channelForm.route() == .localNetwork)
+        restored.settingsDraft.channel = .relay
+        restored.settingsDraft.relayAccessKey = String(repeating: "2b", count: 32)
+        restored.saveSettings()
+        #expect(!restored.relayKeyUnavailable)
+        #expect(try restored.channelForm.route() == .relay(host: "relay.example.com", port: 443))
+    }
+
+    @Test
+    func draftsDoNotOverwriteAnEditedProfileFromAnotherWindow() async throws {
+        let first = settings.makeModel()
+        let second = settings.makeModel()
+        await first.load()
+        await second.load()
+        second.settingsDraft.direction = .macToIPhone
+        first.settingsDraft.channel = .tailscale
+        first.settingsDraft.tailscaleHost = "100.69.1.2"
+        first.saveSettings()
+
+        second.openSettings()
+        #expect(second.hasSettingsChanges)
+        second.saveSettings()
+        #expect(second.settingsFeedback?.contains("窗口") == true)
+        second.openSettings(discardDraft: true)
+        #expect(!second.hasSettingsChanges)
+        #expect(second.settingsDraft.direction == .iphoneToMac)
+        #expect(try second.settingsDraft.route() == .tailscale(host: "100.69.1.2"))
+    }
+
+    @Test
+    func generatingAfterAnExternalSaveRequiresReviewingUpdatedSettings() async throws {
+        let first = settings.makeModel()
+        let second = settings.makeModel()
+        await first.load()
+        await second.load()
+        first.settingsDraft.direction = .macToIPhone
+        first.saveSettings()
+        second.startPairing()
+        #expect(second.preferredDirection == .macToIPhone)
+        #expect(second.invitation == nil && !second.isBusy)
+        #expect(second.notice?.contains("核对") == true)
     }
 
     @Test
@@ -147,7 +258,8 @@ struct BackupModelTests {
         #expect(folder.resolvingSymlinksInPath() == expectedFolder.resolvingSymlinksInPath())
         #expect(settings.preferences.data(forKey: "backupFolder") == nil)
         #expect(model.preferredDirection == .iphoneToMac)
-        model.setPreferredDirection(.macToIPhone)
+        model.settingsDraft.direction = .macToIPhone
+        model.saveSettings()
         #expect(model.preferredDirection == .macToIPhone)
         model.closeWindow()
 
@@ -170,7 +282,8 @@ struct BackupModelTests {
         #expect(model.folder == nil)
         #expect(model.notice?.contains("本机配置") == true)
         #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
-        model.setPreferredDirection(.macToIPhone)
+        model.settingsDraft.direction = .macToIPhone
+        model.saveSettings()
         #expect(model.preferredDirection == .iphoneToMac)
         #expect(model.notice?.contains("本机配置") == true)
         model.useBackupFolder(settings.directory)
@@ -185,13 +298,15 @@ struct BackupModelTests {
         await active.load()
         let (server, peer) = try await connect(direction: .iphoneToMac)
         active.setSession(server)
-        active.setPreferredDirection(.macToIPhone)
+        active.settingsDraft.direction = .macToIPhone
+        active.saveSettings()
         #expect(active.preferredDirection == .iphoneToMac)
 
         let otherWindow = settings.makeModel()
         await otherWindow.load()
         #expect(otherWindow.preferredDirection == .iphoneToMac)
-        otherWindow.setPreferredDirection(.macToIPhone)
+        otherWindow.settingsDraft.direction = .macToIPhone
+        otherWindow.saveSettings()
         await active.load()
         #expect(active.direction == .iphoneToMac)
         #expect(active.preferredDirection == .iphoneToMac)

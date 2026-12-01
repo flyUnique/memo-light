@@ -33,7 +33,6 @@ private extension View {
 struct BackupPairingView: View {
     @Bindable var model: BackupModel
     #if os(macOS)
-    let direction: BackupDirection
     let chooseFolder: () -> Void
     @State private var copiedAt: Date?
     @State private var copyFailed = false
@@ -65,6 +64,8 @@ struct BackupPairingView: View {
         let instructions: String
         if reconnecting {
             instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
+        } else if model.channelForm.channel == .relay && model.relayKeyUnavailable {
+            instructions = "无法读取已保存的中继访问密钥。请点「编辑设置」重新输入密钥。"
         } else {
             instructions = switch model.channelForm.channel {
             case .localNetwork: "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
@@ -81,7 +82,7 @@ struct BackupPairingView: View {
                 if model.isBusy && !waiting {
                     Button("取消生成") { model.disconnect() }
                 } else {
-                    Button { model.startPairing(direction) } label: {
+                    Button { model.startPairing() } label: {
                         Label("生成配对码", systemImage: "qrcode")
                     }
                     .disabled((try? model.channelForm.route()) == nil)

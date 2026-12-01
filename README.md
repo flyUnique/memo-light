@@ -6,7 +6,7 @@
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPhone 用底部标签栏切换这两个页面。[Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
+Mac 工作台展示当前配置与备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
@@ -14,7 +14,7 @@ Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPho
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
 2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
-3. 在 Mac 选择接入渠道和备份方向，点击「生成配对码」。iPhone 扫描或粘贴完整配对码，自动识别渠道。两端核对并确认方向。
+3. 首次使用可在 Mac 侧栏「设置」里选好接入渠道和备份方向，点击「保存设置」。此后在「工作台」直接点击「生成配对码」。iPhone 扫描或粘贴完整配对码，自动识别渠道。两端核对并确认方向。
 4. Mac 接收前选择一个本地目录。发送端选好照片并提交本批，接收端确认张数后开始传输。传输期间请保持两端应用打开。中断后重新配对，发送端可对同一批照片重试。
 
 | 接入渠道 | 使用条件 | Mac 上填写 |
@@ -23,11 +23,11 @@ Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPho
 | Tailscale | 两端已登录可互访的 Tailscale 网络，访问策略允许 iPhone 连接 Mac 的监听端口 | 此 Mac 的 Tailscale IPv4、IPv6 或以 `.ts.net` 结尾的完整 MagicDNS 名称 |
 | 公网中继 | 两端可访问已部署的 Memolight 中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
 
-三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。Mac 创建新窗口时从局域网开始，远程连接设置只用于当前窗口。局域网邀请继续兼容原版客户端，远程邀请需要两端均升级。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
+三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。首次使用默认局域网。保存后，Mac 新建窗口或重启都会恢复所选渠道及各渠道配置。局域网邀请继续兼容原版客户端，远程邀请需要两端均升级。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
 
 在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「接入渠道」「备份方向」和「生成配对码」。
 
-Mac 会记住上次选择的备份方向和已授权的接收目录。首次默认从 iPhone 备份到 Mac。升级时，已有的目录授权会自动迁入本机 SQLite 配置库。
+Mac 会记住备份方向、接收目录授权、Tailscale 地址，以及中继服务器、端口和访问密钥。中继访问密钥在本机 SQLite 中加密保存，使用同一服务器时无需重复输入。旧版已保存的方向和目录授权会一并保留。旧版只在窗口内输入过的远程配置首次升级时需保存一次。
 
 首次生成配对码时，Mac 将本机的证书和私钥保存在应用沙盒中，重启后复用。配对无需钥匙串授权。由钥匙串版升级时，首次生成新的本机身份，用 iPhone 扫描新码即可。照片备份仍在原来选择的位置。
 

@@ -29,10 +29,31 @@ final class BackupModel {
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
     #if os(macOS)
-    private(set) var preferredDirection = BackupDirection.iphoneToMac
+    var preferredDirection: BackupDirection { channelForm.direction }
     var isDirectionLocked: Bool { isBusy || hasSession || invitation != nil }
 
-    var channelForm = PairingChannelForm()
+    private(set) var channelForm = PairingChannelForm()
+    var settingsDraft = PairingChannelForm() {
+        didSet { if oldValue != settingsDraft { settingsFeedback = nil } }
+    }
+    private(set) var settingsFeedback: String?
+    private(set) var folderSettingsError: String?
+    private(set) var relayKeyUnavailable = false
+    private var draftBaseline: LocalConfiguration?
+    private var currentBookmark: Data?
+    var hasSettingsChanges: Bool {
+        settingsDraft != (draftBaseline.map(PairingChannelForm.init) ?? PairingChannelForm())
+    }
+    var inactiveProfileGuidance: String? {
+        guard let baseline = draftBaseline, settingsDraft.guidance == nil else { return nil }
+        do {
+            _ = try settingsDraft.settings(updating: baseline.connectionSettings)
+            return nil
+        } catch {
+            return (error as? LocalizedError)?.errorDescription
+        }
+    }
+
     private var host: LANHost?
     private let legacyPreferences: UserDefaults
     private let storeOverride: LocalConfigurationStore?
@@ -74,17 +95,8 @@ final class BackupModel {
 
     func load() async {
         #if os(macOS)
-        do {
-            let legacy = legacyPreferences.data(forKey: "backupFolder")
-            let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
-            if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
-            if !isDirectionLocked { preferredDirection = configuration.preferredDirection }
-            if library == nil, let bookmark = configuration.folderBookmark {
-                try restoreFolder(bookmark)
-            }
-        } catch {
-            report(error, fallback: "无法打开上次的备份位置，请重新选择文件夹。")
-        }
+        do { try readPreferences() }
+        catch { report(error, fallback: "无法读取本机设置，请重新打开设置。") }
         #else
         if library == nil {
             do { try openAppLibrary() }
@@ -102,16 +114,61 @@ final class BackupModel {
             relativeTo: nil, bookmarkDataIsStale: &stale
         )
         try setFolder(url, saveBookmark: stale)
+        if !stale { currentBookmark = bookmark }
     }
 
-    func setPreferredDirection(_ direction: BackupDirection) {
+    // During an active session, its channel, direction and authorized library remain fixed.
+    private func readPreferences(discardDraft: Bool = false) throws {
+        let legacy = legacyPreferences.data(forKey: "backupFolder")
+        let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
+        if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
+        guard !isDirectionLocked else { return }
+
+        let keepDraft = hasSettingsChanges && !discardDraft
+        channelForm = PairingChannelForm(configuration)
+        relayKeyUnavailable = configuration.relayKeyUnavailable
+        if !keepDraft {
+            draftBaseline = configuration
+            settingsDraft = channelForm
+        }
+        if let bookmark = configuration.folderBookmark, library == nil || currentBookmark != bookmark {
+            do {
+                try restoreFolder(bookmark)
+                folderSettingsError = nil
+            } catch {
+                library = nil
+                records = []
+                currentBookmark = nil
+                report(error, fallback: "无法打开已保存的接收位置，请重新选择文件夹。")
+                folderSettingsError = notice
+            }
+        }
+    }
+
+    func openSettings(discardDraft: Bool = false) {
         guard !isDirectionLocked else { return }
         do {
-            try configurationStore.setPreferredDirection(direction)
-            preferredDirection = direction
+            try readPreferences(discardDraft: discardDraft)
+            settingsFeedback = nil
+        } catch {
+            settingsFeedback = (error as? BackupError)?.errorDescription ?? "无法读取本机设置，请重试。"
+        }
+    }
+
+    func saveSettings() {
+        guard !isDirectionLocked else { return }
+        do {
+            guard let baseline = draftBaseline else {
+                throw BackupError.storage("无法读取本机配置，请重新打开设置。")
+            }
+            let settings = try settingsDraft.settings(updating: baseline.connectionSettings)
+            try configurationStore.setBackupPreferences(connectionSettings: settings,
+                                                        preferredDirection: settingsDraft.direction, replacing: baseline)
+            try readPreferences(discardDraft: true)
+            settingsFeedback = "设置已保存。"
             notice = nil
         } catch {
-            report(error, fallback: "无法保存备份方向，请检查应用存储后重试。")
+            settingsFeedback = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
         }
     }
 
@@ -119,9 +176,11 @@ final class BackupModel {
         guard !isBusy, !isReady, !hasSession || !isSender else { return }
         do {
             try setFolder(base)
+            folderSettingsError = nil
             Task { await refresh() }
         } catch {
             report(error, fallback: "无法打开选定的备份位置。请检查目录权限和剩余空间。")
+            folderSettingsError = notice
         }
     }
     #else
@@ -139,6 +198,7 @@ final class BackupModel {
         if saveBookmark {
             let bookmark = try base.bookmarkData(options: .withSecurityScope)
             try configurationStore.setFolderBookmark(bookmark)
+            currentBookmark = bookmark
         }
         #endif
         library = opened
@@ -156,15 +216,23 @@ final class BackupModel {
     }
 
     #if os(macOS)
-    func startPairing(_ direction: BackupDirection) {
+    func startPairing() {
         guard !isDirectionLocked else { return }
         let route: BackupAccessRoute
+        let previous = channelForm
+        let previousBookmark = currentBookmark
         do {
+            try readPreferences()
+            guard previous == channelForm, previousBookmark == currentBookmark else {
+                notice = "设置已更新，请核对工作台后再生成配对码。"
+                return
+            }
             route = try channelForm.route()
         } catch {
-            notice = channelForm.guidance ?? "请检查接入渠道设置。"
+            report(error, fallback: channelForm.guidance ?? "请在设置中检查接入渠道。")
             return
         }
+        let direction = preferredDirection
         let accessKey = channelForm.relayAccessKey
         let channel = PairingChannel(route)
         activeChannel = channel
@@ -392,7 +460,11 @@ final class BackupModel {
     #if os(macOS)
     func closeWindow() {
         disconnect()
-        channelForm.relayAccessKey = ""
+        draftBaseline = nil
+        currentBookmark = nil
+        relayKeyUnavailable = false
+        settingsDraft = PairingChannelForm()
+        channelForm = PairingChannelForm()
         library = nil
         records = []
     }
