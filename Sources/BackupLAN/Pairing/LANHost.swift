@@ -14,20 +14,16 @@ public actor LANHost {
         self.port = port
     }
 
-    public static func start(direction: BackupDirection) async throws -> LANHost {
-        try await start(direction: direction, route: .localNetwork)
-    }
-
     /// Opens one expiring invitation on the selected channel. Only a relay uses the operator access key.
     public static func start(
-        direction: BackupDirection, route: BackupAccessRoute, relayAccessKey: String = ""
+        route: BackupAccessRoute = .localNetwork, relayAccessKey: String = ""
     ) async throws -> LANHost {
-        try await start(direction: direction, identity: TLSIdentity.installation(), route: route,
+        try await start(identity: TLSIdentity.installation(), route: route,
                         relayAccessKey: relayAccessKey, relayTrustAnchor: nil)
     }
 
     static func start(
-        direction: BackupDirection, identity: TLSIdentity, route: BackupAccessRoute,
+        identity: TLSIdentity, route: BackupAccessRoute,
         relayAccessKey: String = "", relayTrustAnchor: Data? = nil,
         resolveTailscale: @Sendable (String) async throws -> String = BackupAccessRoute.tailscaleAddress,
         tailscaleLoopbackTest: Bool = false
@@ -44,18 +40,18 @@ public actor LANHost {
             bindAddress = tailscaleLoopbackTest ? "127.0.0.1" : NWEndpoint.Host(address)
         case .relay: bindAddress = "127.0.0.1"
         }
-        return try await start(direction: direction, identity: identity, route: route, bindAddress: bindAddress,
+        return try await start(identity: identity, route: route, bindAddress: bindAddress,
                                relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
     }
 
     // Compatibility for local protocol tests that bind an isolated loopback listener.
-    static func start(direction: BackupDirection, identity: TLSIdentity, advertise: Bool) async throws -> LANHost {
-        try await start(direction: direction, identity: identity, route: .localNetwork,
+    static func start(identity: TLSIdentity, advertise: Bool) async throws -> LANHost {
+        try await start(identity: identity, route: .localNetwork,
                         bindAddress: advertise ? nil : "127.0.0.1", relayAccessKey: "", relayTrustAnchor: nil)
     }
 
     private static func start(
-        direction: BackupDirection, identity: TLSIdentity, route: BackupAccessRoute, bindAddress: NWEndpoint.Host?,
+        identity: TLSIdentity, route: BackupAccessRoute, bindAddress: NWEndpoint.Host?,
         relayAccessKey: String, relayTrustAnchor: Data?
     ) async throws -> LANHost {
         let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
@@ -67,7 +63,7 @@ public actor LANHost {
         if bindAddress == nil {
             socket.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
         }
-        let listener = PairingListener(invitation: invitation, listener: socket, direction: direction)
+        let listener = PairingListener(invitation: invitation, listener: socket)
         do {
             let port = try await listener.listen(advertise: bindAddress == nil)
             let destination: LANInvitation.Destination

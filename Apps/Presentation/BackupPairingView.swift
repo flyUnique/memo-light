@@ -1,7 +1,6 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-import BackupCore
 
 /// Both faces share the taller natural height at the current window width and text size.
 private struct PairingCardLayout: Layout {
@@ -33,7 +32,6 @@ private extension View {
 struct BackupPairingView: View {
     @Bindable var model: BackupModel
     #if os(macOS)
-    let chooseFolder: () -> Void
     @State private var copiedAt: Date?
     @State private var copyFailed = false
     #else
@@ -120,7 +118,7 @@ struct BackupPairingView: View {
         BackupStageTitle(
             model.channelForm.channel == .localNetwork ? "等待 iPhone 扫码" : "等待 iPhone 连接",
             icon: "qrcode.viewfinder",
-            detail: "用 iPhone 扫描或粘贴配对码，然后在两端确认备份方向。"
+            detail: "用 iPhone 扫描或粘贴配对码，然后在两台设备上确认配对。"
         ) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { invitationActions }
@@ -262,30 +260,17 @@ struct BackupPairingView: View {
         VStack(alignment: .leading, spacing: 18) {
             BackupStageTitle(
                 "确认配对", icon: "link",
-                detail: "核对两端的备份方向后，确认本次连接。"
+                detail: "两端确认后，都可以选择照片发送。"
             )
             if let channel = model.activeChannel {
                 Text("接入渠道 · \(channel.title)").font(.subheadline)
             }
-            if let direction = model.direction {
-                Label(direction.title, systemImage: "arrow.right")
-                    .font(.headline)
-                    .accessibilityLabel("备份方向，\(direction.title)")
-            }
             if model.isBusy {
                 ProgressView("等待另一端确认…")
                     .controlSize(.small)
-            } else if model.isSender || model.folder != nil {
+            } else {
                 Button("确认配对") { model.approve() }
                     .backupPrimaryAction()
-            } else {
-                #if os(macOS)
-                Button("选择保存位置", action: chooseFolder)
-                    .backupPrimaryAction()
-                #else
-                Button("重试打开备份库") { Task { await model.load() } }
-                    .backupPrimaryAction()
-                #endif
             }
             BackupDisconnectButton(model: model)
         }

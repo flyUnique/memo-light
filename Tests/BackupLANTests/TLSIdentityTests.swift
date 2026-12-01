@@ -29,7 +29,7 @@ final class TLSIdentityTests: Sendable {
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: reloaded, advertise: false)
+        let host = try await LANHost.start(identity: reloaded, advertise: false)
         #expect(host.invitation.fingerprint == original.fingerprint)
         async let accepting = host.accept()
         let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)

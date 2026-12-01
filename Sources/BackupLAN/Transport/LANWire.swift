@@ -8,7 +8,7 @@ import dnssd
 let localNetworkPolicyDenied = Int32(kDNSServiceErr_PolicyDenied)
 
 final class LANWire: Sendable {
-    static let version = 2
+    static let version = 3
     static let timeout: Duration = .seconds(30)
     static let pairingTimeout: Duration = .seconds(15)
     static let batchReviewTimeout: Duration = .seconds(90)

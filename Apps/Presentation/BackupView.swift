@@ -1,4 +1,3 @@
-import BackupCore
 import BackupSources
 import SwiftUI
 #if os(macOS)
@@ -12,11 +11,13 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     #if os(macOS)
-    private var direction: BackupDirection { model.direction ?? model.preferredDirection }
     @State private var selectedFiles: [URL] = []
+    @State private var filePanel: NSOpenPanel?
     #else
     @State private var showScanner = false
     @State private var photoPicker: PhotoPickerRequest?
+    @State private var photoDraft: Set<String> = []
+    @State private var resumePhotoDraft = false
     @State private var preview: URL?
 
     private struct PhotoPickerRequest: Identifiable {
@@ -39,17 +40,40 @@ struct BackupView: View {
             }
         #if os(macOS)
             .focusedSceneValue(\.workspaceDestination, $section)
-            .onDisappear { model.closeWindow() }
+            .onChange(of: model.incomingCount) { _, count in
+                guard count != nil, let filePanel, !filePanel.canChooseDirectories else { return }
+                // Only URLs authorized by a completed Open panel belong to the outgoing batch.
+                filePanel.cancel(nil)
+                model.showNotice("收到接收请求，处理后可继续选择照片。")
+            }
+            .onChange(of: model.hasSession) { _, connected in
+                if !connected { filePanel?.cancel(nil) }
+            }
+            .onDisappear {
+                filePanel?.cancel(nil)
+                model.closeWindow()
+            }
         #else
             .onChange(of: model.incomingCount) { _, count in
-                if count != nil { section = .work }
+                guard count != nil else { return }
+                if photoPicker != nil {
+                    resumePhotoDraft = !photoDraft.isEmpty
+                    photoPicker = nil
+                    if resumePhotoDraft { model.showNotice("已暂存选片，处理接收请求后可继续选择。") }
+                }
+                preview = nil
+                section = .work
             }
             .onChange(of: model.isReady) { _, ready in
-                if !ready { photoPicker = nil }
+                if !ready {
+                    photoPicker = nil
+                    resumePhotoDraft = false
+                    photoDraft.removeAll()
+                }
             }
             .quickLookPreview($preview)
             .sheet(item: $photoPicker) { request in
-                PhotoSelectionView(assets: request.assets) {
+                PhotoSelectionView(assets: request.assets, selected: $photoDraft) {
                     model.select(items: $0, source: IOSPhotoSource())
                 }
             }
@@ -80,7 +104,7 @@ struct BackupView: View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 800
             HStack(spacing: 0) {
-                WorkspaceSidebar(selection: $section, compact: compact, direction: direction,
+                WorkspaceSidebar(selection: $section, compact: compact,
                                  libraryCount: model.records.count)
                 page(section, compact: compact)
             }
@@ -105,7 +129,7 @@ struct BackupView: View {
                 case .work:
                     #if os(macOS)
                     WorkspaceSummary(channel: model.activeChannel ?? model.channelForm.channel,
-                                     direction: direction, folder: model.folder) { section = .settings }
+                                     folder: model.folder) { section = .settings }
                     #endif
                     workspace
                     #if os(macOS)
@@ -253,7 +277,7 @@ struct BackupView: View {
 
     private var pairing: some View {
         #if os(macOS)
-        BackupPairingView(model: model, chooseFolder: chooseFolder)
+        BackupPairingView(model: model)
         #else
         BackupPairingView(model: model, openScanner: { showScanner = true })
         #endif
@@ -262,7 +286,7 @@ struct BackupView: View {
     private var batch: some View {
         #if os(macOS)
         BackupBatchView(model: model, choosePhotos: choosePhotos, openLibrary: { section = .library },
-                        selectedFiles: selectedFiles)
+                        selectedFiles: selectedFiles, chooseFolder: chooseFolder)
         #else
         BackupBatchView(model: model, choosePhotos: choosePhotos, openLibrary: { section = .library })
         #endif
@@ -278,22 +302,22 @@ struct BackupView: View {
 
     private func choosePhotos() {
         #if os(macOS)
-        let picker = NSOpenPanel()
-        picker.canChooseDirectories = false
-        picker.allowsMultipleSelection = true
-        if picker.runModal() == .OK, model.isReady, model.isSender, !model.isRunning {
-            selectedFiles = picker.urls
-            let source = FilePhotoSource(files: selectedFiles)
+        presentPanel(choosingFolder: false) { files in
+            guard model.isReady, !model.isRunning else { return }
+            selectedFiles = files
+            let source = FilePhotoSource(files: files)
             model.select(items: source.itemIDs, source: source)
         }
         #else
         Task {
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            guard model.isReady, model.isSender, !model.isRunning else { return }
+            guard model.canSend else { return }
             guard authorization == .authorized || authorization == .limited else {
                 model.showNotice("请在设置中允许 Memolight 读取照片。")
                 return
             }
+            if !resumePhotoDraft { photoDraft.removeAll() }
+            resumePhotoDraft = false
             photoPicker = PhotoPickerRequest(assets: IOSPhotoSource.selectableAssets())
         }
         #endif
@@ -301,12 +325,22 @@ struct BackupView: View {
 
     #if os(macOS)
     private func chooseFolder() {
-        let picker = NSOpenPanel()
-        picker.canChooseDirectories = true
-        picker.canChooseFiles = false
-        picker.canCreateDirectories = true
-        if picker.runModal() == .OK, let location = picker.url {
-            model.useBackupFolder(location)
+        presentPanel(choosingFolder: true) { files in
+            if let location = files.first { model.useBackupFolder(location) }
+        }
+    }
+
+    private func presentPanel(choosingFolder: Bool, selection: @escaping ([URL]) -> Void) {
+        guard filePanel == nil, let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = choosingFolder
+        panel.canCreateDirectories = choosingFolder
+        panel.canChooseFiles = !choosingFolder
+        panel.allowsMultipleSelection = !choosingFolder
+        filePanel = panel
+        panel.beginSheetModal(for: window) { response in
+            filePanel = nil
+            if response == .OK { selection(panel.urls) }
         }
     }
     #endif

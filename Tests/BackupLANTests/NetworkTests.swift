@@ -7,28 +7,25 @@ import Testing
 #if os(macOS)
 @Suite(.serialized)
 struct NetworkTests {
-    @Test(arguments: BackupDirection.allCases)
-    func transferInDirection(direction: BackupDirection) async throws {
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+    @Test(arguments: [false, true])
+    func peerTransfersAndImmediatelySendsBackOnSameConnection(macSends: Bool) async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         let invitation = try LANInvitation(qrPayload: host.invitation.qrPayload)
         #expect(invitation == host.invitation)
 
         async let accepting = host.accept()
         let client = try await LANSession.connect(invitation: invitation, endpoint: host.loopbackEndpoint)
         let server = try await accepting
-        #expect(server.direction == direction)
-        #expect(client.direction == direction)
-        #expect(server.isSender == (direction == .macToIPhone))
-        #expect(client.isSender != server.isSender)
 
-        let sender = server.isSender ? server : client
-        let recipient = server.isSender ? client : server
+        let sender = macSends ? server : client
+        let recipient = macSends ? client : server
         let receiver = ReceivingLibrary()
+        let returnLibrary = ReceivingLibrary()
         let contents = Data(repeating: 0x43, count: 256 * 1024 + 17)
         let photo = descriptor(length: contents.count)
 
         async let approval: Void = recipient.approve(receiver: receiver, onBatchOffer: { _ in true })
-        try await sender.approve()
+        try await sender.approve(receiver: returnLibrary, onBatchOffer: { _ in true })
         try await approval
         try #require(try await sender.beginBatch(count: 2))
         #expect(try await sender.probe(photo) == .missing)
@@ -36,16 +33,137 @@ struct NetworkTests {
         #expect(await receiver.bytes == contents)
         #expect(try await sender.probe(photo) == .alreadyPresent)
         try await sender.finishBatch(failed: 0)
+        // The original recipient immediately initiates a batch over the same connection.
+        try #require(try await recipient.beginBatch(count: 1))
+        #expect(try await recipient.commit(photo, body: OutgoingBody(contents)) == .stored)
+        try await recipient.finishBatch(failed: 0)
+        #expect(await returnLibrary.bytes == contents)
         await recipient.disconnect()
         await sender.waitForDisconnect()
     }
 
     @Test
+    func crossedOffersReturnBusyAndPreserveTheSameConnection() async throws {
+        let (wire, session) = try await connectRawPeer()
+        defer { wire.cancel() }
+        let receiver = ReceivingLibrary()
+        async let approval: Void = session.approve(receiver: receiver, onBatchOffer: { _ in true })
+        try await wire.send(.ready(requiresBatch: true))
+        guard case .ready(requiresBatch: true) = try await wire.receiveControl() else {
+            throw LANError.invalidMessage
+        }
+        try await approval
+
+        async let collided = session.beginBatch(count: 1)
+        guard case .offerBatch(let localID, 1) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        // Both offers are on the wire before either peer answers.
+        let peerID = UUID()
+        try await wire.send(.offerBatch(id: peerID, total: 1))
+        try await wire.send(.batchBusy(id: localID))
+        guard case .batchBusy(let busyID) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        #expect(busyID == peerID)
+        do {
+            _ = try await collided
+            Issue.record("A crossed offer should report a recoverable busy result")
+        } catch LANError.sessionBusy {}
+
+        let retryID = UUID()
+        try await wire.send(.offerBatch(id: retryID, total: 1))
+        guard case .batchDecision(let id, true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        #expect(id == retryID)
+        let finishID = UUID()
+        try await wire.send(.finishBatch(id: finishID, failed: 1))
+        guard case .batchFinished(let finished) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        #expect(finished == finishID)
+        async let reversed = session.beginBatch(count: 1)
+        guard case .offerBatch(let reverseID, 1) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.batchDecision(id: reverseID, accepted: false))
+        let accepted = try await reversed
+        #expect(!accepted)
+        await session.disconnect()
+    }
+
+    @Test
+    func competingDevicesCanAlwaysRetryAfterBothAttemptToSend() async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        let phone = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
+        let mac = try await host.accept()
+        async let receiverReady: Void = phone.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in true })
+        try await mac.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in true })
+        try await receiverReady
+
+        for _ in 0..<8 {
+            let (macAccepted, phoneAccepted) = try await before(.seconds(5)) {
+                async let macResult = beginUnlessBusy(mac)
+                async let phoneResult = beginUnlessBusy(phone)
+                return try await (macResult, phoneResult)
+            }
+            #expect(!(macAccepted && phoneAccepted))
+            if macAccepted { try await mac.finishBatch(failed: 1) }
+            if phoneAccepted { try await phone.finishBatch(failed: 1) }
+        }
+        try #require(try await phone.beginBatch(count: 1))
+        try await phone.finishBatch(failed: 1)
+        try #require(try await mac.beginBatch(count: 1))
+        try await mac.finishBatch(failed: 1)
+        await mac.disconnect()
+        await phone.waitForDisconnect()
+    }
+
+    private func beginUnlessBusy(_ session: LANSession) async throws -> Bool {
+        do {
+            return try await session.beginBatch(count: 1)
+        } catch LANError.sessionBusy {
+            return false
+        }
+    }
+
+    @Test
+    func recipientCanStartSendingFromItsCompletionCallback() async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        let phone = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
+        let mac = try await host.accept()
+        let result = AsyncStream<Bool>.makeStream()
+        async let receiverReady: Void = mac.approve(
+            receiver: ReceivingLibrary(), onBatchOffer: { _ in true },
+            onBatchUpdate: { update in
+                if update.isFinished {
+                    let accepted = try? await mac.beginBatch(count: 1)
+                    result.continuation.yield(accepted == true)
+                    result.continuation.finish()
+                }
+            }
+        )
+        try await phone.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in true })
+        try await receiverReady
+        try #require(try await phone.beginBatch(count: 1))
+        try await phone.finishBatch(failed: 1)
+        let reversed = try await before(.seconds(3)) {
+            var reader = result.stream.makeAsyncIterator()
+            return await reader.next()
+        }
+        try #require(reversed == true)
+        try await mac.finishBatch(failed: 1)
+        await mac.disconnect()
+        await phone.waitForDisconnect()
+    }
+
+    @Test
     func rejectsUnsupportedProtocolBeforeAcceptingAValidClient() async throws {
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: TLSIdentity.generate(), advertise: false)
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         await #expect(throws: LANError.incompatibleVersion) {
-            _ = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint, version: 999)
+            _ = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint, version: 2)
         }
         let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let server = try await accepting
@@ -58,7 +176,7 @@ struct NetworkTests {
 
     @Test
     func rejectsWrongCertificatePinBeforeSubmittingInvitation() async throws {
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: TLSIdentity.generate(), advertise: false)
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         let other = try TLSIdentity.generate()
         let invitation = LANInvitation(
             id: host.invitation.id, token: host.invitation.token, fingerprint: other.fingerprint,
@@ -76,13 +194,13 @@ struct NetworkTests {
 
     @Test
     func brokenSourcePreservesSerialFramingForTheNextPhoto() async throws {
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: TLSIdentity.generate(), advertise: false)
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         let sender = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let recipient = try await accepting
         let receiver = ReceivingLibrary()
         async let approval: Void = recipient.approve(receiver: receiver, onBatchOffer: { _ in true })
-        try await sender.approve()
+        try await sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
         try await approval
         try #require(try await sender.beginBatch(count: 2))
 
@@ -98,17 +216,17 @@ struct NetworkTests {
         await sender.disconnect()
     }
 
-    @Test(arguments: BackupDirection.allCases)
-    func localBatchCountErrorsPreservePairing(direction: BackupDirection) async throws {
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+    @Test(arguments: [false, true])
+    func localBatchCountErrorsPreservePairing(macSends: Bool) async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let server = try await accepting
-        let sender = server.isSender ? server : client
-        let recipient = server.isSender ? client : server
+        let sender = macSends ? server : client
+        let recipient = macSends ? client : server
         let receiver = ReceivingLibrary()
         async let approval: Void = recipient.approve(receiver: receiver, onBatchOffer: { _ in true })
-        try await sender.approve()
+        try await sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
         try await approval
         try #require(try await sender.beginBatch(count: 2))
 
@@ -129,14 +247,14 @@ struct NetworkTests {
         await sender.disconnect()
     }
 
-    @Test(arguments: BackupDirection.allCases)
-    func batchApprovalGatesPhotosAndSupportsDeclineAndReplay(direction: BackupDirection) async throws {
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+    @Test(arguments: [false, true])
+    func batchApprovalGatesPhotosAndSupportsDeclineAndReplay(macSends: Bool) async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let server = try await accepting
-        let sender = server.isSender ? server : client
-        let recipient = server.isSender ? client : server
+        let sender = macSends ? server : client
+        let recipient = macSends ? client : server
         let rejectedDigest = String(repeating: "b", count: 64)
         let receiver = ReceivingLibrary(rejectedDigest: rejectedDigest)
         let (offers, offerChannel) = AsyncStream<Int>.makeStream()
@@ -152,7 +270,7 @@ struct NetworkTests {
             },
             onBatchUpdate: { await updates.append($0) }
         )
-        try await sender.approve()
+        try await sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
         try await approval
 
         let contents = Data(repeating: 0x44, count: 128 * 1024)
@@ -161,6 +279,7 @@ struct NetworkTests {
 
         async let first = sender.beginBatch(count: 1)
         #expect(await offered.next() == 1)
+        await #expect(throws: LANError.sessionBusy) { _ = try await recipient.beginBatch(count: 1) }
         await #expect(throws: LANError.batchApprovalRequired) { _ = try await sender.probe(photo) }
         await #expect(throws: LANError.batchApprovalRequired) {
             _ = try await sender.commit(photo, body: OutgoingBody(contents))
@@ -184,6 +303,7 @@ struct NetworkTests {
         await #expect(throws: BackupError.corruptBackup) { _ = try await sender.probe(rejected) }
         try await sender.finishBatch(failed: 2)
 
+        try await updates.waitForFinish()
         let firstUpdates = await updates.values
         #expect(firstUpdates.map(\.completed) == [0, 1, 2, 3, 4])
         #expect(firstUpdates.map(\.pending) == [4, 3, 2, 1, 0])
@@ -201,6 +321,7 @@ struct NetworkTests {
         #expect(replayAccepted)
         #expect(try await sender.probe(photo) == .alreadyPresent)
         try await sender.finishBatch(failed: 0)
+        try await updates.waitForFinish()
         let replaySummary = try #require(await updates.values.last)
         #expect(replaySummary.stored == 0)
         #expect(replaySummary.skipped == 1)
@@ -227,7 +348,7 @@ struct NetworkTests {
                 return await reader.next() ?? false
             }
         )
-        try await wire.send(.ready(requiresBatch: false))
+        try await wire.send(.ready(requiresBatch: true))
         guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             Issue.record("Expected the receiver to require batch approval")
             return
@@ -256,14 +377,11 @@ struct NetworkTests {
     }
 
     @Test
-    func receiverWithoutBatchCallbackNeverArmsReception() async throws {
+    func readySessionRejectsPhotoBeforeAnyOffer() async throws {
         let (wire, server) = try await connectRawPeer()
         defer { wire.cancel() }
         let receiver = ReceivingLibrary()
-        try await wire.send(.ready(requiresBatch: false))
-        await #expect(throws: LANError.batchApprovalRequired) {
-            try await server.approve(receiver: receiver)
-        }
+        try await wire.send(.ready(requiresBatch: true))
 
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
         guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
@@ -281,11 +399,11 @@ struct NetworkTests {
 
     @Test
     func senderRejectsPeerWithoutBatchReview() async throws {
-        let (wire, server) = try await connectRawPeer(direction: .macToIPhone)
+        let (wire, server) = try await connectRawPeer()
         defer { wire.cancel() }
         try await wire.send(.ready(requiresBatch: false))
         await #expect(throws: LANError.batchApprovalRequired) {
-            try await server.approve()
+            try await server.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
         }
     }
 
@@ -342,7 +460,7 @@ struct NetworkTests {
     func observesPeerDisconnectAfterPeerApprovesAndBeforeLocalApproval() async throws {
         let (wire, server) = try await connectRawPeer()
         defer { wire.cancel() }
-        try await wire.send(.ready(requiresBatch: false))
+        try await wire.send(.ready(requiresBatch: true))
         try await Task.sleep(for: .milliseconds(100))
         wire.cancel()
         try await before(.seconds(2)) {
@@ -352,11 +470,10 @@ struct NetworkTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_BONJOUR"] == "1"))
     func pairingUsesAdvertisedBonjourService() async throws {
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: TLSIdentity.generate(), advertise: true)
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: true)
         async let accepting = host.accept()
         let client = try await LANSession.connect(invitation: host.invitation)
         let server = try await accepting
-        #expect(client.direction == server.direction)
         await client.disconnect()
         await server.waitForDisconnect()
     }
@@ -372,8 +489,8 @@ struct NetworkTests {
         }
     }
 
-    private func connectRawPeer(direction: BackupDirection = .iphoneToMac) async throws -> (LANWire, LANSession) {
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+    private func connectRawPeer() async throws -> (LANWire, LANSession) {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         let endpoint = await host.loopbackEndpoint
         let parameters = LANWire.clientParameters(fingerprint: host.invitation.fingerprint)
         let wire = LANWire(NWConnection(to: endpoint, using: parameters))
@@ -394,7 +511,7 @@ struct NetworkTests {
         count: Int, wire: LANWire, server: LANSession, receiver: any BackupReceiver
     ) async throws {
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
-        try await wire.send(.ready(requiresBatch: false))
+        try await wire.send(.ready(requiresBatch: true))
         guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             throw LANError.invalidMessage
         }
@@ -445,9 +562,18 @@ private actor ReceivingLibrary: BackupReceiver {
 
 private actor BatchUpdates {
     private(set) var values: [LANBatchUpdate] = []
+    private let finishes = AsyncStream<Void>.makeStream()
 
     func append(_ update: LANBatchUpdate) {
         values.append(update)
+        if update.isFinished { finishes.continuation.yield(()) }
+    }
+
+    func waitForFinish() async throws {
+        try await before(.seconds(5)) { [finishes] in
+            var reader = finishes.stream.makeAsyncIterator()
+            _ = await reader.next()
+        }
     }
 }
 

@@ -31,17 +31,28 @@ struct ProtocolCompatibilityTests {
         #expect(try LANInvitation(qrPayload: payload) == invitation)
     }
 
+    @Test(arguments: [
+        #"{"incompatibleVersion":{}}"#,
+        #"{"accepted":{"version":2,"direction":"iphoneToMac"}}"#
+    ])
+    func newClientRejectsLegacyHostDuringHandshake(reply: String) throws {
+        let legacyReply = try JSONDecoder().decode(LANMessage.self, from: Data(reply.utf8))
+        #expect(throws: LANError.incompatibleVersion) { try legacyReply.checkPairingAcceptance() }
+    }
+
     @Test
-    func wireV2RetainsBatchAndPhotoMessages() throws {
+    func wireV3PairsWithoutDirectionAndRetainsPhotoFraming() throws {
         let id = try #require(UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF"))
         let digest = String(repeating: "a", count: 64)
         let photo = PhotoDescriptor(digest: digest, byteCount: 4, displayName: "fixture.png")
         let fixtures: [(LANMessage, String)] = [
+            (.accepted(version: 3), #"{"accepted":{"version":3}}"#),
+            (.batchBusy(id: id), #"{"batchBusy":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF"}}"#),
             (.ready(requiresBatch: true), #"{"ready":{"requiresBatch":true}}"#),
             (.offerBatch(id: id, total: 3), #"{"offerBatch":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","total":3}}"#),
             (.commit(id: id, photo: photo), #"{"commit":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","photo":{"byteCount":4,"digest":"\#(digest)","displayName":"fixture.png"}}}"#)
         ]
-        #expect(LANWire.version == 2)
+        #expect(LANWire.version == 3)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         for (message, json) in fixtures {

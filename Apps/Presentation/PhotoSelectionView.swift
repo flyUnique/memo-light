@@ -6,8 +6,8 @@ import SwiftUI
 struct PhotoSelectionView: View {
     @Environment(\.dismiss) private var dismiss
     let assets: PHFetchResult<PHAsset>
+    @Binding var selected: Set<String>
     let onSelect: ([SourceItemID]) -> Void
-    @State private var selected: Set<String> = []
 
     var body: some View {
         NavigationStack {

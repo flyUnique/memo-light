@@ -1,10 +1,6 @@
 import CryptoKit
 import Foundation
 
-public enum BackupDirection: String, Codable, Sendable, CaseIterable {
-    case iphoneToMac, macToIPhone
-}
-
 /// Describes one photo by its lowercase SHA-256 digest and original byte count.
 /// The display name is metadata and is never a path component.
 public struct PhotoDescriptor: Codable, Equatable, Sendable {

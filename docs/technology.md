@@ -7,10 +7,10 @@
 | 原生 App | Swift 6 语言模式、SwiftUI、Observation | 共享备份状态和大部分界面逻辑。Mac 工作台与 iPhone 导航按各自平台呈现，系统权限和选择器由平台代码处理。 |
 | 工程与模块 | `Memolight.xcodeproj` 和仓库内的 Swift Package | Xcode 管理两个应用目标的打包、签名与权限。SwiftPM 管理核心、来源、仓储、局域网模块及各自测试。 |
 | 照片来源 | iPhone 用 PhotoKit 读取授权的本地原件。Mac 用 `NSOpenPanel` 和文件 URL | 通过平台选择器取得用户授权。封装为 `PhotoSource`，现有备份流程可继续支持新的来源。 |
-| 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | 按邀请通过 Bonjour、Tailscale 地址或公网中继定位 Mac，iPhone 在每条渠道上校验设备证书。同一条连接支持任一备份方向。 |
+| 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | 按邀请通过 Bonjour、Tailscale 地址或公网中继定位 Mac，iPhone 在每条渠道上校验设备证书。同一条连接允许两端轮流发起备份。 |
 | 公网中继 | Python 标准库 asyncio 和 ssl | 独立进程管理有时效的会话并按块转发。端侧验证中继证书，设备间 TLS 在转发通道内独立建立。[部署指南](../Relay/README.md) |
 | 局域网身份 | Security、Swift Certificates 的 `X509`、应用沙盒文件 | Mac 将 P-256 私钥和自签证书保存在仅属主可读写的本地文件中，建立连接时载入内存。iPhone 校验本次二维码中的证书指纹。 |
-| 本机配置 | Apple SDK 自带的 SQLite，通过 Swift 的 `SQLite3` 模块访问 | Mac 将目录授权、方向和接入渠道配置交给 `LocalConfigurationStore` 管理。CryptoKit AES-GCM 加密中继访问密钥，认证数据绑定服务器地址和端口。事务用于导入旧值和提交更新。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) |
+| 本机配置 | Apple SDK 自带的 SQLite，通过 Swift 的 `SQLite3` 模块访问 | Mac 将目录授权和接入渠道配置交给 `LocalConfigurationStore` 管理。CryptoKit AES-GCM 加密中继访问密钥，认证数据绑定服务器地址和端口。事务用于导入旧值和提交更新。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) |
 | 校验和存储 | CryptoKit SHA-256，ImageIO/Uniform Type Identifiers，Foundation 文件 API，Darwin 独占重命名 | 保留原始字节并按内容去重。单张照片及其元数据在同一卷上一次提交，存储格式可独立演进。 |
 | 浏览和导出 | ImageIO 缩略图，Mac 通过 Finder 或系统默认 App 打开，iPhone 通过 Quick Look 和 `ShareLink` | 可复用系统的图片查看和分享能力。缩略图与原件传输分开，导出由用户发起。 |
 | 测试 | XCTest、Swift Testing、Xcode 构建 | 用临时文件库和真实 TLS 本机回环测试覆盖存储、配对、批准和重试。 |
@@ -49,7 +49,7 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 
 默认测试在独立的临时目录中验证配对身份的首次创建、权限和复用。第二条命令额外启用本机 Bonjour 检查。iOS 构建命令验证编译与打包，安装和真机联调还需要签名、设备与局域网。相关数据兼容性见 [架构设计](architecture.md)。
 
-可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
+可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核同一次连接来回传输，以及两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
 
 ## 原生实测的崩溃处置
 

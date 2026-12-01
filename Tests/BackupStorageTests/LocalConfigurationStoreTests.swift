@@ -9,28 +9,30 @@ struct LocalConfigurationStoreTests {
     private var url: URL { directory.appendingPathComponent("settings.sqlite3") }
     private var store: LocalConfigurationStore { LocalConfigurationStore(databaseURL: url) }
 
+    private static let tailnet = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
+
     @Test
     func newInstallationHasDefaultsAndReopenedStoreReadsBothSettings() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = try store.configuration()
         #expect(configuration.folderBookmark == nil)
-        #expect(configuration.preferredDirection == .iphoneToMac)
+        #expect(configuration.connectionSettings == SavedConnectionSettings())
         let bookmark = Data([0, 255, 0, 100])
-        try store.setPreferredDirection(.macToIPhone)
+        try store.setBackupPreferences(connectionSettings: Self.tailnet)
         try store.setFolderBookmark(bookmark)
         let reopened = try LocalConfigurationStore(databaseURL: url).configuration()
         #expect(reopened.folderBookmark == bookmark)
-        #expect(reopened.preferredDirection == .macToIPhone)
+        #expect(reopened.connectionSettings == Self.tailnet)
     }
 
     @Test
     func migrationCanBeRetriedAndNeverOverwritesASelectedFolder() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let legacy = Data([10, 0, 11])
-        try store.setPreferredDirection(.macToIPhone)
+        try store.setBackupPreferences(connectionSettings: Self.tailnet)
         let imported = try store.configuration(importingLegacyBookmark: legacy)
         #expect(imported.folderBookmark == legacy)
-        #expect(imported.preferredDirection == .macToIPhone)
+        #expect(imported.connectionSettings == Self.tailnet)
         let replacement = Data([12, 0, 13])
         try store.setFolderBookmark(replacement)
         #expect(try store.configuration(importingLegacyBookmark: legacy).folderBookmark == replacement)
@@ -43,14 +45,14 @@ struct LocalConfigurationStoreTests {
         let bookmark = Data([99])
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<4 {
-                group.addTask { try LocalConfigurationStore(databaseURL: url).setPreferredDirection(.macToIPhone) }
+                group.addTask { try LocalConfigurationStore(databaseURL: url).setBackupPreferences(connectionSettings: Self.tailnet) }
                 group.addTask { try LocalConfigurationStore(databaseURL: url).setFolderBookmark(bookmark) }
             }
             try await group.waitForAll()
         }
         let saved = try store.configuration()
         #expect(saved.folderBookmark == bookmark)
-        #expect(saved.preferredDirection == .macToIPhone)
+        #expect(saved.connectionSettings == Self.tailnet)
     }
 
     @Test
@@ -62,9 +64,9 @@ struct LocalConfigurationStoreTests {
             CREATE TRIGGER reject_change AFTER UPDATE ON settings
             BEGIN SELECT RAISE(ABORT, 'write rejected'); END;
             """)
-        #expect(throws: BackupError.self) { try store.setPreferredDirection(.macToIPhone) }
+        #expect(throws: BackupError.self) { try store.setBackupPreferences(connectionSettings: Self.tailnet) }
         let saved = try store.configuration()
-        #expect(saved.preferredDirection == .iphoneToMac)
+        #expect(saved.connectionSettings == SavedConnectionSettings())
         #expect(saved.folderBookmark == bookmark)
     }
 
@@ -88,42 +90,43 @@ struct LocalConfigurationStoreTests {
         let corrupt = Data("unreadable settings database".utf8)
         try corrupt.write(to: url)
         #expect(throws: BackupError.self) { try store.configuration() }
-        #expect(throws: BackupError.self) { try store.setPreferredDirection(.macToIPhone) }
+        #expect(throws: BackupError.self) { try store.setBackupPreferences(connectionSettings: Self.tailnet) }
         #expect(try Data(contentsOf: url) == corrupt)
     }
 
     @Test
     func symbolicLinkCannotRedirectSettingsWrites() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        try store.setPreferredDirection(.macToIPhone)
+        try store.setBackupPreferences(connectionSettings: Self.tailnet)
         let original = directory.appendingPathComponent("original.sqlite3")
         try FileManager.default.moveItem(at: url, to: original)
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: original)
-        #expect(throws: BackupError.self) { try store.setPreferredDirection(.iphoneToMac) }
+        #expect(throws: BackupError.self) { try store.setBackupPreferences(connectionSettings: .init()) }
         let saved = try LocalConfigurationStore(databaseURL: original).configuration()
-        #expect(saved.preferredDirection == .macToIPhone)
+        #expect(saved.connectionSettings == Self.tailnet)
     }
 
     @Test
-    func upgradesVersionOneWithoutReplacingBookmarkOrDirection() throws {
+    func upgradesVersionOneAndIgnoresLegacyDirection() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let bookmark = Data([0, 4, 0, 9])
         try sql("""
             CREATE TABLE settings (id INTEGER PRIMARY KEY, folder_bookmark BLOB, preferred_direction TEXT NOT NULL) STRICT;
             INSERT INTO settings VALUES (1, X'00040009', 'macToIPhone');
+            CREATE TRIGGER reject_direction_change BEFORE UPDATE OF preferred_direction ON settings
+            BEGIN SELECT RAISE(ABORT, 'legacy preference'); END;
             PRAGMA user_version = 1;
             """)
         let upgraded = try store.configuration(importingLegacyBookmark: Data([8]))
         #expect(upgraded.folderBookmark == bookmark)
-        #expect(upgraded.preferredDirection == .macToIPhone)
         #expect(upgraded.connectionSettings == SavedConnectionSettings())
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("ConnectionSecrets").path))
         var connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        try store.setBackupPreferences(connectionSettings: connection)
         #expect(try store.configuration().connectionSettings == connection)
         connection.channel = .localNetwork
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        try store.setBackupPreferences(connectionSettings: connection)
         #expect(try store.configuration().folderBookmark == bookmark)
         #expect(try store.configuration().connectionSettings == connection)
     }
@@ -149,9 +152,8 @@ struct LocalConfigurationStoreTests {
         let credential = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         var connection = SavedConnectionSettings(channel: .relay, tailscaleHost: "100.64.0.1",
                                                  relayHost: "relay.example.org", relayPort: 8443, relayAccessKey: credential)
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        try store.setBackupPreferences(connectionSettings: connection)
         let reopened = try LocalConfigurationStore(databaseURL: url).configuration()
-        #expect(reopened.preferredDirection == .macToIPhone)
         #expect(reopened.connectionSettings == connection)
         let keyFolder = directory.appendingPathComponent("ConnectionSecrets", isDirectory: true)
         let keyFile = keyFolder.appendingPathComponent("wrapping-key-v1")
@@ -164,10 +166,10 @@ struct LocalConfigurationStoreTests {
         #expect(databaseBytes.range(of: Data(credential.utf8)) == nil)
         #expect(try databaseBytes.range(of: Data(contentsOf: keyFile)) == nil)
         connection.channel = .localNetwork
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        try store.setBackupPreferences(connectionSettings: connection)
         #expect(try store.configuration().connectionSettings == connection)
         connection.relayAccessKey = ""
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .iphoneToMac)
+        try store.setBackupPreferences(connectionSettings: connection)
         #expect(try store.configuration().connectionSettings.relayAccessKey.isEmpty == true)
     }
 
@@ -178,7 +180,7 @@ struct LocalConfigurationStoreTests {
                                                  relayAccessKey: String(repeating: "a3", count: 32))
         let bookmark = Data([4, 7, 3])
         try store.setFolderBookmark(bookmark)
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        try store.setBackupPreferences(connectionSettings: connection)
         let keyFile = directory.appendingPathComponent("ConnectionSecrets/wrapping-key-v1")
         let key = try Data(contentsOf: keyFile)
         try FileManager.default.removeItem(at: keyFile)
@@ -188,7 +190,7 @@ struct LocalConfigurationStoreTests {
         #expect(missing.folderBookmark == bookmark)
         var local = missing.connectionSettings
         local.channel = .localNetwork
-        try store.setBackupPreferences(connectionSettings: local, preferredDirection: .iphoneToMac, replacing: missing)
+        try store.setBackupPreferences(connectionSettings: local, replacing: missing)
         #expect(try store.configuration().connectionSettings.channel == .localNetwork)
         #expect(!FileManager.default.fileExists(atPath: keyFile.path))
         try key.write(to: keyFile)
@@ -197,7 +199,6 @@ struct LocalConfigurationStoreTests {
         let restored = try store.configuration()
         #expect(!restored.relayKeyUnavailable)
         #expect(restored.connectionSettings == connection)
-        #expect(restored.preferredDirection == .iphoneToMac)
         #expect(restored.folderBookmark == bookmark)
         try sql("UPDATE settings SET relay_port = 4431")
         #expect(try store.configuration().relayKeyUnavailable)
@@ -210,19 +211,19 @@ struct LocalConfigurationStoreTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         var connection = SavedConnectionSettings(channel: .relay, relayHost: "relay.example.org",
                                                  relayAccessKey: String(repeating: "12", count: 32))
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone)
+        try store.setBackupPreferences(connectionSettings: connection)
         let keyFile = directory.appendingPathComponent("ConnectionSecrets/wrapping-key-v1")
         try Data([123]).write(to: keyFile)
         let damaged = try store.configuration()
         #expect(damaged.relayKeyUnavailable)
         connection.relayAccessKey = String(repeating: "81", count: 32)
         #expect(throws: BackupError.self) {
-            try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: damaged)
+            try store.setBackupPreferences(connectionSettings: connection, replacing: damaged)
         }
         #expect(try Data(contentsOf: keyFile) == Data([123]))
         try FileManager.default.removeItem(at: keyFile)
         let missing = try store.configuration()
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: missing)
+        try store.setBackupPreferences(connectionSettings: connection, replacing: missing)
         let recovered = try LocalConfigurationStore(databaseURL: url).configuration()
         #expect(!recovered.relayKeyUnavailable)
         #expect(recovered.connectionSettings == connection)
@@ -235,20 +236,18 @@ struct LocalConfigurationStoreTests {
         let bookmark = Data([0, 41, 7])
         try store.setFolderBookmark(bookmark)
         let connection = SavedConnectionSettings(channel: .tailscale, tailscaleHost: "mac.test.ts.net")
-        try store.setBackupPreferences(connectionSettings: connection, preferredDirection: .macToIPhone, replacing: original)
+        try store.setBackupPreferences(connectionSettings: connection, replacing: original)
         #expect(throws: BackupError.self) {
-            try store.setBackupPreferences(connectionSettings: .init(), preferredDirection: .iphoneToMac, replacing: original)
+            try store.setBackupPreferences(connectionSettings: .init(), replacing: original)
         }
         let saved = try store.configuration()
         #expect(saved.connectionSettings == connection)
-        #expect(saved.preferredDirection == .macToIPhone)
         #expect(saved.folderBookmark == bookmark)
         try sql("CREATE TRIGGER reject_preferences AFTER UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'reject'); END;")
         #expect(throws: BackupError.self) {
-            try store.setBackupPreferences(connectionSettings: .init(), preferredDirection: .iphoneToMac, replacing: saved)
+            try store.setBackupPreferences(connectionSettings: .init(), replacing: saved)
         }
         #expect(try store.configuration().connectionSettings == connection)
-        #expect(try store.configuration().preferredDirection == .macToIPhone)
     }
 
     private func sql(_ statement: String) throws {

@@ -14,7 +14,6 @@ public enum LANError: Error, LocalizedError, Equatable, Sendable {
     case invalidMessage
     case networkUnavailable
     case timedOut
-    case wrongRole
     case sessionBusy
     case invalidBatch
     case batchApprovalRequired
@@ -36,7 +35,6 @@ public enum LANError: Error, LocalizedError, Equatable, Sendable {
         case .invalidMessage: "连接收到了无效消息。"
         case .networkUnavailable: "设备连接失败，请检查网络、接入渠道和相应的网络权限。"
         case .timedOut: "设备连接超时，请检查两端的网络连接后重试。"
-        case .wrongRole: "当前设备的角色不允许此操作。"
         case .sessionBusy: "当前连接正在处理另一个操作。"
         case .invalidBatch: "当前备份批次的照片数量无效，或批次尚未开始。"
         case .batchApprovalRequired: "接收端确认这一批照片后才能传输。"

@@ -51,25 +51,23 @@ struct AccessRouteTests {
     }
 
     #if os(macOS)
-    @Test(arguments: BackupDirection.allCases)
-    func directInvitationDialsItsBoundPortAndEnforcesApproval(direction: BackupDirection) async throws {
+    @Test(arguments: [false, true])
+    func directInvitationDialsItsBoundPortAndEnforcesApproval(macSends: Bool) async throws {
         // Both ends substitute loopback for the test tailnet address. Actual TLS, port and sessions are used.
         let resolve: @Sendable (String) async throws -> String = { name in
             guard name == "mac.test.ts.net" else { throw LANError.tailscaleUnavailable }
             return "fd7a:115c:a1e0::2"
         }
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(),
+        let host = try await LANHost.start(identity: TLSIdentity.generate(),
                                            route: .tailscale(host: "mac.test.ts.net"), resolveTailscale: resolve, tailscaleLoopbackTest: true)
         let invitation = try LANInvitation(qrPayload: host.invitation.qrPayload)
         #expect(invitation.accessRoute == .tailscale(host: "fd7a:115c:a1e0::2"))
         let client = try await LANSession.connect(invitation: invitation, relayTrustAnchor: nil, tailscaleLoopbackTest: true)
         let mac = try await host.accept()
-        #expect(mac.direction == direction)
-        #expect(mac.isSender != client.isSender)
-        let sender = mac.isSender ? mac : client
-        let recipient = mac.isSender ? client : mac
+        let sender = macSends ? mac : client
+        let recipient = macSends ? client : mac
         async let approval: Void = recipient.approve(receiver: DecliningLibrary(), onBatchOffer: { _ in false })
-        try await sender.approve()
+        try await sender.approve(receiver: DecliningLibrary(), onBatchOffer: { _ in false })
         try await approval
         #expect(try await sender.beginBatch(count: 1) == false)
         await #expect(throws: LANError.invitationUsed) { _ = try await host.accept() }

@@ -1,4 +1,3 @@
-import BackupCore
 import SwiftUI
 
 enum WorkspaceSection: CaseIterable, Identifiable {
@@ -46,7 +45,6 @@ enum WorkspaceSection: CaseIterable, Identifiable {
 struct WorkspaceSidebar: View {
     @Binding var selection: WorkspaceSection
     let compact: Bool
-    let direction: BackupDirection
     let libraryCount: Int
     @State private var hovered: WorkspaceSection?
 
@@ -86,16 +84,11 @@ struct WorkspaceSidebar: View {
                     .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
                 if !compact {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("此 Mac").font(.subheadline.weight(.semibold))
-                        Text(direction == .iphoneToMac ? "接收端" : "发送端")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.73))
-                    }
+                    Text("此 Mac").font(.subheadline.weight(.semibold))
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(direction == .iphoneToMac ? "此 Mac，接收端" : "此 Mac，发送端")
+            .accessibilityLabel("此 Mac")
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .padding(.horizontal, compact ? 0 : 19)
             .padding(.vertical, 18)
@@ -145,70 +138,6 @@ struct WorkspaceSidebar: View {
         .help(destination.title)
         .accessibilityLabel(destination.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct WorkspaceDirectionPicker: View {
-    @Binding var selection: BackupDirection
-    let locked: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
-                Text("备份方向")
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if locked {
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(BackupPalette.muted)
-                        .accessibilityLabel("配对时已锁定方向")
-                }
-            }
-            HStack(spacing: 10) {
-                ForEach(BackupDirection.allCases, id: \.self) { option in
-                    Button { selection = option } label: {
-                        choice(option)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(locked)
-                    .accessibilityLabel(option.title)
-                    .accessibilityAddTraits(selection == option ? .isSelected : [])
-                }
-            }
-        }
-    }
-
-    private func choice(_ option: BackupDirection) -> some View {
-        let selected = selection == option
-        let phoneSends = option == .iphoneToMac
-        return HStack(spacing: 10) {
-            Image(systemName: phoneSends ? "iphone" : "desktopcomputer")
-                .font(.system(size: 20, weight: .medium))
-                .frame(width: 27)
-                .foregroundStyle(selected ? BackupPalette.accent : BackupPalette.muted)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(option.title).font(.body.weight(.semibold))
-                Text(phoneSends ? "从 iPhone 相册发送" : "从 Finder 选择照片")
-                    .font(.caption)
-                    .foregroundStyle(BackupPalette.muted)
-            }
-            Spacer(minLength: 2)
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.body.weight(.medium))
-                .foregroundStyle(selected ? BackupPalette.accent : BackupPalette.muted)
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, minHeight: 65, alignment: .leading)
-        .background(selected ? BackupPalette.accentSoft : BackupPalette.surface,
-                    in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(selected ? BackupPalette.accent.opacity(0.65) : BackupPalette.line,
-                              lineWidth: selected ? 1.5 : 1)
-                .allowsHitTesting(false)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 #endif

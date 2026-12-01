@@ -35,7 +35,6 @@ extension SavedAccessChannel {
 #if os(macOS)
 struct PairingChannelForm: Equatable {
     var channel = PairingChannel.localNetwork
-    var direction = BackupDirection.iphoneToMac
     var tailscaleHost = ""
     var relayHost = "" {
         didSet { if relayHost != oldValue { relayAccessKey = "" } }
@@ -49,7 +48,6 @@ struct PairingChannelForm: Equatable {
 
     init(_ configuration: LocalConfiguration) {
         let settings = configuration.connectionSettings
-        direction = configuration.preferredDirection
         channel = settings.channel
         tailscaleHost = settings.tailscaleHost
         relayHost = settings.relayHost

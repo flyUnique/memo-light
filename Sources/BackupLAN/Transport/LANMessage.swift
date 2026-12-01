@@ -3,12 +3,13 @@ import Foundation
 
 enum LANMessage: Codable, Sendable {
     case hello(version: Int, token: Data)
-    case accepted(version: Int, direction: BackupDirection)
+    case accepted(version: Int)
     case incompatibleVersion
     case rejectedInvitation
     case expiredInvitation
     case ready(requiresBatch: Bool)
     case offerBatch(id: UUID, total: Int)
+    case batchBusy(id: UUID)
     case batchDecision(id: UUID, accepted: Bool)
     case finishBatch(id: UUID, failed: Int)
     case batchFinished(id: UUID)

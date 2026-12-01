@@ -20,8 +20,8 @@ final class BackupModel {
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
     private(set) var activeChannel: PairingChannel?
-    private(set) var direction: BackupDirection?
-    private(set) var isSender = false
+    private(set) var isReceivingBatch = false
+    var canSend: Bool { isReady && !isRunning && incomingCount == nil && !isReceivingBatch }
     private(set) var isReady = false
     private(set) var isBusy = false
     var folder: URL? { library?.repository.root }
@@ -29,8 +29,7 @@ final class BackupModel {
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
     #if os(macOS)
-    var preferredDirection: BackupDirection { channelForm.direction }
-    var isDirectionLocked: Bool { isBusy || hasSession || invitation != nil }
+    var areSettingsLocked: Bool { isBusy || hasSession || invitation != nil }
 
     private(set) var channelForm = PairingChannelForm()
     var settingsDraft = PairingChannelForm() {
@@ -67,10 +66,12 @@ final class BackupModel {
     }
     #endif
     private var session: LANSession?
+    private var batchReceiver: BatchLibraryReceiver?
     private var library: BackupLibraryAccess?
     private var task: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
     private var operation = UUID()
+    private var latestBatchID: UUID?
     private var incomingDecision: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
 
     var hasSession: Bool { session != nil }
@@ -117,12 +118,12 @@ final class BackupModel {
         if !stale { currentBookmark = bookmark }
     }
 
-    // During an active session, its channel, direction and authorized library remain fixed.
+    // During an active session, keep using the connection settings reviewed at pairing.
     private func readPreferences(discardDraft: Bool = false) throws {
         let legacy = legacyPreferences.data(forKey: "backupFolder")
         let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
         if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
-        guard !isDirectionLocked else { return }
+        guard !areSettingsLocked else { return }
 
         let keepDraft = hasSettingsChanges && !discardDraft
         channelForm = PairingChannelForm(configuration)
@@ -146,7 +147,7 @@ final class BackupModel {
     }
 
     func openSettings(discardDraft: Bool = false) {
-        guard !isDirectionLocked else { return }
+        guard !areSettingsLocked else { return }
         do {
             try readPreferences(discardDraft: discardDraft)
             settingsFeedback = nil
@@ -156,14 +157,13 @@ final class BackupModel {
     }
 
     func saveSettings() {
-        guard !isDirectionLocked else { return }
+        guard !areSettingsLocked else { return }
         do {
             guard let baseline = draftBaseline else {
                 throw BackupError.storage("无法读取本机配置，请重新打开设置。")
             }
             let settings = try settingsDraft.settings(updating: baseline.connectionSettings)
-            try configurationStore.setBackupPreferences(connectionSettings: settings,
-                                                        preferredDirection: settingsDraft.direction, replacing: baseline)
+            try configurationStore.setBackupPreferences(connectionSettings: settings, replacing: baseline)
             try readPreferences(discardDraft: true)
             settingsFeedback = "设置已保存。"
             notice = nil
@@ -172,8 +172,10 @@ final class BackupModel {
         }
     }
 
+    var canChooseFolder: Bool { !areSettingsLocked || (incomingCount != nil && library == nil) }
+
     func useBackupFolder(_ base: URL) {
-        guard !isBusy, !isReady, !hasSession || !isSender else { return }
+        guard canChooseFolder else { return }
         do {
             try setFolder(base)
             folderSettingsError = nil
@@ -207,7 +209,8 @@ final class BackupModel {
     }
 
     func select(items: [SourceItemID], source: any PhotoSource) {
-        guard isSender, isReady, !isRunning else { return }
+        guard isReady, !isRunning else { return }
+        if incomingProgress?.isFinished == true { incomingProgress = nil }
         self.source = source
         itemIDs = items
         progress = nil
@@ -217,7 +220,7 @@ final class BackupModel {
 
     #if os(macOS)
     func startPairing() {
-        guard !isDirectionLocked else { return }
+        guard !areSettingsLocked else { return }
         let route: BackupAccessRoute
         let previous = channelForm
         let previousBookmark = currentBookmark
@@ -232,7 +235,6 @@ final class BackupModel {
             report(error, fallback: channelForm.guidance ?? "请在设置中检查接入渠道。")
             return
         }
-        let direction = preferredDirection
         let accessKey = channelForm.relayAccessKey
         let channel = PairingChannel(route)
         activeChannel = channel
@@ -244,11 +246,10 @@ final class BackupModel {
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
-                let newHost = try await LANHost.start(direction: direction, route: route, relayAccessKey: accessKey)
+                let newHost = try await LANHost.start(route: route, relayAccessKey: accessKey)
                 guard !Task.isCancelled else { await newHost.cancel(); return }
                 host = newHost
                 invitation = newHost.invitation
-                self.direction = direction
                 let connected = try await newHost.accept()
                 guard !Task.isCancelled else { await connected.disconnect(); return }
                 host = nil
@@ -257,7 +258,6 @@ final class BackupModel {
             } catch {
                 guard operation == current, !Task.isCancelled else { return }
                 report(error, fallback: channel.connectionHelp)
-                self.direction = nil
                 activeChannel = nil
                 host = nil
                 invitation = nil
@@ -294,11 +294,9 @@ final class BackupModel {
     func setSession(_ connection: LANSession, channel: PairingChannel = .localNetwork) {
         session = connection
         activeChannel = channel
-        direction = connection.direction
-        isSender = connection.isSender
         isReady = false
         incomingProgress = nil
-        if !connection.isSender || sendPhase != .interrupted {
+        if sendPhase != .interrupted {
             progress = nil
             sendPhase = .selecting
         }
@@ -312,19 +310,8 @@ final class BackupModel {
 
     func approve() {
         guard let connection = session, !isBusy, !isReady else { return }
-        if !isSender && library == nil {
-            #if os(macOS)
-            notice = "请先选择一个本地备份文件夹。"
-            return
-            #else
-            do { try openAppLibrary() }
-            catch {
-                report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。")
-                return
-            }
-            #endif
-        }
-        let local = isSender ? nil : library
+        let receiver = BatchLibraryReceiver()
+        batchReceiver = receiver
         notice = nil
         isBusy = true
         let current = UUID()
@@ -332,21 +319,17 @@ final class BackupModel {
         task = Task { [self, connection] in
             defer { if operation == current { isBusy = false } }
             do {
-                if let local {
-                    try await connection.approve(
-                        receiver: local,
-                        onBatchOffer: { [weak self, weak connection] count in
-                            guard let connection else { return false }
-                            return await self?.confirmIncoming(count, on: connection) ?? false
-                        },
-                        onBatchUpdate: { [weak self, weak connection] update in
-                            guard let connection else { return }
-                            await self?.updateIncoming(update, on: connection)
-                        }
-                    )
-                } else {
-                    try await connection.approve()
-                }
+                try await connection.approve(
+                    receiver: receiver,
+                    onBatchOffer: { [weak self, weak connection] count in
+                        guard let connection else { return false }
+                        return await self?.confirmIncoming(count, on: connection) ?? false
+                    },
+                    onBatchUpdate: { [weak self, weak connection] update in
+                        guard let connection else { return }
+                        await self?.updateIncoming(update, on: connection)
+                    }
+                )
                 guard !Task.isCancelled, session === connection else { return }
                 isReady = true
             } catch {
@@ -363,9 +346,14 @@ final class BackupModel {
         return await withTaskCancellationHandler {
             guard !Task.isCancelled else { return false }
             return await withCheckedContinuation { continuation in
+                latestBatchID = id
                 incomingDecision = (id, continuation)
                 incomingCount = count
                 incomingProgress = nil
+                if sendPhase == .finished {
+                    progress = nil
+                    sendPhase = .selecting
+                }
                 notice = nil
             }
         } onCancel: {
@@ -375,6 +363,11 @@ final class BackupModel {
 
     func decideIncoming(_ accepted: Bool, matching id: UUID? = nil) {
         guard let incomingDecision, id == nil || id == incomingDecision.id else { return }
+        if accepted {
+            guard let library, let batchReceiver else { return }
+            batchReceiver.library = library
+            isReceivingBatch = true
+        }
         self.incomingDecision = nil
         incomingCount = nil
         incomingDecision.continuation.resume(returning: accepted)
@@ -383,12 +376,19 @@ final class BackupModel {
     private func updateIncoming(_ update: LANBatchUpdate, on connection: LANSession) {
         guard session === connection else { return }
         incomingProgress = update
-        if update.isFinished { Task { await refresh() } }
+        if update.isFinished {
+            isReceivingBatch = false
+            batchReceiver?.library = nil
+            Task { await refresh() }
+        }
     }
 
     func send() {
-        guard !isRunning, isReady, isSender, let connection = session, let source, !itemIDs.isEmpty else { return }
+        guard canSend, let connection = session, let source, !itemIDs.isEmpty else { return }
         let items = itemIDs
+        let id = UUID()
+        latestBatchID = id
+        incomingProgress = nil
         progress = BackupProgress(total: items.count)
         sendPhase = .awaitingAcceptance
         notice = nil
@@ -399,7 +399,7 @@ final class BackupModel {
                 guard accepted else {
                     progress = nil
                     sendPhase = .selecting
-                    notice = "接收端拒绝了本批照片。可以重新发送这一批。"
+                    if latestBatchID == id { notice = "接收端拒绝了本批照片。可以重新发送这一批。" }
                     return
                 }
                 sendPhase = .sending
@@ -412,7 +412,19 @@ final class BackupModel {
                     return
                 }
                 try await connection.finishBatch(failed: result.failures.count)
-                if session === connection { sendPhase = .finished }
+                guard session === connection else { return }
+                // The peer may have offered the next batch immediately after acknowledging this one.
+                if latestBatchID == id {
+                    sendPhase = .finished
+                } else {
+                    progress = nil
+                    sendPhase = .selecting
+                }
+            } catch LANError.sessionBusy where isAwaitingAcceptance {
+                guard session === connection else { return }
+                progress = nil
+                sendPhase = .selecting
+                if latestBatchID == id { notice = "对方正在发起备份，请稍后重试这一批。" }
             } catch {
                 guard session === connection else { return }
                 disconnect()
@@ -442,7 +454,10 @@ final class BackupModel {
         invitation = nil
         isReady = false
         isBusy = false
-        direction = nil
+        isReceivingBatch = false
+        latestBatchID = nil
+        batchReceiver?.library = nil
+        batchReceiver = nil
         activeChannel = nil
         pairingCode = ""
         notice = previousSession == nil ? nil : "连接已结束。可以重新配对后重试。"
@@ -483,6 +498,22 @@ final class BackupModel {
             guard self.library === library else { return }
             report(error, fallback: "无法读取备份库。请检查存储位置和访问权限。")
         }
+    }
+}
+
+// Bind the receiver to the authorized folder only after this batch is approved.
+@MainActor
+private final class BatchLibraryReceiver: BackupReceiver {
+    var library: BackupLibraryAccess?
+
+    func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence {
+        guard let library else { throw BackupError.storage("请先选择保存位置。") }
+        return try await library.probe(photo)
+    }
+
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
+        guard let library else { throw BackupError.storage("请先选择保存位置。") }
+        return try await library.commit(photo, body: body)
     }
 }
 

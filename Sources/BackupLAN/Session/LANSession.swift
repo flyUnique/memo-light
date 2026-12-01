@@ -4,26 +4,43 @@ import Foundation
 public actor LANSession: BackupReceiver {
     private typealias PeerApproval = (requiresBatch: Bool, firstMessage: Task<LANMessage, any Error>)
 
-    public nonisolated let direction: BackupDirection
-    public nonisolated let isSender: Bool
+    private enum Batch {
+        case idle
+        case offering
+        case sending(LANBatchUpdate)
+        case reviewing(id: UUID)
+        case receiving(LANBatchUpdate)
+    }
+
+    private enum Request {
+        case offer(count: Int)
+        case finish(failed: Int)
+        case probe, commit
+    }
+
+    private struct PendingRequest {
+        let id = UUID()
+        let kind: Request
+        let response = AsyncStream<LANMessage>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    }
+
     private let wire: LANWire
     private let tunnel: RelayTunnel?
     private var approvalReader: Task<PeerApproval, any Error>?
     private var sessionReader: Task<Void, Never>?
+    private var reviewTask: Task<Void, Never>?
+    private var finishedUpdate: Task<Void, Never>?
     private var approving = false
     private var active = false
     private var disconnected = false
-    private var outgoingBatch: LANBatchUpdate?
-    private var pendingRequest: UUID?
-    private var replies: AsyncStream<LANMessage>?
-    private var replyChannel: AsyncStream<LANMessage>.Continuation?
+    private var batch: Batch = .idle
+    private var lastClosingResponse: Task<Void, any Error>?
+    private var pendingRequest: PendingRequest?
     private var disconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    private init(wire: LANWire, direction: BackupDirection, isMac: Bool, tunnel: RelayTunnel?) {
+    private init(wire: LANWire, tunnel: RelayTunnel?) {
         self.tunnel = tunnel
         self.wire = wire
-        self.direction = direction
-        isSender = (direction == .macToIPhone) == isMac
     }
 
     deinit {
@@ -31,10 +48,11 @@ public actor LANSession: BackupReceiver {
         wire.cancel()
         approvalReader?.cancel()
         sessionReader?.cancel()
+        reviewTask?.cancel()
     }
 
-    static func make(wire: LANWire, direction: BackupDirection, isMac: Bool, tunnel: RelayTunnel? = nil) async -> LANSession {
-        let session = LANSession(wire: wire, direction: direction, isMac: isMac, tunnel: tunnel)
+    static func make(wire: LANWire, tunnel: RelayTunnel? = nil) async -> LANSession {
+        let session = LANSession(wire: wire, tunnel: tunnel)
         await session.readApproval()
         return session
     }
@@ -48,7 +66,7 @@ public actor LANSession: BackupReceiver {
                     }
                     return requiresBatch
                 }
-                // Keep a read active while the local user considers the negotiated role.
+                // Keep a read active until the local endpoint is ready.
                 // The first request or reply is handed to the active session after approval.
                 let firstMessage = Task { [weak self, wire] in
                     do {
@@ -66,29 +84,21 @@ public actor LANSession: BackupReceiver {
         }
     }
 
-    /// Both devices approve the negotiated direction before either can transfer files.
-    /// The receiving endpoint supplies a callback to approve or decline each batch.
+    /// Installs the local recipient for future offers. Either peer can initiate the next batch.
     public func approve(
-        receiver: (any BackupReceiver)? = nil,
-        onBatchOffer: (@Sendable (Int) async -> Bool)? = nil,
+        receiver: any BackupReceiver,
+        onBatchOffer: @escaping @Sendable (Int) async -> Bool,
         onBatchUpdate: @escaping @Sendable (LANBatchUpdate) async -> Void = { _ in }
     ) async throws {
         guard !disconnected else { throw BackupError.disconnected }
         guard !active, !approving, let approvalReader else { throw LANError.sessionBusy }
-        guard isSender == (receiver == nil) else { throw LANError.wrongRole }
-        let receiving: LANReceivingSession?
-        if let receiver {
-            guard let onBatchOffer else { throw LANError.batchApprovalRequired }
-            receiving = LANReceivingSession(
-                wire: wire, receiver: receiver, onBatchOffer: onBatchOffer, onBatchUpdate: onBatchUpdate
-            )
-        } else {
-            receiving = nil
-        }
+        let receiving = LANReceivingSession(
+            wire: wire, receiver: receiver, onBatchOffer: onBatchOffer, onBatchUpdate: onBatchUpdate
+        )
         approving = true
         do {
             let approval = try await withTaskCancellationHandler {
-                try await wire.send(.ready(requiresBatch: receiving != nil))
+                try await wire.send(.ready(requiresBatch: true))
                 let approval = try await approvalReader.value
                 try Task.checkCancellation()
                 return approval
@@ -96,27 +106,19 @@ public actor LANSession: BackupReceiver {
                 wire.cancel()
             }
             guard !disconnected else { throw BackupError.disconnected }
-            guard !isSender || approval.requiresBatch else { throw LANError.batchApprovalRequired }
+            guard approval.requiresBatch else { throw LANError.batchApprovalRequired }
             self.approvalReader = nil
             active = true
             let firstMessage = approval.firstMessage
-            if let receiving {
-                sessionReader = Task { [weak self] in
-                    if let first = try? await firstMessage.value {
-                        try? await receiving.run(startingWith: first)
+            sessionReader = Task { [weak self, wire] in
+                do {
+                    var message = try await firstMessage.value
+                    while !Task.isCancelled {
+                        try await self?.handle(message, receiving: receiving)
+                        message = try await wire.receiveControl()
                     }
-                    await self?.disconnect()
-                }
-            } else {
-                let (replies, channel) = AsyncStream<LANMessage>.makeStream(bufferingPolicy: .bufferingOldest(1))
-                self.replies = replies
-                replyChannel = channel
-                sessionReader = Task { [weak self, wire] in
-                    if let first = try? await firstMessage.value, await self?.enqueue(first) == true {
-                        while let reply = try? await wire.receiveControl(), await self?.enqueue(reply) == true {}
-                    }
-                    await self?.disconnect()
-                }
+                } catch {}
+                await self?.disconnect()
             }
         } catch {
             disconnect()
@@ -133,8 +135,9 @@ public actor LANSession: BackupReceiver {
         approvalReader = nil
         sessionReader?.cancel()
         sessionReader = nil
-        replyChannel?.finish()
-        replyChannel = nil
+        reviewTask?.cancel()
+        reviewTask = nil
+        pendingRequest?.response.continuation.finish()
         for waiter in disconnectWaiters.values { waiter.resume() }
         disconnectWaiters.removeAll()
     }
@@ -153,58 +156,143 @@ public actor LANSession: BackupReceiver {
         disconnectWaiters.removeValue(forKey: id)?.resume()
     }
 
-    private func enqueue(_ message: LANMessage) -> Bool {
-        let id: UUID
+    /// The session loop owns the wire reader. A photo body temporarily borrows it until its end frame.
+    private func handle(_ message: LANMessage, receiving: LANReceivingSession) async throws {
         switch message {
-        case .presence(let reply, _), .committed(let reply, _), .itemError(let reply, _),
-             .batchDecision(let reply, _), .batchFinished(let reply):
-            id = reply
-        default: return false
+        case .offerBatch(let id, let total):
+            guard total > 0 else { throw LANError.invalidMessage }
+            if case .offering = batch {
+                try await wire.send(.batchBusy(id: id))
+                return
+            }
+            guard case .idle = batch else { throw LANError.invalidMessage }
+            batch = .reviewing(id: id)
+            // Keep the single reader running to detect a disconnect or a premature photo during review.
+            reviewTask = Task { [weak self, finishedUpdate] in
+                await finishedUpdate?.value
+                guard !Task.isCancelled else { return }
+                let deadline = Task { [weak self] in
+                    try await Task.sleep(for: LANWire.batchReviewTimeout)
+                    await self?.expireReview(id: id)
+                }
+                let accepted = await receiving.onBatchOffer(total)
+                deadline.cancel()
+                guard !Task.isCancelled else { return }
+                do {
+                    try await self?.answerOffer(id: id, total: total, accepted: accepted, receiving: receiving)
+                } catch {
+                    await self?.disconnect()
+                }
+            }
+
+        case .finishBatch(let id, let failed):
+            guard case .receiving(var update) = batch else { throw LANError.invalidMessage }
+            try update.finish(failed: failed)
+            try await releaseBatch(reply: .batchFinished(id: id))
+            // The completion callback may immediately offer a return batch. Its replies need the reader.
+            finishedUpdate = Task { await receiving.onBatchUpdate(update) }
+
+        case .probe, .commit:
+            guard case .receiving(var update) = batch, update.pending > 0 else { throw LANError.invalidMessage }
+            let outcome = try await receiving.receiveItem(message)
+            if update.record(outcome) {
+                batch = .receiving(update)
+                await receiving.onBatchUpdate(update)
+            }
+            try await wire.send(outcome)
+
+        default:
+            try deliverReply(message)
         }
-        guard id == pendingRequest, let replyChannel,
-              case .enqueued = replyChannel.yield(message) else { return false }
-        return true
+    }
+
+    private func expireReview(id: UUID) {
+        if case .reviewing(id) = batch { disconnect() }
+    }
+
+    private func answerOffer(id: UUID, total: Int, accepted: Bool, receiving: LANReceivingSession) async throws {
+        guard !disconnected, case .reviewing(id) = batch else { return }
+        if accepted {
+            let update = LANBatchUpdate(total: total)
+            await receiving.onBatchUpdate(update)
+            try Task.checkCancellation()
+            batch = .receiving(update)
+            try await wire.send(.batchDecision(id: id, accepted: true))
+        } else {
+            try await releaseBatch(reply: .batchDecision(id: id, accepted: false))
+        }
+    }
+
+    /// A local offer made just as a batch ends must follow the previous decision/ack on the wire.
+    private func releaseBatch(reply: LANMessage) async throws {
+        let send = Task { [wire] in try await wire.send(reply) }
+        lastClosingResponse = send
+        batch = .idle
+        try await send.value
+    }
+
+    private func deliverReply(_ message: LANMessage) throws {
+        guard let pendingRequest else { throw LANError.invalidMessage }
+        let id: UUID
+        switch (message, pendingRequest.kind, batch) {
+        case (.batchDecision(let reply, let accepted), .offer(let count), .offering):
+            id = reply
+            batch = accepted ? .sending(LANBatchUpdate(total: count)) : .idle
+        case (.batchBusy(let reply), .offer, .offering), (.batchFinished(let reply), .finish, .sending):
+            id = reply
+            batch = .idle
+        case (.presence(let reply, _), .probe, .sending(var update)),
+             (.committed(let reply, _), .commit, .sending(var update)),
+             (.itemError(let reply, _), .probe, .sending(var update)),
+             (.itemError(let reply, _), .commit, .sending(var update)):
+            id = reply
+            _ = update.record(message)
+            batch = .sending(update)
+        default:
+            throw LANError.invalidMessage
+        }
+        guard id == pendingRequest.id,
+              case .enqueued = pendingRequest.response.continuation.yield(message) else { throw LANError.invalidMessage }
+        pendingRequest.response.continuation.finish()
     }
 
     private func reply(timeout: Duration = LANWire.timeout) async throws -> LANMessage {
-        guard let replies else { throw BackupError.disconnected }
-        let reply = try await before(timeout) {
+        guard let replies = pendingRequest?.response.stream else { throw BackupError.disconnected }
+        return try await before(timeout) {
             var iterator = replies.makeAsyncIterator()
             guard let message = await iterator.next() else { throw BackupError.disconnected }
             return message
         }
-        _ = outgoingBatch?.record(reply)
-        return reply
     }
 
-    /// Waits for the recipient to approve this batch. An explicit decline leaves the session available.
+    /// Offers a positive number of photos. A decline returns false. Competing offers throw
+    /// `LANError.sessionBusy`. In both cases either peer can offer a new batch on the same session.
     public func beginBatch(count: Int) async throws -> Bool {
-        guard count > 0, outgoingBatch == nil else { throw LANError.invalidBatch }
-        return try await request { id in
+        guard count > 0 else { throw LANError.invalidBatch }
+        try await lastClosingResponse?.value
+        return try await request(.offer(count: count)) { id in
             try await wire.send(.offerBatch(id: id, total: count))
-            guard case .batchDecision(let reply, let accepted) = try await reply(timeout: LANWire.batchReplyTimeout),
-                  reply == id else { throw LANError.invalidMessage }
-            if accepted { outgoingBatch = LANBatchUpdate(total: count) }
-            return accepted
+            switch try await reply(timeout: LANWire.batchReplyTimeout) {
+            case .batchDecision(let reply, let accepted) where reply == id: return accepted
+            case .batchBusy(let reply) where reply == id: throw LANError.sessionBusy
+            default: throw LANError.invalidMessage
+            }
         }
     }
 
     /// Reports all item failures, including those that occurred before an item reached the receiver.
     public func finishBatch(failed: Int) async throws {
-        guard !disconnected else { throw BackupError.disconnected }
-        guard let outgoingBatch, outgoingBatch.canFinish(failed: failed) else { throw LANError.invalidBatch }
-        try await request { id in
+        try await request(.finish(failed: failed)) { id in
             try await wire.send(.finishBatch(id: id, failed: failed))
             guard case .batchFinished(let reply) = try await reply(), reply == id else {
                 throw LANError.invalidMessage
             }
-            self.outgoingBatch = nil
         }
     }
 
     public func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
-        return try await request(requiresBatch: true) { id in
+        return try await request(.probe) { id in
             try await wire.send(.probe(id: id, photo: photo))
             switch try await reply() {
             case .presence(let reply, let result) where reply == id: return result
@@ -216,7 +304,7 @@ public actor LANSession: BackupReceiver {
 
     public func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
-        return try await request(requiresBatch: true) { id in
+        return try await request(.commit) { id in
             try await wire.send(.commit(id: id, photo: photo))
             if let sourceFailure = try await sendBody(body, length: photo.byteCount) {
                 try await wire.send(.abortBody(id: id))
@@ -256,26 +344,33 @@ public actor LANSession: BackupReceiver {
         }
     }
 
-    private func request<T>(requiresBatch: Bool = false, _ work: (UUID) async throws -> T) async throws -> T {
+    private func request<T>(_ kind: Request, _ work: (UUID) async throws -> T) async throws -> T {
         guard !disconnected, active else { throw BackupError.disconnected }
-        guard isSender else { throw LANError.wrongRole }
-        if requiresBatch {
-            guard let outgoingBatch else { throw LANError.batchApprovalRequired }
+        switch kind {
+        case .offer:
+            guard case .idle = batch else { throw LANError.sessionBusy }
+        case .finish(let failed):
+            guard case .sending(let update) = batch, update.canFinish(failed: failed) else { throw LANError.invalidBatch }
+        case .probe, .commit:
+            guard case .sending(let outgoingBatch) = batch else { throw LANError.batchApprovalRequired }
             guard outgoingBatch.pending > 0 else { throw LANError.invalidBatch }
         }
         guard pendingRequest == nil else { throw LANError.sessionBusy }
-        let id = UUID()
-        pendingRequest = id
+        let pending = PendingRequest(kind: kind)
+        pendingRequest = pending
+        if case .offer = kind { batch = .offering }
         defer { pendingRequest = nil }
         do {
             return try await withTaskCancellationHandler {
-                try await work(id)
+                try await work(pending.id)
             } onCancel: { [wire] in
                 wire.cancel()
             }
         } catch is CancellationError {
             disconnect()
             throw CancellationError()
+        } catch LANError.sessionBusy {
+            throw LANError.sessionBusy
         } catch let issue as BackupError where issue != .disconnected {
             throw issue
         } catch {

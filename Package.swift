@@ -24,7 +24,7 @@ let package = Package(
         .target(
             name: "BackupAppModel", dependencies: ["BackupCore", "BackupLAN", "BackupStorage"], path: "Apps/Backup"
         ),
-        .testTarget(name: "BackupAppModelTests", dependencies: ["BackupAppModel", "BackupCore", "BackupLAN", "BackupStorage"]),
+        .testTarget(name: "BackupAppModelTests", dependencies: ["BackupAppModel", "BackupCore", "BackupLAN", "BackupSources", "BackupStorage"]),
         .testTarget(name: "BackupCoreTests", dependencies: ["BackupCore"]),
         .testTarget(name: "BackupSourcesTests", dependencies: ["BackupCore", "BackupSources"]),
         .testTarget(name: "BackupStorageTests", dependencies: ["BackupCore", "BackupSources", "BackupStorage"]),

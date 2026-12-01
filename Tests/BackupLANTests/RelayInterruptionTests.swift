@@ -12,7 +12,7 @@ struct RelayInterruptionTests {
         let key = try #require(environment["MEMOLIGHT_RELAY_ACCESS_KEY"])
         let rootFile = try #require(environment["MEMOLIGHT_TEST_RELAY_CA"])
         let anchor = try Data(contentsOf: URL(fileURLWithPath: rootFile))
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: TLSIdentity.generate(),
+        let host = try await LANHost.start(identity: TLSIdentity.generate(),
                                            route: .relay(host: "localhost", port: port),
                                            relayAccessKey: key, relayTrustAnchor: anchor)
         let invitation = host.invitation

@@ -61,7 +61,7 @@ struct BackupLibraryView: View {
             }
             if model.folder == nil {
                 #if os(macOS)
-                if !model.isBusy && (!model.hasSession || !model.isReady && !model.isSender) {
+                if model.canChooseFolder {
                     Button("选择保存位置", action: chooseFolder).backupPrimaryAction()
                 }
                 #else

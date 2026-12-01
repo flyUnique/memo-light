@@ -169,12 +169,3 @@ struct PhotoThumbnail: View {
         }
     }
 }
-
-extension BackupDirection {
-    var title: String {
-        switch self {
-        case .iphoneToMac: "iPhone → Mac"
-        case .macToIPhone: "Mac → iPhone"
-        }
-    }
-}

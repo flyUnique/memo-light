@@ -3,6 +3,7 @@
 import BackupCore
 @testable import BackupLAN
 import BackupStorage
+import BackupSources
 import Foundation
 import Testing
 
@@ -30,7 +31,6 @@ struct BackupModelTests {
         model.settingsDraft.relayHost = "relay.example.com"
         let testKey = String(repeating: "A0", count: 32)
         model.settingsDraft.relayAccessKey = testKey
-        model.settingsDraft.direction = .macToIPhone
         model.openSettings()
         #expect(model.hasSettingsChanges)
         model.saveSettings()
@@ -53,7 +53,6 @@ struct BackupModelTests {
         let reopened = settings.makeModel()
         await reopened.load()
         #expect(reopened.channelForm.channel == .localNetwork)
-        #expect(reopened.preferredDirection == .macToIPhone)
         reopened.settingsDraft.channel = .relay
         #expect(try reopened.settingsDraft.route() == .relay(host: "relay.example.com", port: 443))
         #expect(reopened.settingsDraft.relayAccessKey == testKey)
@@ -73,12 +72,11 @@ struct BackupModelTests {
         let key = String(repeating: "b3", count: 32)
         model.settingsDraft.relayAccessKey = key
         model.settingsDraft.channel = .localNetwork
-        model.settingsDraft.direction = .macToIPhone
         #expect(model.inactiveProfileGuidance == nil)
         model.saveSettings()
         let reopened = settings.makeModel()
         await reopened.load()
-        #expect(reopened.channelForm.channel == .localNetwork && reopened.preferredDirection == .macToIPhone)
+        #expect(reopened.channelForm.channel == .localNetwork)
         #expect(reopened.channelForm.tailscaleHost == "mac.test.ts.net")
         #expect(reopened.channelForm.relayHost == "relay.example.com")
         #expect(reopened.channelForm.relayPort == "8443")
@@ -130,7 +128,7 @@ struct BackupModelTests {
         let second = settings.makeModel()
         await first.load()
         await second.load()
-        second.settingsDraft.direction = .macToIPhone
+        second.settingsDraft.tailscaleHost = "100.70.2.3"
         first.settingsDraft.channel = .tailscale
         first.settingsDraft.tailscaleHost = "100.69.1.2"
         first.saveSettings()
@@ -141,7 +139,6 @@ struct BackupModelTests {
         #expect(second.settingsFeedback?.contains("窗口") == true)
         second.openSettings(discardDraft: true)
         #expect(!second.hasSettingsChanges)
-        #expect(second.settingsDraft.direction == .iphoneToMac)
         #expect(try second.settingsDraft.route() == .tailscale(host: "100.69.1.2"))
     }
 
@@ -151,10 +148,11 @@ struct BackupModelTests {
         let second = settings.makeModel()
         await first.load()
         await second.load()
-        first.settingsDraft.direction = .macToIPhone
+        first.settingsDraft.channel = .tailscale
+        first.settingsDraft.tailscaleHost = "100.69.1.2"
         first.saveSettings()
         second.startPairing()
-        #expect(second.preferredDirection == .macToIPhone)
+        #expect(second.channelForm.channel == .tailscale)
         #expect(second.invitation == nil && !second.isBusy)
         #expect(second.notice?.contains("核对") == true)
     }
@@ -162,12 +160,12 @@ struct BackupModelTests {
     @Test
     func aSessionShowsItsInvitedChannelUntilDisconnect() async throws {
         let model = settings.makeModel()
-        let (server, peer) = try await connect(direction: .iphoneToMac)
+        let (server, peer) = try await connect()
         model.setSession(server, channel: .relay)
-        #expect(model.activeChannel == .relay && model.isDirectionLocked)
+        #expect(model.activeChannel == .relay && model.areSettingsLocked)
         #expect(!model.isReady)
         model.disconnect()
-        #expect(model.activeChannel == nil && !model.isDirectionLocked)
+        #expect(model.activeChannel == nil && !model.areSettingsLocked)
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
     }
 
@@ -224,10 +222,10 @@ struct BackupModelTests {
         model.useBackupFolder(base)
         let authorized = try #require(model.folder)
 
-        let (server, peer) = try await connect(direction: .iphoneToMac)
+        let (server, peer) = try await connect()
         model.setSession(server)
         model.approve()
-        try await peer.approve()
+        try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in false })
         try await waitUntil { model.isReady }
         let offer = Task { try await peer.beginBatch(count: 1) }
         try await waitUntil { model.incomingCount == 1 }
@@ -248,7 +246,7 @@ struct BackupModelTests {
     }
 
     @Test
-    func legacyFolderAndLastDirectionSurviveReopening() async throws {
+    func legacyFolderSurvivesReopening() async throws {
         let bookmark = try settings.directory.bookmarkData(options: .withSecurityScope)
         settings.preferences.set(bookmark, forKey: "backupFolder")
         let model = settings.makeModel()
@@ -257,16 +255,10 @@ struct BackupModelTests {
         let expectedFolder = settings.directory.appendingPathComponent("Memolight", isDirectory: true)
         #expect(folder.resolvingSymlinksInPath() == expectedFolder.resolvingSymlinksInPath())
         #expect(settings.preferences.data(forKey: "backupFolder") == nil)
-        #expect(model.preferredDirection == .iphoneToMac)
-        model.settingsDraft.direction = .macToIPhone
-        model.saveSettings()
-        #expect(model.preferredDirection == .macToIPhone)
         model.closeWindow()
 
         let reopened = settings.makeModel()
         await reopened.load()
-        #expect(reopened.preferredDirection == .macToIPhone)
-        #expect(reopened.direction == nil)
         #expect(reopened.folder?.resolvingSymlinksInPath() == folder.resolvingSymlinksInPath())
         reopened.closeWindow()
     }
@@ -282,9 +274,10 @@ struct BackupModelTests {
         #expect(model.folder == nil)
         #expect(model.notice?.contains("本机配置") == true)
         #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
-        model.settingsDraft.direction = .macToIPhone
+        model.settingsDraft.channel = .tailscale
+        model.settingsDraft.tailscaleHost = "100.69.1.2"
         model.saveSettings()
-        #expect(model.preferredDirection == .iphoneToMac)
+        #expect(model.channelForm.channel == .localNetwork)
         #expect(model.notice?.contains("本机配置") == true)
         model.useBackupFolder(settings.directory)
         #expect(model.folder == nil)
@@ -296,31 +289,156 @@ struct BackupModelTests {
     func otherWindowCanChangePreferenceWithoutChangingAnActiveSession() async throws {
         let active = settings.makeModel()
         await active.load()
-        let (server, peer) = try await connect(direction: .iphoneToMac)
+        let (server, peer) = try await connect()
         active.setSession(server)
-        active.settingsDraft.direction = .macToIPhone
+        active.settingsDraft.channel = .tailscale
+        active.settingsDraft.tailscaleHost = "100.69.1.2"
         active.saveSettings()
-        #expect(active.preferredDirection == .iphoneToMac)
+        #expect(active.channelForm.channel == .localNetwork)
 
         let otherWindow = settings.makeModel()
         await otherWindow.load()
-        #expect(otherWindow.preferredDirection == .iphoneToMac)
-        otherWindow.settingsDraft.direction = .macToIPhone
+        #expect(otherWindow.channelForm.channel == .localNetwork)
+        otherWindow.settingsDraft.channel = .tailscale
+        otherWindow.settingsDraft.tailscaleHost = "100.69.1.2"
         otherWindow.saveSettings()
         await active.load()
-        #expect(active.direction == .iphoneToMac)
-        #expect(active.preferredDirection == .iphoneToMac)
+        #expect(active.activeChannel == .localNetwork)
+        #expect(active.channelForm.channel == .localNetwork)
         let nextWindow = settings.makeModel()
         await nextWindow.load()
-        #expect(nextWindow.preferredDirection == .macToIPhone)
+        #expect(nextWindow.channelForm.channel == .tailscale)
         active.closeWindow()
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
+    }
+
+    @Test
+    func eitherDeviceCanSendAfterPairingAndTheFirstReceiptCanAuthorizeItsFolder() async throws {
+        let otherSettings = try TestSettings()
+        let mac = settings.makeModel()
+        let phone = otherSettings.makeModel()
+        phone.useBackupFolder(otherSettings.directory)
+        let (server, peer) = try await connect()
+        mac.setSession(server)
+        phone.setSession(peer)
+        mac.approve()
+        phone.approve()
+        try await waitUntil { mac.canSend && phone.canSend }
+        defer { mac.closeWindow(); phone.closeWindow() }
+
+        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+        let photo = settings.directory.appendingPathComponent("sample.png")
+        try bytes.write(to: photo)
+        let source = FilePhotoSource(files: [photo])
+        mac.select(items: source.itemIDs, source: source)
+        phone.select(items: source.itemIDs, source: source)
+        #expect(mac.folder == nil)
+        mac.send()
+        try await waitUntil { phone.incomingCount == 1 }
+        #expect(phone.selectionCount == 1 && !phone.canSend)
+        phone.decideIncoming(false)
+        try await waitUntil { mac.canSend && phone.canSend }
+        #expect(mac.progress == nil && mac.selectionCount == 1)
+
+        mac.send()
+        try await waitUntil { phone.incomingCount == 1 }
+        phone.decideIncoming(true)
+        try await waitUntil { mac.sendPhase == .finished && phone.records.count == 1 }
+        #expect(mac.progress?.stored == 1 && phone.selectionCount == 1)
+
+        phone.send()
+        try await waitUntil { mac.incomingCount == 1 }
+        #expect(mac.canChooseFolder && !mac.canSend && phone.incomingProgress == nil)
+        mac.decideIncoming(true)
+        #expect(mac.incomingCount == 1 && mac.folder == nil && !mac.isReceivingBatch)
+        mac.useBackupFolder(settings.directory)
+        #expect(mac.incomingCount == 1 && mac.folder != nil)
+        mac.decideIncoming(true)
+        #expect(mac.progress == nil && !mac.canChooseFolder)
+        try await waitUntil { phone.sendPhase == .finished && mac.records.count == 1 }
+        #expect(mac.canSend && phone.canSend && mac.selectionCount == 1)
+        #expect(try Data(contentsOf: mac.records[0].fileURL) == bytes)
+
+        mac.send()
+        try await waitUntil { phone.incomingCount == 1 }
+        #expect(mac.incomingProgress == nil)
+        phone.decideIncoming(true)
+        try await waitUntil { mac.sendPhase == .finished && phone.canSend }
+        #expect(mac.progress?.skipped == 1 && phone.records.count == 1)
+        #expect(try Data(contentsOf: photo) == bytes)
+    }
+
+    @Test
+    func immediateReturnOfferSupersedesThePreviousSendResult() async throws {
+        let model = settings.makeModel()
+        let (server, peer) = try await connect()
+        let finished = AsyncStream<Void>.makeStream()
+        model.setSession(server)
+        model.approve()
+        try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in true }, onBatchUpdate: { update in
+            if update.isFinished {
+                finished.continuation.yield(())
+                finished.continuation.finish()
+            }
+        })
+        defer { finished.continuation.finish(); model.closeWindow() }
+        try await waitUntil { model.canSend }
+        // Offer the return batch as soon as the peer has acknowledged the original batch.
+        let returnOffer = Task {
+            for await _ in finished.stream { return try await peer.beginBatch(count: 1) }
+            return false
+        }
+        let source = DelayedSource()
+        model.select(items: [SourceItemID("one")], source: source)
+        model.send()
+        try await waitUntil { await source.isWaiting }
+        await source.finish()
+        try await waitUntil { model.incomingCount == 1 }
+        model.decideIncoming(false)
+        #expect(try await returnOffer.value == false)
+        try await waitUntil { model.canSend }
+        #expect(model.sendPhase == .selecting && model.progress == nil && model.selectionCount == 1)
+    }
+
+    @Test
+    func simultaneousSendKeepsBothSelectionsAndAllowsRetryOnTheSameSession() async throws {
+        let otherSettings = try TestSettings()
+        let mac = settings.makeModel()
+        let phone = otherSettings.makeModel()
+        let (server, peer) = try await connect()
+        mac.setSession(server)
+        phone.setSession(peer)
+        mac.approve()
+        phone.approve()
+        try await waitUntil { mac.canSend && phone.canSend }
+        defer { mac.closeWindow(); phone.closeWindow() }
+        mac.select(items: [SourceItemID("first")], source: DelayedSource())
+        phone.select(items: [SourceItemID("second")], source: DelayedSource())
+        mac.send()
+        phone.send()
+        // Either both offers cross on the wire or one reaches the peer first.
+        try await waitUntil { mac.incomingCount != nil || phone.incomingCount != nil || (mac.canSend && phone.canSend) }
+        if mac.incomingCount == nil && phone.incomingCount == nil {
+            #expect(mac.notice?.contains("重试") == true && phone.notice?.contains("重试") == true)
+        }
+        mac.decideIncoming(false)
+        phone.decideIncoming(false)
+        try await waitUntil { mac.canSend && phone.canSend }
+        #expect(mac.selectionCount == 1 && phone.selectionCount == 1)
+        #expect(mac.progress == nil && phone.progress == nil)
+
+        phone.send()
+        try await waitUntil { mac.incomingCount == 1 }
+        mac.send()
+        #expect(!mac.isRunning && mac.incomingCount == 1)
+        mac.decideIncoming(false)
+        try await waitUntil { mac.canSend && phone.canSend }
     }
 
     private func pairSender(
         _ model: BackupModel, onOffer: @escaping @Sendable (Int) async -> Bool
     ) async throws -> LANSession {
-        let (server, peer) = try await connect(direction: .macToIPhone)
+        let (server, peer) = try await connect()
         model.setSession(server)
         model.approve()
         try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: onOffer)
@@ -328,8 +446,8 @@ struct BackupModelTests {
         return peer
     }
 
-    private func connect(direction: BackupDirection) async throws -> (LANSession, LANSession) {
-        let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
+    private func connect() async throws -> (LANSession, LANSession) {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         let peer = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let server = try await accepting

@@ -6,28 +6,43 @@ struct BackupBatchView: View {
     let openLibrary: () -> Void
     #if os(macOS)
     let selectedFiles: [URL]
+    let chooseFolder: () -> Void
     #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 19) {
-            if model.isSender { sending } else { receiving }
+            if model.incomingCount != nil || model.isReceivingBatch {
+                receiving
+            } else if let result = model.incomingProgress, result.isFinished {
+                resultSummary(running: false, receiving: true, stored: result.stored, skipped: result.skipped,
+                              failed: result.failed, pending: result.pending, total: result.total)
+                Button(action: openLibrary) { Label("打开备份库", systemImage: "photo.stack") }
+                    .buttonStyle(.bordered)
+                Divider()
+                sending
+            } else {
+                sending
+            }
             Divider()
             BackupDisconnectButton(model: model)
         }
         .backupPanel()
     }
 
-    private var recipientName: String { model.direction == .macToIPhone ? "iPhone" : "Mac" }
-    private var senderName: String { model.direction == .macToIPhone ? "Mac" : "iPhone" }
+    #if os(macOS)
+    private let peerName = "iPhone"
+    #else
+    private let peerName = "Mac"
+    #endif
 
     @ViewBuilder private var sending: some View {
         if model.isAwaitingAcceptance {
             BackupStageTitle("等待接收端确认", icon: "tray.and.arrow.up",
-                             detail: "已提交 \(model.selectionCount) 张照片，请在 \(recipientName) 上确认接收。")
+                             detail: "已提交 \(model.selectionCount) 张照片，请在 \(peerName) 上确认接收。")
             ProgressView().controlSize(.small).accessibilityLabel("等待确认")
         } else if let result = model.progress, model.sendPhase == .sending || model.sendPhase == .finished {
             resultSummary(
-                running: model.isRunning, stored: result.stored, skipped: result.skipped,
+                running: model.isRunning, receiving: false, stored: result.stored, skipped: result.skipped,
                 failed: result.failures.count, pending: result.pending, total: result.total
             )
             ForEach(Array(Set(result.failures)).sorted(), id: \.self) { message in
@@ -37,9 +52,9 @@ struct BackupBatchView: View {
             }
             if !model.isRunning {
                 if result.failures.isEmpty {
-                    BatchActions(primary: "再选一批", action: choosePhotos, secondary: "重发同一批", alternative: model.send)
+                    BatchActions(primary: "继续选择照片", action: choosePhotos, secondary: "重发同一批", alternative: model.send)
                 } else {
-                    BatchActions(primary: "重发同一批", action: model.send, secondary: "再选一批", alternative: choosePhotos)
+                    BatchActions(primary: "重发同一批", action: model.send, secondary: "继续选择照片", alternative: choosePhotos)
                 }
             }
         } else {
@@ -47,8 +62,8 @@ struct BackupBatchView: View {
             BackupStageTitle(
                 selection == 0 ? "选择要备份的照片" : "已选 \(selection) 张照片",
                 icon: "photo.on.rectangle.angled",
-                detail: selection == 0 ? "从本机选择 JPEG、HEIC 或 PNG 静态原件。"
-                    : "发送后，请在 \(recipientName) 确认接收。"
+                detail: selection == 0 ? "可以发送给 \(peerName)，也可以接收对方发送的照片。"
+                    : "发送后，请在 \(peerName) 确认接收。"
             )
             #if os(macOS)
             if selection > 0 { selectedFilePreview }
@@ -57,7 +72,7 @@ struct BackupBatchView: View {
                 Button(action: choosePhotos) { Label("选择照片", systemImage: "plus") }
                     .backupPrimaryAction()
             } else {
-                BatchActions(primary: model.sendPhase == .interrupted ? "重试这一批" : "发送到 \(recipientName)",
+                BatchActions(primary: model.sendPhase == .interrupted ? "重试这一批" : "发送到 \(peerName)",
                              action: model.send, secondary: "重新选择", alternative: choosePhotos)
             }
         }
@@ -87,33 +102,38 @@ struct BackupBatchView: View {
     @ViewBuilder private var receiving: some View {
         if let count = model.incomingCount {
             BackupStageTitle("确认接收 \(count) 张照片", icon: "tray.and.arrow.down",
-                             detail: "这批照片来自 \(senderName)，接收后将保存到本机备份库。")
-            BatchActions(primary: "确认接收", action: { model.decideIncoming(true) },
-                         secondary: "拒绝本批", alternative: {
-                model.decideIncoming(false)
-                model.showNotice("已拒绝本批照片。可以等待发送端重新发送。")
-            })
-        } else if let result = model.incomingProgress {
-            resultSummary(
-                running: !result.isFinished, stored: result.stored, skipped: result.skipped,
-                failed: result.failed, pending: result.pending, total: result.total
-            )
-            if result.isFinished {
-                Button(action: openLibrary) { Label("打开备份库", systemImage: "photo.stack") }
-                    .backupPrimaryAction()
+                             detail: model.folder == nil ? "先准备本机保存位置，再确认接收来自 \(peerName) 的照片。"
+                                 : "这批照片来自 \(peerName)，接收后将保存到本机备份库。")
+            if model.folder != nil {
+                BatchActions(primary: "确认接收", action: { model.decideIncoming(true) },
+                             secondary: "拒绝本批", alternative: decline)
+            } else {
+                #if os(macOS)
+                BatchActions(primary: "选择保存位置", action: chooseFolder, secondary: "拒绝本批", alternative: decline)
+                #else
+                BatchActions(primary: "重试打开备份库", action: { Task { await model.load() } },
+                             secondary: "拒绝本批", alternative: decline)
+                #endif
             }
+        } else if let result = model.incomingProgress {
+            resultSummary(running: true, receiving: true, stored: result.stored, skipped: result.skipped,
+                          failed: result.failed, pending: result.pending, total: result.total)
         } else {
-            BackupStageTitle("等待 \(senderName) 发送", icon: "tray.and.arrow.down",
-                             detail: "在 \(senderName) 选好照片并发送，接收请求会出现在这里。")
+            ProgressView("正在接收照片")
         }
     }
 
+    private func decline() {
+        model.decideIncoming(false)
+        model.showNotice("已拒绝本批照片。设备仍已配对。")
+    }
+
     @ViewBuilder private func resultSummary(
-        running: Bool, stored: Int, skipped: Int, failed: Int, pending: Int, total: Int
+        running: Bool, receiving: Bool, stored: Int, skipped: Int, failed: Int, pending: Int, total: Int
     ) -> some View {
-        let title = running ? (model.isSender ? "正在发送照片" : "正在接收照片") : (failed > 0 ? "部分照片备份失败" : "备份完成")
+        let title = running ? (receiving ? "正在接收照片" : "正在发送照片") : (failed > 0 ? "部分照片备份失败" : "备份完成")
         let icon = running ? "arrow.left.arrow.right" : (failed > 0 ? "exclamationmark.triangle" : "checkmark.circle")
-        let detail = !running && total > 0 && skipped == total ? "接收端已有这批照片的完整副本。" : model.direction?.title
+        let detail = !running && total > 0 && skipped == total ? "接收端已有这批照片的完整副本。" : (receiving ? "来自 \(peerName)" : "发送给 \(peerName)")
         BackupStageTitle(title, icon: icon, detail: detail)
         if running { BackupProgressBar(completed: total - pending, total: total) }
         BackupCounters(stored: stored, skipped: skipped, pending: pending, failed: failed)

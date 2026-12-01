@@ -1,11 +1,9 @@
 #if os(macOS)
 import AppKit
-import BackupCore
 import SwiftUI
 
 struct WorkspaceSummary: View {
     let channel: PairingChannel
-    let direction: BackupDirection
     let folder: URL?
     let edit: () -> Void
 
@@ -17,10 +15,10 @@ struct WorkspaceSummary: View {
             }
             Divider()
             HStack(spacing: 9) {
-                Image(systemName: direction == .iphoneToMac ? "folder" : "iphone")
+                Image(systemName: "folder")
                     .foregroundStyle(BackupPalette.accent)
                     .accessibilityHidden(true)
-                Text("接收位置").foregroundStyle(BackupPalette.muted)
+                Text("Mac 接收位置").foregroundStyle(BackupPalette.muted)
                 Text(location)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -38,7 +36,7 @@ struct WorkspaceSummary: View {
     }
 
     private var location: String {
-        direction == .iphoneToMac ? folder?.path(percentEncoded: false) ?? "尚未选择保存位置" : "iPhone 应用内备份库"
+        folder?.path(percentEncoded: false) ?? "尚未选择保存位置"
     }
 
     @ViewBuilder private var summaryValues: some View {
@@ -53,7 +51,6 @@ struct WorkspaceSummary: View {
             }
             summaryValue("接入渠道", channel.title)
         }
-        summaryValue("备份方向", direction.title)
     }
 
     private func summaryValue(_ label: String, _ value: String) -> some View {
@@ -79,19 +76,18 @@ struct WorkspaceSettingsView: View {
         let hiddenIssue = model.inactiveProfileGuidance
         let feedback = model.settingsFeedback ?? hiddenIssue
         VStack(alignment: .leading, spacing: 18) {
-            if model.isDirectionLocked {
+            if model.areSettingsLocked {
                 Label("当前配对使用已保存的设置。断开连接后可以修改。", systemImage: "lock")
                     .font(.callout).foregroundStyle(BackupPalette.muted)
             }
             SettingsAccessPicker(model: model)
-            WorkspaceDirectionPicker(selection: $model.settingsDraft.direction, locked: model.isDirectionLocked)
             HStack(spacing: 12) {
                 Button("保存设置") { model.saveSettings() }
                     .backupPrimaryAction()
                     .disabled(!model.hasSettingsChanges || model.settingsDraft.guidance != nil
-                              || hiddenIssue != nil || model.isDirectionLocked)
+                              || hiddenIssue != nil || model.areSettingsLocked)
                 Button("放弃修改") { model.openSettings(discardDraft: true) }
-                    .disabled(!model.hasSettingsChanges || model.isDirectionLocked)
+                    .disabled(!model.hasSettingsChanges || model.areSettingsLocked)
                 Text(feedback ?? " ")
                     .font(.callout)
                     .foregroundStyle(BackupPalette.ink)
@@ -116,7 +112,7 @@ struct WorkspaceSettingsView: View {
                 .font(.caption).foregroundStyle(BackupPalette.muted)
             HStack(spacing: 12) {
                 Button(model.folder == nil ? "选择文件夹" : "更改文件夹", action: chooseFolder)
-                    .disabled(model.isDirectionLocked)
+                    .disabled(model.areSettingsLocked)
                 if let folder = model.folder {
                     Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
                 }
@@ -170,7 +166,7 @@ private struct SettingsAccessPicker: View {
                 }
                 .font(.callout)
                 .textFieldStyle(.roundedBorder)
-                .disabled(model.isDirectionLocked)
+                .disabled(model.areSettingsLocked)
                 if model.settingsDraft.channel == .relay {
                     Text("中继访问密钥加密保存在这台 Mac 上。")
                         .font(.callout).foregroundStyle(BackupPalette.muted)
@@ -205,7 +201,7 @@ private struct SettingsAccessPicker: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .accessibilityIdentifier("accessChannel")
-        .disabled(model.isDirectionLocked)
+        .disabled(model.areSettingsLocked)
     }
 }
 #endif

@@ -7,14 +7,40 @@ import Foundation
 import Testing
 
 struct BackupReplayTests {
-    @Test(arguments: BackupDirection.allCases)
-    func reconnectAfterCommitPreservesTheOriginalAndFinishesTheBatch(direction: BackupDirection) async throws {
-        try await verifyReplay {
-            let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(), advertise: false)
-            async let accepting = host.accept()
-            let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
-            return try await (accepting, client)
+    enum Device: CaseIterable { case mac, iPhone }
+
+    enum Connection: CaseIterable {
+        case local, tailnet
+
+        func connect() async throws -> (LANSession, LANSession) {
+            let identity = try TLSIdentity.generate()
+            switch self {
+            case .local:
+                let host = try await LANHost.start(identity: identity, advertise: false)
+                async let accepting = host.accept()
+                let client = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
+                return try await (accepting, client)
+            case .tailnet:
+                // Real explicit-port TLS on loopback so the test does not require a tailnet.
+                let host = try await LANHost.start(identity: identity, route: .tailscale(host: "100.64.10.20"),
+                                                   tailscaleLoopbackTest: true)
+                let invitation = try LANInvitation(qrPayload: host.invitation.qrPayload)
+                async let accepting = host.accept()
+                let client = try await LANSession.connect(invitation: invitation, relayTrustAnchor: nil,
+                                                          tailscaleLoopbackTest: true)
+                return try await (accepting, client)
+            }
         }
+    }
+
+    @Test(arguments: Device.allCases, Connection.allCases)
+    func reconnectAfterCommitPreservesTheOriginalAndFinishesTheBatch(sender: Device, connection: Connection) async throws {
+        try await verifyReplay(sender: sender, connect: connection.connect)
+    }
+
+    @Test(arguments: Connection.allCases)
+    func eitherDeviceCanSendOnTheSamePairing(connection: Connection) async throws {
+        try await verifyRoundTrip(sessions: connection.connect())
     }
 
     private struct TestRelay {
@@ -31,34 +57,15 @@ struct BackupReplayTests {
             let anchorFile = try #require(environment["MEMOLIGHT_TEST_RELAY_CA"])
             anchor = try Data(contentsOf: URL(fileURLWithPath: anchorFile))
         }
-    }
 
-    @Test(arguments: BackupDirection.allCases)
-    func directAddressReplayVerifiesTheSameFiles(direction: BackupDirection) async throws {
-        // Exercise the real explicit-port TLS flow without requiring a tailnet in the test runner.
-        try await verifyReplay {
-            let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(),
-                                               route: .tailscale(host: "100.64.10.20"), tailscaleLoopbackTest: true)
-            let invitation = try LANInvitation(qrPayload: host.invitation.qrPayload)
-            async let accepting = host.accept()
-            let client = try await LANSession.connect(invitation: invitation, relayTrustAnchor: nil,
-                                                      tailscaleLoopbackTest: true)
-            return try await (accepting, client)
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_RELAY_PORT"] != nil),
-          arguments: BackupDirection.allCases)
-    func relayReconnectVerifiesTheSameFiles(direction: BackupDirection) async throws {
-        let relay = try TestRelay()
-        try await verifyReplay {
-            let host = try await LANHost.start(direction: direction, identity: TLSIdentity.generate(),
-                                               route: relay.route, relayAccessKey: relay.key, relayTrustAnchor: relay.anchor)
+        func connect() async throws -> (LANSession, LANSession) {
+            let host = try await LANHost.start(identity: TLSIdentity.generate(), route: route, relayAccessKey: key,
+                                               relayTrustAnchor: anchor)
             do {
                 let invitation = try LANInvitation(qrPayload: host.invitation.qrPayload)
-                #expect(invitation.accessRoute == relay.route)
+                #expect(invitation.accessRoute == route)
                 async let accepting = host.accept()
-                let client = try await LANSession.connect(invitation: invitation, relayTrustAnchor: relay.anchor)
+                let client = try await LANSession.connect(invitation: invitation, relayTrustAnchor: anchor)
                 return try await (accepting, client)
             } catch {
                 await host.cancel()
@@ -67,15 +74,26 @@ struct BackupReplayTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_RELAY_PORT"] != nil),
+          arguments: Device.allCases)
+    func relayReconnectVerifiesTheSameFiles(sender: Device) async throws {
+        try await verifyReplay(sender: sender, connect: TestRelay().connect)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_RELAY_PORT"] != nil))
+    func eitherDeviceCanSendThroughOneRelayTunnel() async throws {
+        try await verifyRoundTrip(sessions: TestRelay().connect())
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_RELAY_PORT"] != nil))
     func relayRequiresTrustedServiceAndPinnedDevice() async throws {
         let relay = try TestRelay()
         let identity = try TLSIdentity.generate()
         await #expect(throws: LANError.self) {
-            _ = try await LANHost.start(direction: .iphoneToMac, identity: identity, route: relay.route,
+            _ = try await LANHost.start(identity: identity, route: relay.route,
                                         relayAccessKey: relay.key)
         }
-        let host = try await LANHost.start(direction: .iphoneToMac, identity: identity, route: relay.route,
+        let host = try await LANHost.start(identity: identity, route: relay.route,
                                            relayAccessKey: relay.key, relayTrustAnchor: relay.anchor)
         let invitation = host.invitation
         let incorrect = LANInvitation(id: invitation.id, token: invitation.token, fingerprint: Data(repeating: 0, count: 32),
@@ -86,7 +104,7 @@ struct BackupReplayTests {
         await host.cancel()
     }
 
-    private func verifyReplay(connect: () async throws -> (LANSession, LANSession)) async throws {
+    private func verifyReplay(sender: Device, connect: () async throws -> (LANSession, LANSession)) async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -94,20 +112,20 @@ struct BackupReplayTests {
         let first = temporary.appendingPathComponent("first.png")
         let next = temporary.appendingPathComponent("next.png")
         let renamed = temporary.appendingPathComponent("renamed.png")
-        let firstBytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
-        let nextBytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII="))
+        let firstBytes = try self.firstImage()
+        let nextBytes = try self.secondImage()
         try firstBytes.write(to: first)
         try nextBytes.write(to: next)
         let repository = try FileBackupRepository(root: library)
 
-        let interrupted = try await send(files: [first, next], to: repository, sessions: connect(), dropAcknowledgement: true)
+        let interrupted = try await send(files: [first, next], to: repository, from: sender, sessions: connect(), dropAcknowledgement: true)
         #expect(interrupted.interrupted)
         #expect(interrupted.pending == 2)
         #expect(try await repository.list().records.map(\.photo.displayName) == ["first.png"])
 
         try FileManager.default.copyItem(at: first, to: renamed)
         let reopened = try FileBackupRepository(root: library)
-        let retry = try await send(files: [renamed, next], to: reopened, sessions: connect())
+        let retry = try await send(files: [renamed, next], to: reopened, from: sender, sessions: connect())
         #expect(!retry.interrupted)
         #expect(retry.skipped == 1)
         #expect(retry.stored == 1)
@@ -121,12 +139,12 @@ struct BackupReplayTests {
     }
 
     private func send(
-        files: [URL], to repository: FileBackupRepository, sessions: (LANSession, LANSession),
+        files: [URL], to repository: FileBackupRepository, from device: Device, sessions: (LANSession, LANSession),
         dropAcknowledgement: Bool = false
     ) async throws -> BackupProgress {
         let (server, client) = sessions
-        let sender = server.isSender ? server : client
-        let recipient = server.isSender ? client : server
+        let sender = device == .mac ? server : client
+        let recipient = device == .mac ? client : server
         do {
             async let approval: Void = recipient.approve(
                 receiver: repository, onBatchOffer: { $0 == files.count },
@@ -135,18 +153,66 @@ struct BackupReplayTests {
                     if dropAcknowledgement, update.stored == 1 { await recipient.disconnect() }
                 }
             )
-            try await sender.approve()
+            try await sender.approve(receiver: repository, onBatchOffer: { _ in false })
             try await approval
-            try #require(try await sender.beginBatch(count: files.count))
-            let source = FilePhotoSource(files: files)
-            let progress = await BackupRunner().run(items: source.itemIDs, source: source, receiver: sender)
-            if !progress.interrupted { try await sender.finishBatch(failed: progress.failures.count) }
+            let progress = try await transfer(files: files, from: sender)
             await sender.disconnect()
             return progress
         } catch {
             await sender.disconnect()
             throw error
         }
+    }
+
+    private func transfer(files: [URL], from sender: LANSession) async throws -> BackupProgress {
+        try #require(try await sender.beginBatch(count: files.count))
+        let source = FilePhotoSource(files: files)
+        let progress = await BackupRunner().run(items: source.itemIDs, source: source, receiver: sender)
+        if !progress.interrupted { try await sender.finishBatch(failed: progress.failures.count) }
+        return progress
+    }
+
+    private func verifyRoundTrip(sessions: (LANSession, LANSession)) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let macLibrary = try FileBackupRepository(root: root.appendingPathComponent("Mac"))
+        let phoneLibrary = try FileBackupRepository(root: root.appendingPathComponent("iPhone"))
+        let fromMac = root.appendingPathComponent("from-mac.png")
+        let fromPhone = root.appendingPathComponent("from-phone.png")
+        let firstBytes = try self.firstImage()
+        let nextBytes = try self.secondImage()
+        try firstBytes.write(to: fromMac)
+        try nextBytes.write(to: fromPhone)
+
+        let (mac, phone) = sessions
+        do {
+            async let macApproval: Void = mac.approve(receiver: macLibrary, onBatchOffer: { $0 == 1 })
+            try await phone.approve(receiver: phoneLibrary, onBatchOffer: { $0 == 1 })
+            try await macApproval
+            // Decline an offer, then send from the opposite device without creating another invitation.
+            #expect(try await mac.beginBatch(count: 2) == false)
+            let forward = try await transfer(files: [fromPhone], from: phone)
+            let reverse = try await transfer(files: [fromMac], from: mac)
+            let repeatBatch = try await transfer(files: [fromPhone], from: phone)
+            #expect(forward.stored == 1 && reverse.stored == 1)
+            #expect(repeatBatch.stored == 0 && repeatBatch.skipped == 1)
+            let macCopies = try await macLibrary.list().records
+            let phoneCopies = try await phoneLibrary.list().records
+            #expect(try macCopies.map { try Data(contentsOf: $0.fileURL) } == [nextBytes])
+            #expect(try phoneCopies.map { try Data(contentsOf: $0.fileURL) } == [firstBytes])
+        } catch {
+            await mac.disconnect()
+            throw error
+        }
+        await mac.disconnect()
+    }
+
+    private func firstImage() throws -> Data {
+        try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+    }
+
+    private func secondImage() throws -> Data {
+        try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII="))
     }
 }
 #endif

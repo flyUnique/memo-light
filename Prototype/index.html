@@ -49,7 +49,6 @@
     .local-device { display: flex; align-items: center; gap: 12px; margin: auto 6px 0; padding: 20px 4px 0; border-top: 1px solid #ffffff20; }
     .local-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #ffffff0f; color: #cfcbeb; }
     .local-device strong { display: block; font-size: 14px; font-weight: 600; }
-    .local-role { color: var(--sidebar-muted); font-size: 12px; }
     .main { width: 100%; min-width: 0; max-width: 1260px; margin: 0 auto; padding: clamp(30px,4.3vw,64px) clamp(32px,4.4vw,72px) 48px; }
     .topline { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
     h1,h2,h3,p { margin: 0; } h1,h2,h3 { line-height: 1.23; letter-spacing: -.025em; }
@@ -65,7 +64,7 @@
     .help { display: grid; place-items: center; color: var(--muted); width: 36px; height: 36px; border-radius: 11px; }
     .help .icon { width: 21px; height: 21px; }
     .stage, .phone-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(22px,3vw,36px); box-shadow: var(--card-shadow); }
-    .stage h3,.phone-panel h3,.phone-section-title h3,.photo-heading h3,.library-view h3 { font-size: clamp(22px,2.35vw,31px); font-weight: 650; }
+    .stage h3,.phone-panel h3,.library-view h3 { font-size: clamp(22px,2.35vw,31px); font-weight: 650; }
     .stage p,.phone-panel p,.library-view p,.samples p { color: var(--muted); margin: 9px 0 20px; }
     .photo-hero {
       position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius); min-height: clamp(280px,27vw,370px);
@@ -91,7 +90,7 @@
     }
     .title-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 13px; color: var(--accent); background: var(--accent-soft); margin-bottom: 15px; }
     .title-icon .icon { width: 23px; height: 23px; }
-    .action-row,.result { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .pair-slot { display: grid; }
     .pair-slot > div { grid-area: 1 / 1; min-width: 0; display: grid; }
     .pair-slot > [inert] { visibility: hidden; }
@@ -125,6 +124,7 @@
     .settings-actions .hint { flex: 1 1 17rem; min-height: 3.1em; display: grid; align-content: center; }
     #access-hint { min-height: 1.55em; }
     .session-actions { margin-top: 14px; }
+    .pending-request { margin-bottom: 14px; }
     .folder-choices { display: grid; gap: 8px; }
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
@@ -136,23 +136,13 @@
     .access-fields label { display: grid; grid-template-columns: minmax(110px,12em) minmax(0,1fr); gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
     .access-fields input { width: 100%; min-width: 0; padding: 7px 9px; font: inherit; border-radius: 7px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
     .access-fields input:focus-visible { outline: 2px solid var(--accent); }
-    .direction-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 12px; }
-    .direction-options button { display: flex; align-items: center; text-align: left; gap: 12px; padding: 15px 17px; font-size: 14px; line-height: 1.3; font-weight: 600;
-      border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-    .direction-options button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--selected-line); }
-    .direction-options button:disabled:not([aria-pressed="true"]) { opacity: .55; }
-    .direction-options button > .icon { width: 22px; height: 22px; color: var(--muted); }
-    .direction-options button > span { min-width: 0; } .direction-options button strong,.shelf-copy strong { display: block; font-weight: 600; }
-    .direction-options button small,.shelf-copy small { display: block; color: var(--muted); font-size: 12px; font-weight: 450; margin-top: 4px; }
-    .direction-options button .radio { flex: none; margin-left: auto; display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid var(--muted); border-radius: 50%; }
-    .direction-options button[aria-pressed="true"] > .icon { color: var(--accent); }
-    .direction-options button[aria-pressed="true"] .radio { background: #5749c5; border-color: #5749c5; color: #fff; }
-    .direction-options button .radio .icon { width: 11px; height: 11px; stroke-width: 2.4; }
+    .shelf-copy strong { display: block; font-size: 14px; font-weight: 600; }
+    .shelf-copy small { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
+    .batch-card + .stage { margin-top: 16px; }
     .shelf-link { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 14px 18px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); gap: 12px; }
     .shelf-link > .icon { margin-left: auto; width: 16px; }
     .shelf-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--accent); background: var(--accent-soft); }
-    .shelf-copy strong { font-size: 14px; } .shelf-copy small { margin-top: 0; }
-    .photo-heading,.phone-section-title,.progress-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .photo-heading,.progress-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .hint { color: var(--muted); font-size: 13px; }
     .photo-grid,.sample-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 0; margin: 14px 0 20px; }
     .photo-card,.sample-grid button { min-width: 0; padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 13px; text-align: left; position: relative; }
@@ -187,14 +177,12 @@
     .samples { margin-top: 20px; }
     .samples p { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
     .samples .sample-grid { margin-bottom: 0; }
-    .phone-picker { padding: 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); }
-    .phone-picker p { color: var(--muted); }
     dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 20px; padding: 22px; max-width: min(460px,calc(100vw - 28px)); box-shadow: 0 20px 90px #10122655; }
     dialog::backdrop { background: #14152991; }
     .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .modal-head h2 { font-size: 20px; }
     .modal-head button { background: var(--canvas); color: var(--ink); border: 0; width: 36px; height: 36px; border-radius: 50%; }
-    .modal-content img { width: 100%; height: auto; max-height: 55vh; object-fit: contain; margin-top: 15px; border-radius: 12px; }
+    .modal-content > img { width: 100%; height: auto; max-height: 55vh; object-fit: contain; margin-top: 15px; border-radius: 12px; }
     .modal-content p,.modal-content ol { margin: 12px 0 0; color: var(--muted); }
     .modal-content li { margin: 7px 0; }
     .switch-label { color: var(--muted); font-size: 12px; }
@@ -232,12 +220,8 @@
       .photo-hero::after { background: linear-gradient(0deg,#17102bd9 0%,#17102ba8 30%,transparent 68%); }
       .photo-hero h3 { font-size: 31px; } .photo-hero p { max-width: 100%; font-size: 14px; margin: 10px 0 18px; }
       .samples { margin-top: 14px; }
-      .stage,.phone-panel,.phone-picker { padding: 20px; border-radius: 17px; }
-      .card-title { font-size: 16px; } .direction-options { gap: 6px; margin-top: 12px; }
-      .direction-options button { padding: 10px 9px; gap: 7px; }
-      .direction-options button > .icon { width: 17px; }
-      .direction-options button small { font-size: 11px; }
-      .direction-options button .radio { display: none; }
+      .stage,.phone-panel { padding: 20px; border-radius: 17px; }
+      .card-title { font-size: 16px; }
       .pair-stage { align-items: start; flex-direction: column; gap: 18px; }
       .pair-info { width: 100%; flex: none; }
       .pair-details { grid-column: 1 / -1; }
@@ -302,7 +286,7 @@
       </div>
       <nav id="mac-nav" class="device-nav" aria-label="Mac 导航" data-side="mac"></nav>
       <nav id="phone-nav" class="device-nav" aria-label="iPhone 导航" data-side="phone" hidden></nav>
-      <div class="local-device"><span class="local-icon" id="local-icon" aria-hidden="true"></span><div><strong id="local-device-name"></strong><span class="local-role" id="local-role"></span></div></div>
+      <div class="local-device"><span class="local-icon" id="local-icon" aria-hidden="true"></span><div><strong id="local-device-name"></strong></div></div>
     </aside>
     <main class="main">
       <header class="topline">
@@ -345,7 +329,6 @@
       phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'] }
     };
     const storageKey = 'memolight-demo-library-v1';
-    const preferredSenderKey = 'memolight-demo-preferred-sender-v1';
     const byId = (id) => document.getElementById(id);
     const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
     const image = (id) => `<img src="assets/${id}.jpg" alt="${photos[id].title}" width="504" height="504">`;
@@ -354,19 +337,17 @@
     const channels = { lan: '局域网', tailscale: 'Tailscale', relay: '公网中继' };
     const folders = { standard: 'Mac 备份文件夹', external: '外置磁盘 / Memolight' };
     const folderLibraries = { standard: new Set(), external: new Set() };
-    let folder = 'standard';
+    let folder = null;
     const preferencesKey = 'memolight-demo-settings-v1';
     const demoKey = 'a6'.repeat(32);
-    const savedSettings = { channel: 'lan', sender: 'phone', tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
+    const savedSettings = { channel: 'lan', tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
     let draft;
     let settingsMessage = '';
 
     try {
-      if (localStorage.getItem(preferredSenderKey) === 'mac') savedSettings.sender = 'mac';
       const preferences = JSON.parse(localStorage.getItem(preferencesKey));
-      if (preferences && Object.hasOwn(channels, preferences.channel) && Object.hasOwn(devices, preferences.sender)) {
+      if (preferences && Object.hasOwn(channels, preferences.channel)) {
         savedSettings.channel = preferences.channel;
-        savedSettings.sender = preferences.sender;
         for (const field of ['tailscaleHost', 'relayHost', 'port']) {
           if (typeof preferences[field] === 'string') savedSettings[field] = preferences[field];
         }
@@ -379,6 +360,7 @@
       const saved = JSON.parse(localStorage.getItem(storageKey));
       const records = (ids) => new Set(Array.isArray(ids) ? ids.filter(id => Object.hasOwn(photos, id)) : []);
       if (saved && Object.hasOwn(folders, saved.folder)) folder = saved.folder;
+      if (!folder && saved?.mac?.length) folder = 'standard';
       for (const key of Object.keys(folders)) {
         folderLibraries[key] = records(saved?.folders?.[key] ?? (key === folder ? saved?.mac : []));
       }
@@ -387,20 +369,23 @@
       // Browsers may disable local storage for files. The demo still works for this visit.
     }
 
-    library.mac = folderLibraries[folder];
+    if (folder) library.mac = folderLibraries[folder];
     const state = {
-      pairing: 'offline', approvals: new Set(), code: '', sender: savedSettings.sender, selected: new Set(), job: null,
+      pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set() }, job: null,
       channel: savedSettings.channel,
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
       tabs: { mac: 'work', phone: 'work' }
     };
+    let pickerDraft;
     let jobTimer;
     let copyFeedbackTimer;
-    const receiver = () => state.sender === 'phone' ? 'mac' : 'phone';
-    const sourceName = () => devices[state.sender].label;
-    const targetName = () => devices[receiver()].label;
+    const peer = (side) => side === 'phone' ? 'mac' : 'phone';
+    const receiver = () => peer(state.job.sender);
     const paired = () => state.pairing === 'paired';
     const working = () => state.job?.phase === 'running';
+    const busy = () => state.job?.phase === 'review' || working();
+    const needsFolder = () => paired() && state.job?.phase === 'review' && receiver() === 'mac' && !folder;
+    const folderLabel = () => folders[folder] ?? '尚未选择保存位置';
     const settingsLocked = () => state.pairing !== 'offline';
     const announce = (message) => { byId('announcement').textContent = message; };
 
@@ -445,26 +430,16 @@
       if (draft.channel === 'relay') fields = field('relayHost', '中继服务器', 'relay.example.org') +
         field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"') +
         field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'pattern="[A-Fa-f0-9]{64}" maxlength="64"');
-      const options = ['phone', 'mac'].map((side) => {
-        const selected = draft.sender === side;
-        const target = side === 'phone' ? 'mac' : 'phone';
-        return `<button type="button" data-action="direction" data-value="${side}" aria-pressed="${selected}"${disabled}>
-          ${icon(side)}<span><strong>${devices[side].label} → ${devices[target].label}</strong><small>${side === 'phone' ? '从 iPhone 相册发送' : '从 Finder 选择照片'}</small></span>
-          <span class="radio" aria-hidden="true">${selected ? icon('check') : ''}</span></button>`;
-      }).join('');
-      const pending = state.job?.phase === 'review' && receiver() === 'mac';
       return `<div class="settings-page">
-        ${locked ? '<div class="access-heading"><p class="hint">当前连接使用已保存的设置。结束配对后可修改。</p>' + (pending ? action('查看接收请求', 'tab', 'mac-work', 'secondary') : '') + '</div>' : ''}
+        ${locked ? '<p class="hint">当前连接使用已保存的设置。断开连接后可修改。</p>' : ''}
         <section class="access-card" aria-labelledby="access-label"><div class="access-heading"><h2 class="card-title" id="access-label">接入渠道</h2>
           <div class="access-options" role="group" aria-labelledby="access-label">${buttons}</div></div>
           ${fields ? '<div class="access-fields">' + fields + '</div><p class="hint" id="access-hint" role="status"></p>' : ''}</section>
-        <section class="access-card" aria-labelledby="direction-label"><h2 class="card-title" id="direction-label">备份方向</h2>
-          <div class="direction-options" role="group" aria-labelledby="direction-label">${options}</div></section>
         <div class="settings-actions">${action('保存设置', 'save-settings', '', 'primary', '', locked)}${action('放弃修改', 'discard-settings', '', 'secondary', '', locked)}
           <p id="settings-feedback" class="hint" role="status"></p></div>
         <section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
-          ${action('更改文件夹', 'choose-folder', '', 'secondary', 'folder', locked)}</div>
-          <p>${folders[folder]}</p><p class="hint">选择后立即生效。</p></section></div>`;
+          ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', locked)}</div>
+          <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section></div>`;
     }
 
     function settingsIssue(channel) {
@@ -510,14 +485,12 @@
     }
 
     function workspaceSummary() {
-      const location = receiver() === 'mac' ? folders[folder] : 'iPhone 应用内备份库';
       const channelLabels = Object.entries(channels).map(([key, label]) =>
         `<span${key === state.channel ? '' : ' aria-hidden="true"'}>${label}</span>`).join('');
       return `<section class="summary" aria-label="当前设置"><dl>
-        <div><dt>接入渠道</dt><dd class="channel-value">${channelLabels}</dd></div>
-        <div><dt>备份方向</dt><dd>${sourceName()} → ${targetName()}</dd></div></dl>
+        <div><dt>接入渠道</dt><dd class="channel-value">${channelLabels}</dd></div></dl>
         ${action('编辑设置', 'edit-settings', '', 'secondary')}
-        <p class="summary-location">${icon(receiver() === 'mac' ? 'folder' : 'phone')}<span>接收位置</span>${location}</p></section>`;
+        <p class="summary-location">${icon('folder')}<span>Mac 接收位置</span>${folderLabel()}</p></section>`;
     }
 
     function hero(heading, description, buttons) {
@@ -544,8 +517,8 @@
     function macPairingTicket(scanned) {
       const confirmed = state.approvals.has('mac');
       const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : (state.channel === 'lan' ? '等待 iPhone 扫码' : '等待 iPhone 连接');
-      const description = scanned ? `接入渠道 · ${channels[state.channel]}　${sourceName()} → ${targetName()}。`
-        : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">iPhone 演示</button> 中模拟扫码，然后在两端确认备份方向。';
+      const description = scanned ? `通过${channels[state.channel]}连接 iPhone。两端确认后，都可以选择照片发送。`
+        : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">iPhone 演示</button> 中模拟扫码，然后在两端确认配对。';
       const buttons = scanned ? (confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'primary', 'arrow')
         : action('确认配对', 'pair', 'mac', 'primary', 'check'))
         : action('复制配对码', 'copy-code', '', 'pair-copy', 'copy') + action('取消配对', 'cancel-code', '', 'secondary');
@@ -569,50 +542,62 @@
       let content = hero('连接你的 Mac', '扫描或粘贴 Mac 生成的配对码，自动识别接入渠道。',
         action('前往 Mac 生成配对码', 'jump', 'mac-code', 'primary', 'arrow'));
       if (state.pairing === 'code') {
-        content = hero('扫描配对码', 'Mac 已生成配对码。模拟扫码后，在两端确认本次备份方向。',
+        content = hero('扫描配对码', 'Mac 已生成配对码。模拟扫码后，在两端确认配对。',
           action('模拟扫码', 'scan', '', 'primary', 'scan'));
       }
       if (state.pairing === 'scanned') {
         const confirmed = state.approvals.has('phone');
         content = phonePanel(confirmed ? '等待 Mac 确认' : '确认配对',
-          `接入渠道 · ${channels[state.channel]}<br>${sourceName()} → ${targetName()}`, 'pair',
+          `通过${channels[state.channel]}连接 Mac。两端确认后，都可以选择照片发送。`, 'pair',
           confirmed ? action('前往 Mac 确认', 'jump', 'mac-pair', 'secondary', 'arrow')
             : action('确认配对', 'pair', 'phone', 'primary', 'check'));
       }
       return content + samplePreview();
     }
 
-    function photoCards(ids, selecting) {
+    function photoCards(ids, selected) {
       return `<div class="photo-grid">${ids.map((id) => {
         const photo = photos[id];
-        const picked = selecting && state.selected.has(id);
-        return `<button class="photo-card" type="button" data-action="${selecting ? 'select' : 'preview'}" data-value="${id}" aria-label="${selecting ? '选择' : '预览'}${photo.title}，${photo.name}"${selecting ? ` aria-pressed="${picked}"` : ''}>
+        const picked = selected?.has(id);
+        return `<button class="photo-card" type="button" data-action="${selected ? 'select' : 'preview'}" data-value="${id}" aria-label="${selected ? '选择' : '预览'}${photo.title}，${photo.name}"${selected ? ` aria-pressed="${picked}"` : ''}>
             <span class="thumb">${image(id)}</span>
-            <span class="filename">${photo.name}</span>${selecting ? '' : `<span class="filesize">${photo.size.toFixed(1)} MB</span>`}
-            ${selecting ? `<span class="photo-check" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}
+            <span class="filename">${photo.name}</span>${selected ? '' : `<span class="filesize">${photo.size.toFixed(1)} MB</span>`}
+            ${selected ? `<span class="photo-check" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}
           </button>`;
       }).join('')}</div>`;
     }
 
     function photoPicker(side) {
-      const ids = devices[side].assets;
-      const size = [...state.selected].reduce((sum, id) => sum + photos[id].size, 0).toFixed(1);
-      const selectAll = action(state.selected.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
-      const send = action(`发送到 ${targetName()}`, 'review', '', 'primary', 'arrow', !state.selected.size);
-      const status = state.selected.size ? `已选 ${state.selected.size} 张 · ${size} MB` : '请选择要备份的照片';
-      const selection = side === 'mac'
-        ? `<div class="photo-heading"><div><h3>选择 Finder 图片</h3><p>从样张中手动选择这一批静态照片。</p></div>${selectAll}</div>`
-        : `<div class="phone-section-title"><h3>选择照片</h3>${selectAll}</div><p>从演示相册中手动多选。</p>`;
-      const notice = state.job?.phase === 'declined' ? '<p>接收端已拒绝本批。可以调整选择或重新发送。</p>' : '';
-      return `${notice}${selection}${photoCards(ids, true)}<div class="${side === 'mac' ? 'action-row' : 'result'}">${send} <span class="hint">${status}</span></div>`;
+      const selected = state.selected[side];
+      const recipient = devices[peer(side)].label;
+      const heading = selected.size ? `已选 ${selected.size} 张照片` : '选择要备份的照片';
+      const detail = selected.size ? `发送后，请在 ${recipient} 确认接收。` : `可以发送给 ${recipient}，也可以接收对方发送的照片。`;
+      const choose = action(selected.size ? '重新选择' : '选择照片', 'choose-photos', '',
+        selected.size ? 'secondary' : 'primary', 'photos');
+      const send = selected.size ? action(`发送到 ${recipient}`, 'review', '', 'primary', 'arrow') : '';
+      return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>${detail}</p>
+        ${selected.size ? photoCards([...selected]) : ''}<div class="action-row">${send}${choose}</div></div>`;
     }
 
+    function showPicker(side) {
+      pickerDraft = new Set(state.selected[side]);
+      showModal('选择照片', '');
+      renderPicker(side);
+    }
+
+    function renderPicker(side) {
+      const ids = devices[side].assets;
+      const selectAll = action(pickerDraft.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
+      byId('modal-content').innerHTML = `<div class="photo-heading"><p>${side === 'mac' ? 'Finder 演示样张' : 'iPhone 演示相册'}</p>${selectAll}</div>
+        ${photoCards(ids, pickerDraft)}<div class="action-row">${action('完成', 'apply-selection', '', 'primary')}
+        ${action('取消', 'dismiss-picker', '', 'secondary')}<span role="status" class="hint">已选 ${pickerDraft.size} 张照片</span></div>`;
+    }
 
     function libraryView(side) {
       const ids = [...library[side]];
-      const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids, false)}`
+      const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids)}`
         : `<div class="empty"><div>${icon('photos')}<strong>备份库还是空的</strong><span>备份完成的照片会出现在这里。</span></div></div>`;
-      const storage = side === 'mac' ? folders[folder] : 'iPhone 应用内备份库';
+      const storage = side === 'mac' ? folderLabel() : 'iPhone 应用内备份库';
       return `<div class="library-view">${photos}<div class="shelf-link">
         <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
     }
@@ -623,62 +608,57 @@
     }
 
     function receiveActions(side) {
-      return action('确认接收', 'accept', side, 'primary', 'arrow') +
-        action('拒绝本批', 'decline', side, 'text-button');
+      const primary = needsFolder() ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder')
+        : action('确认接收', 'accept', side, 'primary', 'arrow');
+      return primary + action('拒绝本批', 'decline', side, 'secondary');
     }
 
-    function replayActions(side) {
-      const retry = state.job.phase === 'interrupted';
-      if (state.sender !== side) {
-        return action(`前往 ${sourceName()}${retry ? ' 重试' : ' 重发'}`, 'jump', `${state.sender}-retry`, 'secondary', 'arrow');
-      }
-      return retry ? action('重试这一批', 'replay', '', 'primary', 'arrow')
-        : action('再选一批', 'new-job', '', 'primary', 'photos') + action('重发同一批', 'replay', '', 'secondary');
-    }
-
-    function interruptActions() {
-      return action('模拟断网', 'interrupt', '', 'secondary', 'wifi') + action('模拟确认丢失', 'interrupt', 'ack', 'text-button');
-    }
-
-    function macJob() {
+    function batchWorkspace(side) {
       const job = state.job;
-      if (job?.phase === 'review') {
-        return `<div class="stage">${titleIcon('folder')}<h3>${sourceName()} → ${targetName()}</h3><p>这一批共 ${job.ids.length} 张照片。请在接收端确认本次单向备份。</p><div class="action-row">${receiver() === 'mac'
-          ? receiveActions('mac')
-          : action('前往 iPhone 确认', 'jump', 'phone-accept', 'primary', 'arrow')}${state.sender === 'mac' ? action('返回选照片', 'cancel-review', '', 'text-button') : ''}</div></div>`;
+      if (!job) return photoPicker(side);
+      const sender = devices[job.sender].label;
+      const target = devices[receiver()].label;
+      const sending = job.sender === side;
+      const card = (heading, detail, body) => `<section class="stage batch-card"><h3>${heading}</h3><p>${detail}</p>${body}</section>`;
+      let summary;
+      switch (job.phase) {
+        case 'review': {
+          const actions = sending
+            ? action(`前往 ${target} 确认`, 'jump', receiver() + '-accept', 'primary', 'arrow')
+            : receiveActions(side);
+          const details = needsFolder() ? '先选择 Mac 接收文件夹，再确认接收。' : `这批照片来自 ${sender}，接收后将保存到本机备份库。`;
+          return card(sending ? '等待接收端确认' : `确认接收 ${job.ids.length} 张照片`,
+            sending ? `已提交 ${job.ids.length} 张照片，请在 ${target} 上确认接收。` : details,
+            `<div class="action-row">${actions}</div>`);
+        }
+        case 'running':
+          return card(sending ? '正在发送照片' : '正在接收照片',
+            `${sender} → ${target} · ${photos[job.ids[job.index]].name}`,
+            `<div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>
+            ${resultStats()}<div class="action-row">${action('模拟断网', 'interrupt', '', 'secondary', 'wifi')}${action('模拟确认丢失', 'interrupt', 'ack', 'text-button')}</div>`);
+        case 'done': {
+          const actions = sending
+            ? action('继续选择照片', 'choose-photos', '', 'primary', 'photos') + action('重发同一批', 'replay', '', 'secondary')
+            : action('打开备份库', 'open-receiver', '', 'secondary', 'folder');
+          summary = card('备份完成', `${sender} → ${target} · 已处理 ${job.ids.length} 张照片。`, resultStats() +
+            `<div class="action-row">${actions}</div>`);
+          if (sending) return summary;
+          break;
+        }
+        case 'interrupted': {
+          const actions = sending ? action('重试这一批', 'replay', '', 'primary', 'arrow')
+            + action('重新选择', 'choose-photos', '', 'secondary') : '';
+          summary = card('连接已恢复', job.lostAck ? '连接中断前，接收端已保存照片。重试时会跳过已备份的副本。'
+            : '已完成的照片已保留。', resultStats() + `<div class="action-row">${actions}</div>`);
+          if (sending) return summary;
+          break;
+        }
+        case 'declined':
+          summary = card('已拒绝本批照片', sending ? `${target} 已拒绝接收。可以调整选择或重新发送。` : '你可以选择本机照片发送给对方。', '');
+          break;
       }
-      if (working()) {
-        const name = photos[job.ids[job.index]].name;
-        return `<div class="stage"><h3>正在备份照片</h3><p>${sourceName()} → ${targetName()} · ${name}</p><div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>${resultStats()}<div class="action-row">${interruptActions()}</div></div>`;
-      }
-      if (job?.phase === 'interrupted') {
-        return `<div class="stage">${titleIcon('pair')}<h3>连接恢复，可以重试</h3><p>${job.lostAck ? '接收端已保存当时传输的照片，但发送端没有收到确认。' : '未传完的照片会从头传输，接收端已有的照片会自动跳过。'}</p>${resultStats()}<div class="action-row">${replayActions('mac')}${action('查看接收端备份库', 'open-receiver', '', 'text-button')}</div></div>`;
-      }
-      if (job?.phase === 'done') {
-        return `<div class="stage">${titleIcon('check')}<h3>备份完成</h3><p>${sourceName()} → ${targetName()} · ${job.ids.length} 张照片已处理。</p>${resultStats()}<div class="action-row">${action('查看接收端备份库', 'open-receiver', '', state.sender === 'mac' ? 'secondary' : 'primary', 'arrow')}${replayActions('mac')}</div></div>`;
-      }
-      if (state.sender === 'mac') return `<div class="stage">${photoPicker('mac')}</div>`;
-      return `<div class="stage">${titleIcon('photos')}<h3>在 iPhone 选照片</h3><p>Mac 将接收这一批照片。选好后，在 iPhone 点击发送，再回到 Mac 确认接收。</p><div class="action-row">${action('前往 iPhone 选照片', 'jump', 'phone-photos', 'primary', 'arrow')}</div></div>`;
+      return summary + photoPicker(side);
     }
-
-    function phoneJob() {
-      const job = state.job;
-      if (job?.phase === 'review') {
-        return receiver() === 'phone'
-          ? phonePanel('确认接收照片', `Mac 将发送 ${job.ids.length} 张照片。照片保存到应用内备份库。`, 'folder', receiveActions('phone'))
-          : phonePanel('等待 Mac 确认', `已准备发送 ${job.ids.length} 张照片。`, 'pair',
-            action('前往 Mac 确认', 'jump', 'mac-accept', 'secondary', 'arrow') + action('返回选照片', 'cancel-review', '', 'text-button'));
-      }
-      if (working()) return `<div class="stage"><h3>${state.sender === 'phone' ? '正在发送' : '正在接收'}</h3>
-        <div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>
-        ${resultStats()}<div class="action-row">${interruptActions()}</div></div>`;
-      if (job?.phase === 'interrupted') return phonePanel('连接已恢复', `可以从 ${sourceName()} 重试这一批照片。`, 'pair', replayActions('phone'));
-      if (job?.phase === 'done') return phonePanel('备份完成', `新增 ${job.added} 张，已备份 ${job.skipped} 张。照片原件保留在发送端。`, 'check',
-        receiver() === 'phone' ? action('打开 iPhone 备份库', 'open-receiver', '', 'secondary', 'folder') : replayActions('phone'));
-      if (state.sender === 'phone') return `<div class="phone-picker">${photoPicker('phone')}</div>`;
-      return phonePanel('等待 Mac 发送', '在 Mac 选好照片，然后在这里确认接收。', 'photos') + samplePreview();
-    }
-
 
     function render() {
       const active = document.activeElement;
@@ -693,8 +673,7 @@
       byId('connection-label').textContent = { offline: '设备未配对', code: state.channel === 'lan' ? '等待扫码' : '等待连接', scanned: '等待确认配对', paired: '设备已配对 · ' + channels[state.channel] }[state.pairing];
       const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
       byId('local-icon').innerHTML = icon(side);
-      byId('local-device-name').textContent = onMac ? '本机 Mac' : '本机 iPhone';
-      byId('local-role').textContent = state.sender === side ? '发送端' : '接收端';
+      byId('local-device-name').textContent = onMac ? '此 Mac' : '此 iPhone';
       for (const button of document.querySelectorAll('[data-action="device"]')) {
         button.setAttribute('aria-pressed', String(button.dataset.value === side));
       }
@@ -704,12 +683,14 @@
       byId('phone-body').hidden = onMac;
       byId('mac-nav').innerHTML = renderNav('mac');
       byId('phone-nav').innerHTML = renderNav('phone');
-      byId('mac-content').innerHTML = state.tabs.mac === 'library' ? libraryView('mac')
-        : state.tabs.mac === 'settings' ? settingsPage() : workspaceSummary() + (paired() ? macJob() + disconnect : macPairing());
+      const pending = state.tabs.mac !== 'work' && state.job?.phase === 'review' && receiver() === 'mac'
+        ? `<div class="pending-request">${action('查看接收请求', 'jump', 'mac-accept', 'primary')}</div>` : '';
+      byId('mac-content').innerHTML = pending + (state.tabs.mac === 'library' ? libraryView('mac')
+        : state.tabs.mac === 'settings' ? settingsPage() : workspaceSummary() + (paired() ? batchWorkspace('mac') + disconnect : macPairing()));
       for (const input of document.querySelectorAll('[data-setting]')) input.value = draft[input.dataset.setting];
       checkAccessSettings();
       byId('phone-body').innerHTML = state.tabs.phone === 'library' ? libraryView('phone')
-        : paired() ? phoneJob() + disconnect : phonePairing();
+        : paired() ? batchWorkspace('phone') + disconnect : phonePairing();
       if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
           !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
@@ -768,11 +749,10 @@
       }, 2000);
     }
 
-    function openReview(ids) {
-      state.job = { ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
-      if (state.tabs.mac !== 'settings') state.tabs.mac = 'work';
+    function openReview(side, ids) {
+      state.job = { sender: side, ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
       state.tabs.phone = 'work';
-      announce(`请在 ${targetName()} 确认接收。`);
+      announce(`请在 ${devices[receiver()].label} 确认接收。`);
     }
 
     function persistLibrary() {
@@ -807,7 +787,7 @@
       render();
       if (job.phase === 'done' && hadProgressFocus) {
         const pane = state.device === 'mac' ? '#mac-content' : '#phone-body';
-        const next = state.device === receiver() ? 'open-receiver' : 'new-job';
+        const next = state.device === receiver() ? 'open-receiver' : 'replay';
         focusControl(`${pane} [data-action="${next}"]`);
       }
     }
@@ -835,11 +815,8 @@
       'phone-scan': ['phone', '[data-action="scan"]'],
       'phone-pair': ['phone', '[data-action="pair"][data-value="phone"]'],
       'mac-pair': ['mac', '[data-action="pair"][data-value="mac"]'],
-      'phone-photos': ['phone', '#phone-body [data-action="select"]'],
       'phone-accept': ['phone', '[data-action="accept"][data-value="phone"]'],
-      'mac-accept': ['mac', '[data-action="accept"][data-value="mac"]'],
-      'mac-retry': ['mac', '#mac-content [data-action="replay"]'],
-      'phone-retry': ['phone', '#phone-body [data-action="replay"]']
+      'mac-accept': ['mac', '[data-action="accept"][data-value="mac"]']
     };
 
     function showModal(title, content) {
@@ -865,10 +842,12 @@
       if (!button || button.disabled) return;
       const name = button.dataset.action;
       const value = button.dataset.value ?? '';
+      const side = state.device;
+      const pane = side === 'mac' ? '#mac-content' : '#phone-body';
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 的设置页保存接入渠道和备份方向，返回工作台生成配对码，在 iPhone 模拟扫码，再在两端核对方向并确认配对。</li><li>在发送端选择样张，点击发送，并在接收端确认本次备份。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>每次备份只有一个方向，源照片始终可选。</p>');
+          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 的设置页保存接入渠道，返回工作台生成配对码，在 iPhone 模拟扫码，再在两端确认配对。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -886,11 +865,6 @@
           draft.channel = value;
           settingsMessage = '';
           break;
-        case 'direction':
-          if (!draft || settingsLocked() || !Object.hasOwn(devices, value)) return;
-          draft.sender = value;
-          settingsMessage = '';
-          break;
         case 'discard-settings':
           if (settingsLocked()) return;
           draft = { ...savedSettings };
@@ -898,9 +872,9 @@
           break;
         case 'save-settings': {
           if (!draft || settingsLocked() || button.disabled) return;
-          const { channel, sender } = draft;
+          const { channel } = draft;
           const profiles = editedProfiles();
-          const next = { ...savedSettings, channel, sender };
+          const next = { ...savedSettings, channel };
           if (profiles.includes('tailscale')) next.tailscaleHost = draft.tailscaleHost.trim().toLowerCase();
           if (profiles.includes('relay')) {
             next.relayHost = draft.relayHost.trim().toLowerCase();
@@ -913,25 +887,23 @@
           catch { settingsMessage = '浏览器无法保存设置，请检查本地存储。'; break; }
           Object.assign(savedSettings, next);
           draft = { ...savedSettings };
-          if (state.sender !== sender) { state.selected.clear(); state.job = null; }
-          state.sender = sender;
           state.channel = channel;
           settingsMessage = '设置已保存。';
           break;
         }
         case 'choose-folder':
-          if (settingsLocked()) return;
+          if (side !== 'mac' || (settingsLocked() && !needsFolder())) return;
           showModal('选择演示文件夹', '<div class="folder-choices">' + Object.entries(folders).map(([key, title]) =>
             action(title, 'set-folder', key, 'secondary', 'folder')).join('') + '</div>');
           return;
         case 'set-folder':
-          if (settingsLocked() || !Object.hasOwn(folders, value)) return;
+          if (side !== 'mac' || (settingsLocked() && !needsFolder()) || !Object.hasOwn(folders, value)) return;
           folder = value;
           library.mac = folderLibraries[folder];
           persistLibrary();
           modal.close();
           announce('已更改 Mac 接收文件夹。');
-          focus = '[data-action="choose-folder"]';
+          focus = state.tabs.mac === 'settings' ? '[data-action="choose-folder"]' : '#mac-content [data-action="accept"]';
           break;
         case 'tab': {
           const [side, tab] = value.split('-');
@@ -962,64 +934,77 @@
           const [side, selector] = jumpTargets[value];
           state.device = side;
           state.tabs[side] = 'work';
-          focus = selector;
+          focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]' : selector;
           break;
         }
         case 'scan':
           if (state.pairing !== 'code') return;
           state.pairing = 'scanned';
           state.tabs.mac = 'work';
-          announce('模拟扫码完成，请在两端核对方向并确认配对。');
+          announce('模拟扫码完成，请在两端确认配对。');
           focus = '[data-action="pair"][data-value="phone"]';
           break;
         case 'pair':
           if (state.pairing !== 'scanned') return;
           state.approvals.add(value);
           if (state.approvals.size < 2) {
-            const peer = value === 'phone' ? 'mac' : 'phone';
-            announce(`请在 ${devices[peer].label} 确认配对。`);
-            focus = `[data-action="pair"][data-value="${peer}"]`;
+            const other = peer(value);
+            announce(`请在 ${devices[other].label} 确认配对。`);
+            focus = `[data-action="pair"][data-value="${other}"]`;
             break;
           }
           state.pairing = 'paired';
-          state.device = state.sender;
           state.code = '';
-          announce('设备已配对。');
-          focus = state.job?.phase === 'interrupted' ? '[data-action="replay"]'
-            : state.sender === 'phone' ? '#phone-body [data-action="select"]' : '#mac-content [data-action="select"]';
+          announce('设备已配对。两台设备都可以发送照片。');
+          focus = `${pane} [data-action="choose-photos"]`;
           break;
+        case 'choose-photos':
+          if (!paired() || busy()) return;
+          showPicker(side);
+          return;
         case 'select':
-          if (state.selected.has(value)) state.selected.delete(value);
-          else state.selected.add(value);
-          announce(`已选 ${state.selected.size} 张照片。`);
-          break;
+          if (!pickerDraft || !modal.open || !devices[side].assets.includes(value)) return;
+          if (pickerDraft.has(value)) pickerDraft.delete(value);
+          else pickerDraft.add(value);
+          renderPicker(side);
+          focusControl(`#modal [data-action="select"][data-value="${value}"]`);
+          return;
         case 'select-all': {
-          const ids = devices[state.sender].assets;
-          state.selected = state.selected.size === ids.length ? new Set() : new Set(ids);
-          announce(`已选 ${state.selected.size} 张照片。`);
+          if (!pickerDraft || !modal.open) return;
+          const ids = devices[side].assets;
+          pickerDraft = pickerDraft.size === ids.length ? new Set() : new Set(ids);
+          renderPicker(side);
+          focusControl('#modal [data-action="select-all"]');
+          return;
+        }
+        case 'dismiss-picker':
+        case 'apply-selection':
+          if (!pickerDraft || !modal.open) return;
+          if (name === 'apply-selection') {
+            state.selected[side] = pickerDraft;
+            if (state.job?.sender === side) state.job = null;
+          }
+          modal.close();
+          focus = `${pane} [data-action="${state.selected[side].size ? 'review' : 'choose-photos'}"]`;
+          break;
+        case 'replay':
+        case 'review': {
+          if (!paired() || busy()) return;
+          if (name === 'replay' && (state.job?.sender !== side || !['done', 'interrupted'].includes(state.job.phase))) return;
+          const ids = name === 'replay' ? state.job.ids : [...state.selected[side]];
+          if (!ids.length) return;
+          openReview(side, ids);
+          focus = `${pane} [data-action="jump"]`;
           break;
         }
-        case 'replay':
-        case 'review':
-          openReview(name === 'replay' ? state.job.ids : state.selected);
-          focus = receiver() === 'mac' && state.tabs.mac === 'settings' ? '#mac-content [data-action="tab"][data-value="mac-work"]'
-            : `[data-action="accept"][data-value="${receiver()}"]`;
-          break;
-        case 'cancel-review':
-        case 'new-job':
-          if (name === 'new-job') state.selected.clear();
-          state.job = null;
-          setWorkTabs();
-          focus = state.sender === 'phone' ? '#phone-body [data-action="select"]' : '#mac-content [data-action="select"]';
-          break;
         case 'decline':
-          if (!paired() || state.job?.phase !== 'review' || value !== receiver()) return;
+          if (!paired() || state.job?.phase !== 'review' || value !== receiver() || side !== receiver()) return;
           state.job.phase = 'declined';
           announce('接收端已拒绝本批。已保留选片。');
-          focus = '[data-action="review"]';
+          focus = `${pane} [data-action="choose-photos"]`;
           break;
         case 'accept':
-          if (!paired() || state.job?.phase !== 'review' || value !== receiver()) return;
+          if (!paired() || state.job?.phase !== 'review' || value !== receiver() || side !== receiver() || needsFolder()) return;
           state.job.phase = 'running';
           announce('开始备份。');
           schedule();
@@ -1027,7 +1012,7 @@
           break;
         case 'interrupt':
           interrupt(value === 'ack');
-          focus = '[data-action="make-code"]';
+          focus = side === 'mac' ? '[data-action="make-code"]' : '[data-action="jump"][data-value="mac-code"]';
           break;
         case 'disconnect':
           if (!paired()) return;
@@ -1035,6 +1020,7 @@
           else {
             state.pairing = 'offline';
             if (state.job?.phase === 'review') state.job.phase = 'interrupted';
+            else state.job = null;
             setWorkTabs();
           }
           state.approvals.clear();
@@ -1061,6 +1047,7 @@
       document.querySelector(`#mac-nav [data-value="mac-${tab}"]`).click();
     });
 
+    modal.addEventListener('close', () => { if (!modal.open) pickerDraft = undefined; });
     modal.addEventListener('click', (event) => {
       if (event.target !== modal) return;
       const bounds = modal.getBoundingClientRect();

@@ -3,7 +3,7 @@ import Network
 
 extension LANSession {
     /// Verifies the invitation's TLS pin and pairs with its advertised Mac.
-    /// Both devices must approve the direction before either can transfer a batch.
+    /// Once both peers are ready, either can offer a batch.
     public static func connect(invitation: LANInvitation) async throws -> LANSession {
         try await connect(invitation: invitation, relayTrustAnchor: nil)
     }
@@ -42,23 +42,28 @@ extension LANSession {
         try invitation.checkExpiry()
         let wire = LANWire(NWConnection(to: endpoint, using: LANWire.clientParameters(fingerprint: invitation.fingerprint)))
         do {
-            let direction = try await before(LANWire.pairingTimeout) {
+            try await before(LANWire.pairingTimeout) {
                 try await wire.start()
                 try await wire.send(.hello(version: version, token: invitation.token))
-                switch try await wire.receiveControl() {
-                case .accepted(let peerVersion, let direction):
-                    guard peerVersion == LANWire.version else { throw LANError.incompatibleVersion }
-                    return direction
-                case .incompatibleVersion: throw LANError.incompatibleVersion
-                case .rejectedInvitation: throw LANError.authenticationFailed
-                case .expiredInvitation: throw LANError.invitationExpired
-                default: throw LANError.invalidMessage
-                }
+                try await wire.receiveControl().checkPairingAcceptance()
             }
-            return await make(wire: wire, direction: direction, isMac: false, tunnel: tunnel)
+            return await make(wire: wire, tunnel: tunnel)
         } catch {
             wire.cancel()
             throw error
+        }
+    }
+}
+
+extension LANMessage {
+    func checkPairingAcceptance() throws {
+        switch self {
+        case .accepted(let version):
+            guard version == LANWire.version else { throw LANError.incompatibleVersion }
+        case .incompatibleVersion: throw LANError.incompatibleVersion
+        case .rejectedInvitation: throw LANError.authenticationFailed
+        case .expiredInvitation: throw LANError.invitationExpired
+        default: throw LANError.invalidMessage
         }
     }
 }

@@ -6,7 +6,6 @@ import Network
 actor PairingListener {
     private let invitation: LANInvitation
     private let listener: NWListener
-    private let direction: BackupDirection
     private var tunnel: RelayTunnel?
     private var candidates: [UUID: Task<Void, Never>] = [:]
     private var expiry: Task<Void, Never>?
@@ -16,10 +15,9 @@ actor PairingListener {
     private var waiting: CheckedContinuation<LANSession, any Error>?
     private var result: Result<LANSession, any Error>?
 
-    init(invitation: LANInvitation, listener: NWListener, direction: BackupDirection) {
+    init(invitation: LANInvitation, listener: NWListener) {
         self.invitation = invitation
         self.listener = listener
-        self.direction = direction
     }
 
     deinit {
@@ -166,9 +164,9 @@ actor PairingListener {
         consumed = true
         expiry?.cancel()
         do {
-            try await wire.send(.accepted(version: version, direction: direction))
+            try await wire.send(.accepted(version: version))
             try Task.checkCancellation()
-            let session = await LANSession.make(wire: wire, direction: direction, isMac: true, tunnel: tunnel)
+            let session = await LANSession.make(wire: wire, tunnel: tunnel)
             guard !stopped else {
                 await session.disconnect()
                 throw CancellationError()
