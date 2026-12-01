@@ -21,7 +21,7 @@ Sources/
   BackupSources/   文件来源与可重复读取的临时快照
   BackupStorage/   仓储事务、磁盘布局和图像检测
   BackupLAN/       Pairing、Session 和 Transport
-Tests/            按上述四个 SwiftPM 模块组织
+Tests/            共享模块单测、App 会话状态测试、跨模块回环集成测试
 ```
 
 `BackupCore` 只持有快照读取和清理契约。现有 `FilePhotoSource` 调用者改为导入 `BackupSources`，用 `PhotoSource` 或 `BackupReceiver` 扩展备份流程的调用者仍在核心模块上工作。局域网和存储共享 `PhotoDescriptor` 的校验，避免对同一个摘要、文件长度或展示名得出不同结果。
@@ -36,5 +36,7 @@ Tests/            按上述四个 SwiftPM 模块组织
 | `BackupSourcesTests` | 快照字节、原文件保留、读取器与临时快照的生命周期 |
 | `BackupStorageTests` | v1 旧记录、并发初始化和去重、同名异内容、损坏副本、超限元数据 |
 | `BackupLANTests` | QR v1 与协议 v2 编码、双向已批准会话、无效照片描述拒绝与下一帧、截断与断线 |
+| `BackupAppModelTests` | 通过实际会话触发等待接收确认时断线、旧来源迟到和重新配对，检查新批次的进度与选片 |
+| `BackupIntegrationTests` | 在两个方向组合文件来源、备份编排、TLS 和磁盘库。落盘后、回执前断线，重开同一库并重新配对，验证第一份副本和下一张原件的字节 |
 
 Bonjour 与钥匙串用例使用真实的本机系统能力。模拟器和真机目标的构建证明代码可编译；跨设备扫码、系统权限与实际传输需要设备验收。 [技术选型与验证命令](technology.md)
