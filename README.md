@@ -17,6 +17,24 @@
 
 最低版本为 macOS 14 和 iOS 17。构建依赖需要 Swift 6.2 或更新工具链。首版支持 JPEG、HEIC 和 PNG 静态照片。Mac 的备份在选定目录下的 `Memolight` 文件夹，iPhone 的备份在应用内，可查看并通过系统分享导出。
 
+## 打包
+
+在装有 Xcode 的 Mac 上运行。两个脚本都支持可选的输出目录参数，每次运行创建独立的产物目录。
+
+```bash
+# macOS 通用版归档与 ZIP
+./scripts/package-macos.sh
+
+# iOS 未签名设备归档
+./scripts/package-ios.sh
+
+# iOS 签名归档与 IPA，替换成自己的团队 ID
+MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
+```
+
+- **macOS**。输出在 `dist/macos/`。默认临时签名适用于本地验证。`MEMOLIGHT_MAC_SIGN_IDENTITY` 可指定钥匙串中的 Developer ID Application 身份。向其他用户分发时，另行完成 Apple 公证。 [Apple 的 Mac 打包说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+- **iOS**。输出在 `dist/ios/`。未签名归档用于检查构建，真机安装需要签名。签名导出默认是 `debugging`，可用 `MEMOLIGHT_IOS_EXPORT_METHOD` 选择 `release-testing` 或 `app-store-connect`。需要由 Xcode 更新签名资源时，可在登录开发者账号后设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。所有 IPA 导出都保存在本地。 [Apple 的设备分发说明](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
+
 ## 代码结构
 
 - `BackupCore` 定义 `PhotoSource`、`PhotoBody` 和 `BackupReceiver`，编排按照片校验与备份。

@@ -1,6 +1,7 @@
 # SwiftPM and Xcode build products
 .build/
 DerivedData/
+/dist/
 *.xcarchive/
 *.ipa
 *.dSYM/
