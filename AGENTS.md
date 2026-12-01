@@ -1,6 +1,6 @@
 # Memolight 工程约束
 
-适用于整个仓库。先读 [当前架构](docs/architecture.md)、[技术选型](docs/technology.md)、[设计规范](docs/design-guidelines.md) 和 [语言规范](docs/language-guidelines.md) 中与任务相关的部分。`docs/superpowers/` 保留历史设计和实施过程。
+适用于整个仓库。先读 [当前架构](docs/architecture.md)、[技术选型](docs/technology.md)、[设计规范](docs/design-guidelines.md) 和 [语言规范](docs/language-guidelines.md) 中与任务相关的部分。早期设计草案和已完成的实施计划可从 Git 历史查阅。
 
 ## 产品行为
 
@@ -20,6 +20,7 @@
 ## 修改与验证
 
 - UI 变更核对交互原型及两个原生目标。文案遵循业务词汇表，技术错误通过稳定用户文案呈现。
+- 本地启动 Mac 端时，核对目标 `Memolight.app` 的完整路径与前台进程路径一致，并按当前连接状态检查工作台的实际控件。首次未配对时应有「生成配对码」。
 - 公共接口或依赖变更时更新对应工程文档和锁文件。协议和存储变更同时检查旧版本行为与回退方式。
 - 共享逻辑改动运行 `swift test`。网络协议和配对改动验证双向会话、拒绝、重试及失败后的结果一致性。原生 UI、权限或工程设置改动构建 Mac 和 iOS 两个 scheme。
 - 验证记录区分自动化测试、本机构建、模拟器运行和真机联调。缺少设备、权限或签名时说明未覆盖的路径。

@@ -1,6 +1,6 @@
 # Memolight（光影拾记）架构
 
-本文描述当前原生实现。 [首版产品设计](superpowers/specs/2026-12-01-memolight-local-backup-design.md) · [参考架构与重构决策](architecture-comparison.md)
+Mac 和 iPhone 使用同一份备份流程，分别从 Finder 文件与系统相册读取原件。[参考架构与重构决策](architecture-comparison.md)
 
 ## 模块与依赖
 

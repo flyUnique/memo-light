@@ -15,11 +15,11 @@ Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPho
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
 2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
 3. 将设备连到同一局域网。在 Mac 选择备份方向，iPhone 扫描配对码，两端确认方向。
-4. Mac 接收前选择一个本地目录。发送端选好照片并提交本批，接收端确认张数后开始传输。中断后重新配对，发送端可对同一批照片重试。
+4. Mac 接收前选择一个本地目录。发送端选好照片并提交本批，接收端确认张数后开始传输。传输期间请保持两端应用打开。中断后重新配对，发送端可对同一批照片重试。
 
-逐批确认使用新版局域网协议，Mac 与 iPhone 需要同时更新到这一版。
+在本机体验发行版时，打开本次打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「备份方向」和「生成配对码」。两端均使用局域网协议 v2 完成逐批确认。
 
-最低版本为 macOS 14 和 iOS 17。构建依赖需要 Swift 6.2 或更新工具链。首版支持 JPEG、HEIC 和 PNG 静态照片。Mac 的备份在选定目录下的 `Memolight` 文件夹，iPhone 的备份在应用内，可查看并通过系统分享导出。
+最低版本为 macOS 14 和 iOS 17。构建依赖需要 Swift 6.2 或更新工具链。首版支持 JPEG、HEIC 和 PNG 静态照片。Mac 的备份在选定目录下的 `Memolight` 文件夹。iPhone 的备份在应用内，可通过系统分享导出。删除 iPhone 应用会同时移除其本地备份库。
 
 ## 打包
 
@@ -47,7 +47,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 - `BackupLAN` 封装局域网发现、配对和传输。
 - `Apps` 按入口、备份状态、展示和平台适配组织两个原生目标。
 
-在项目根目录运行 `swift test` 验证共享逻辑。首版产品背景见 [原始设计稿](docs/superpowers/specs/2026-12-01-memolight-local-backup-design.md)。
+在项目根目录运行 `swift test` 验证共享逻辑。各端构建与测试命令见[技术选型](docs/technology.md#验证入口)。
 
 ## 工程规范
 
