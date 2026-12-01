@@ -2,9 +2,13 @@
 
 在同一局域网内手动备份 iPhone 与 Mac 上的照片。每个任务由一台设备发送、另一台设备接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
-## 体验原型
+## 界面与交互原型
 
-用浏览器打开 [Prototype/index.html](Prototype/index.html)。原型使用示例照片，支持切换方向、模拟断线、重试备份和查看接收端图库。
+![Mac 原生工作台](docs/previews/macos-workspace.png)
+
+Mac 工作台集中显示当前备份任务，侧栏可切换到备份库。iPhone 用底部标签栏切换这两个页面。[Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型截图](docs/previews/iphone-prototype.png)
+
+在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
 ## 运行原生 App
 
