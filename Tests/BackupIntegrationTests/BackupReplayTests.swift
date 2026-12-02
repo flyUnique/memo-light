@@ -116,7 +116,7 @@ struct BackupReplayTests {
                 }
                 var usage = rusage()
                 try #require(getrusage(RUSAGE_SELF, &usage) == 0)
-                print("Loopback \(phase) bytes=\(size) elapsed=\(duration) processPeakRSSBytes=\(usage.ru_maxrss)")
+                print("Loopback \(phase) bytes=\(size) elapsed=\(duration) processPeakRSSBytes=\(usage.ru_maxrss) \(await outgoing.timings())")
             }
             let macInventory = try await macLibrary.list()
             let phoneInventory = try await phoneLibrary.list()
@@ -128,6 +128,43 @@ struct BackupReplayTests {
             throw error
         }
         await mac.disconnect()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_BENCHMARK_SMALL_DIRECTORY"] != nil))
+    func benchmarkSmallPhotoBatch() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["MEMOLIGHT_BENCHMARK_SMALL_DIRECTORY"])
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path),
+                                                               includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "jpg" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        try #require(files.count > 1)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let senderLibrary = try FileBackupRepository(root: root.appendingPathComponent("Sender"))
+        let receiverLibrary = try FileBackupRepository(root: root.appendingPathComponent("Receiver"))
+        let route = environment["MEMOLIGHT_TEST_RELAY_PORT"] == nil ? "lan" : "relay"
+        let (sender, receiver) = try await (route == "lan" ? Connection.local.connect() : TestRelay().connect())
+        do {
+            let count = files.count
+            async let senderApproval: Void = sender.approve(receiver: senderLibrary, onBatchOffer: { $0 == count })
+            try await receiver.approve(receiver: receiverLibrary, onBatchOffer: { $0 == count })
+            try await senderApproval
+            for (phase, stored) in [("first", count), ("replay", 0)] {
+                let events = PhotoEvents()
+                let duration = try await ContinuousClock().measure {
+                    let result = try await transfer(files: files, from: sender, onPhotoProgress: { await events.append($0) })
+                    try #require(!result.interrupted && result.failures.isEmpty)
+                    try #require(result.stored == stored && result.skipped == count - stored)
+                }
+                print("Small photos \(route) \(phase) count=\(count) elapsed=\(duration) \(await events.timings())")
+            }
+            #expect(try await receiverLibrary.list().records.count == count)
+        } catch {
+            await sender.disconnect()
+            throw error
+        }
+        await sender.disconnect()
     }
 
     private struct TestRelay {
@@ -309,12 +346,39 @@ struct BackupReplayTests {
 
 private actor PhotoEvents {
     private var events: [PhotoTransferProgress?] = []
+    private var previous: (Stage, ContinuousClock.Instant)?
+    private var durations: [Stage: Duration] = [:]
 
-    func append(_ event: PhotoTransferProgress?) { events.append(event) }
+    private enum Stage: String, CaseIterable {
+        case preparation, presence, transfer, commit
+
+        init?(_ event: PhotoTransferProgress?) {
+            switch event {
+            case .preparing, .hashing: self = .preparation
+            case .checkingExisting: self = .presence
+            case .transferring: self = .transfer
+            case .finalizing: self = .commit
+            case .waitingForOriginal, nil: return nil
+            }
+        }
+    }
+
+    func append(_ event: PhotoTransferProgress?) {
+        let now = ContinuousClock.now
+        if let (stage, start) = previous {
+            durations[stage, default: .zero] += start.duration(to: now)
+        }
+        previous = Stage(event).map { ($0, now) }
+        events.append(event)
+    }
 
     func take() -> [PhotoTransferProgress?] {
         defer { events.removeAll() }
         return events
+    }
+
+    func timings() -> String {
+        Stage.allCases.map { "\($0.rawValue)=\(durations[$0, default: .zero])" }.joined(separator: " ")
     }
 }
 #endif

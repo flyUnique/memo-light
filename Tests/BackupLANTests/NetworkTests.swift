@@ -192,8 +192,8 @@ struct NetworkTests {
         await server.waitForDisconnect()
     }
 
-    @Test
-    func brokenSourcePreservesSerialFramingForTheNextPhoto() async throws {
+    @Test(arguments: [1, 2])
+    func brokenSourcePreservesSerialFramingForTheNextPhoto(blocksBeforeFailure: Int) async throws {
         let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
         let sender = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
@@ -208,21 +208,75 @@ struct NetworkTests {
         try await approval
         try #require(try await sender.beginBatch(count: 2))
 
-        let contents = Data(repeating: 0x27, count: 128 * 1024)
+        let contents = Data(repeating: 0x27, count: 5 * photoChunkSize + 17)
         let photo = descriptor(length: contents.count)
+        let failureOffset = blocksBeforeFailure * photoChunkSize
         await #expect(throws: BackupError.sourceUnavailable) {
-            _ = try await sender.commit(photo, body: OutgoingBody(contents, failsAfterFirstRead: true))
+            _ = try await sender.commit(photo, body: OutgoingBody(contents, failureOffset: failureOffset))
         }
         let total = Int64(contents.count)
-        #expect(await receivedStages.values == [
+        let stages = await receivedStages.values
+        #expect(Array(stages.prefix(2)) == [
             .transferring(bytes: 0, totalBytes: total),
-            .transferring(bytes: Int64(photoChunkSize), totalBytes: total),
-            nil
+            .transferring(bytes: Int64(photoChunkSize), totalBytes: total)
         ])
+        #expect(stages.last == .some(nil))
+        #expect(await receiver.receivedByteCount == failureOffset)
         #expect(await receiver.bytes == nil)
         #expect(try await sender.commit(photo, body: OutgoingBody(contents)) == .stored)
         #expect(await receiver.bytes == contents)
         try await sender.finishBatch(failed: 1)
+        await sender.disconnect()
+    }
+
+    @Test(arguments: [false, true])
+    func sendsAGroupOfV3ProbesBeforeWaitingAndValidatesReplyIDs(wrongReply: Bool) async throws {
+        let (peer, sender) = try await connectRawPeer()
+        defer { peer.cancel() }
+        async let readiness: Void = sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
+        try await peer.send(.ready(requiresBatch: true))
+        guard case .ready = try await peer.receiveControl(headerTimeout: .seconds(5)) else {
+            Issue.record("Expected ready")
+            return
+        }
+        try await readiness
+
+        async let offer = sender.beginBatch(count: 2)
+        guard case .offerBatch(let batchID, 2) = try await peer.receiveControl(headerTimeout: .seconds(5)) else {
+            Issue.record("Expected batch offer")
+            return
+        }
+        try await peer.send(.batchDecision(id: batchID, accepted: true))
+        try #require(try await offer)
+
+        let a = descriptor(length: 1)
+        let b = PhotoDescriptor(digest: String(repeating: "b", count: 64), byteCount: 2, displayName: "second.png")
+        async let lookup = sender.probeTogether([a, b])
+        guard case .probe(let first, a) = try await peer.receiveControl(headerTimeout: .seconds(5)),
+              case .probe(let second, b) = try await peer.receiveControl(headerTimeout: .seconds(5)) else {
+            Issue.record("Expected both v3 probes before replying")
+            return
+        }
+        #expect(first != second)
+        try await peer.send(.presence(id: first, result: .alreadyPresent))
+        try await peer.send(.itemError(id: wrongReply ? UUID() : second, failure: LANItemFailure(BackupError.corruptBackup)))
+        let results = try await lookup
+        if wrongReply {
+            #expect(results.interrupted)
+            #expect(results.replies == [.success(.alreadyPresent)])
+            await sender.disconnect()
+            return
+        }
+        #expect(!results.interrupted)
+        #expect(results.replies == [.success(.alreadyPresent), .failure(.corruptBackup)])
+
+        async let finish: Void = sender.finishBatch(failed: 1)
+        guard case .finishBatch(let end, 1) = try await peer.receiveControl(headerTimeout: .seconds(5)) else {
+            Issue.record("Expected finish after both results")
+            return
+        }
+        try await peer.send(.batchFinished(id: end))
+        try await finish
         await sender.disconnect()
     }
 
@@ -553,6 +607,7 @@ struct NetworkTests {
 
 private actor ReceivingLibrary: BackupReceiver {
     private(set) var bytes: Data?
+    private(set) var receivedByteCount = 0
     private(set) var probeCount = 0
     private(set) var commitCount = 0
     private let onChunk: @Sendable () -> Void
@@ -574,6 +629,7 @@ private actor ReceivingLibrary: BackupReceiver {
         var received = Data()
         while let bytes = try await body.read(maxBytes: 8 * 1024) {
             received.append(bytes)
+            receivedByteCount += bytes.count
             onChunk()
         }
         await body.close()
@@ -607,16 +663,16 @@ private actor PhotoStages {
 
 private actor OutgoingBody: PhotoBody {
     let data: Data
-    let failsAfterFirstRead: Bool
+    let failureOffset: Int?
     var offset = 0
 
-    init(_ data: Data, failsAfterFirstRead: Bool = false) {
+    init(_ data: Data, failureOffset: Int? = nil) {
         self.data = data
-        self.failsAfterFirstRead = failsAfterFirstRead
+        self.failureOffset = failureOffset
     }
 
     func read(maxBytes: Int) throws -> Data? {
-        if failsAfterFirstRead, offset > 0 { throw BackupError.sourceUnavailable }
+        if let failureOffset, offset >= failureOffset { throw BackupError.sourceUnavailable }
         guard offset < data.count else { return nil }
         let length = min(maxBytes, data.count - offset)
         defer { offset += length }

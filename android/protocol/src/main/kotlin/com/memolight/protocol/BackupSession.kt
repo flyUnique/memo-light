@@ -9,12 +9,18 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+
+private const val PHOTO_GROUP_SIZE = 4
+private const val PHOTO_GROUP_BYTES = 8L * 1024 * 1024
 
 sealed interface SendResult {
     data class Completed(val progress: BatchProgress) : SendResult
@@ -39,12 +45,13 @@ class BackupSession(
 
     private class Pending(val id: String, val request: Request) {
         val reply = CompletableDeferred<Control>()
+        var probeOutcome: Result<Boolean>? = null
     }
 
     private val lock = Any()
     private val wire = connection.wire
     private var phase = Phase.IDLE
-    private var pending: Pending? = null
+    private val pending = ArrayDeque<Pending>()
     private var receiving: BatchProgress? = null
     private var review: Job? = null
     private var reader: Job? = null
@@ -65,6 +72,7 @@ class BackupSession(
         }
     }
 
+    /** Prepares photos in selection order on an I/O worker after consent. The session owns each returned snapshot. */
     suspend fun send(
         count: Int,
         prepare: (Int, () -> Unit) -> PreparedPhoto,
@@ -80,46 +88,150 @@ class BackupSession(
             val decision = awaitReply(offered, 100_000)
             if (decision.name == "batchBusy") return@withContext SendResult.Busy
             if (!decision.boolean("accepted")) return@withContext SendResult.Declined
-            var progress = BatchProgress(count)
-            onProgress(progress)
-            val context = currentCoroutineContext()
-            for (index in 0 until count) {
-                context.ensureActive()
-                try {
-                    onProgress(progress.copy(stage = PhotoStage.PREPARING))
-                    prepare(index, context::ensureActive).use { prepared ->
-                        onProgress(progress.copy(stage = PhotoStage.CHECKING))
-                        val duplicate = probe(prepared.photo)
-                        val stored = !duplicate && upload(prepared, progress, onProgress)
-                        progress = if (stored) progress.copy(stored = progress.stored + 1)
-                        else progress.copy(skipped = progress.skipped + 1)
-                    }
-                } catch (error: PhotoException) {
-                    progress = progress.copy(failed = progress.failed + 1, failures = progress.failures + error.failure)
-                }
-                onProgress(progress)
-            }
+            val progress = transferGroups(count, prepare, onProgress)
             val finish = synchronized(lock) { begin(Request.FINISH, "finishBatch", "failed" to JsonPrimitive(progress.failed)) }
             awaitReply(finish)
             SendResult.Completed(progress)
-        } catch (error: CancellationException) {
-            disconnect()
-            throw error
-        } catch (error: IOException) {
+        } catch (error: Exception) {
             disconnect()
             throw error
         }
     }
 
-    private suspend fun probe(photo: BackupPhoto): Boolean {
-        val probe = synchronized(lock) { begin(Request.PROBE, "probe", "photo" to photo.json()) }
-        val result = awaitReply(probe)
-        if (result.name == "itemError") throw PhotoException(PhotoFailure.fromReply(result))
-        return when (result.string("result")) {
+    private suspend fun transferGroups(
+        count: Int,
+        prepare: (Int, () -> Unit) -> PreparedPhoto,
+        onProgress: (BatchProgress) -> Unit,
+    ): BatchProgress = coroutineScope {
+        // A rendezvous lets the worker prepare one upcoming group while the current group sends.
+        val groups = Channel<List<Result<PreparedPhoto>>>(onUndeliveredElement = { it.closePhotos() })
+        val preparing = launch {
+            var index = 0
+            while (index < count) {
+                val group = prepareGroup(index, count, prepare)
+                index += group.size
+                groups.send(group)
+            }
+        }
+        preparing.invokeOnCompletion { groups.close(it) }
+
+        try {
+            var progress = BatchProgress(count)
+            onProgress(progress)
+            while (progress.completed < count) {
+                onProgress(progress.copy(stage = PhotoStage.PREPARING))
+                val group = groups.receive()
+                try {
+                    progress = sendGroup(group, progress, onProgress)
+                } finally {
+                    group.closePhotos()
+                }
+            }
+            progress
+        } finally {
+            preparing.cancel()
+            groups.cancel()
+        }
+    }
+
+    private suspend fun prepareGroup(
+        start: Int,
+        count: Int,
+        prepare: (Int, () -> Unit) -> PreparedPhoto,
+    ): List<Result<PreparedPhoto>> {
+        val context = currentCoroutineContext()
+        val group = ArrayList<Result<PreparedPhoto>>(PHOTO_GROUP_SIZE)
+        var bytes = 0L
+        try {
+            while (group.size < minOf(PHOTO_GROUP_SIZE, count - start) && bytes < PHOTO_GROUP_BYTES) {
+                context.ensureActive()
+                try {
+                    val prepared = prepare(start + group.size, context::ensureActive)
+                    group.add(Result.success(prepared))
+                    bytes += minOf(prepared.photo.byteCount, PHOTO_GROUP_BYTES)
+                } catch (error: PhotoException) {
+                    group.add(Result.failure(error))
+                }
+            }
+            return group
+        } catch (error: Throwable) {
+            group.closePhotos()
+            throw error
+        }
+    }
+
+    private fun List<Result<PreparedPhoto>>.closePhotos() = forEach { it.getOrNull()?.close() }
+
+    private suspend fun sendGroup(
+        group: List<Result<PreparedPhoto>>,
+        initial: BatchProgress,
+        onProgress: (BatchProgress) -> Unit,
+    ): BatchProgress {
+        var progress = initial
+        if (group.any { it.isSuccess }) onProgress(progress.copy(stage = PhotoStage.CHECKING))
+        val context = currentCoroutineContext()
+        val digests = mutableSetOf<String>()
+        val probes = arrayOfNulls<Pending>(group.size)
+        var processed = 0
+        try {
+            group.forEachIndexed { index, item ->
+                context.ensureActive()
+                probes[index] = item.getOrNull()?.photo?.takeIf { digests.add(it.digest) }?.let(::beginProbe)
+            }
+            probes.forEach { probe -> probe?.let { awaitReply(it) } }
+            for ((index, item) in group.withIndex()) {
+                context.ensureActive()
+                try {
+                    item.getOrThrow().use { prepared ->
+                        // Probe repeated digests after the preceding item has finished storing.
+                        val operation = probes[index] ?: run {
+                            onProgress(progress.copy(stage = PhotoStage.CHECKING))
+                            beginProbe(prepared.photo).also {
+                                probes[index] = it
+                                awaitReply(it)
+                            }
+                        }
+                        val duplicate = requireNotNull(operation.probeOutcome).getOrThrow()
+                        val stored = !duplicate && upload(prepared, progress, onProgress)
+                        progress = if (stored) progress.copy(stored = progress.stored + 1)
+                        else progress.copy(skipped = progress.skipped + 1)
+                    }
+                } catch (error: PhotoException) {
+                    progress = progress.withFailure(error.failure)
+                }
+                processed = index + 1
+                onProgress(progress)
+            }
+        } finally {
+            // The reader can validate a receipt even if cancellation prevents the sender from awaiting it.
+            val confirmed = synchronized(lock) { probes.drop(processed).mapNotNull { it?.probeOutcome } }
+            val before = progress
+            for (outcome in confirmed) {
+                val failure = outcome.exceptionOrNull() as? PhotoException
+                progress = when {
+                    failure != null -> progress.withFailure(failure.failure)
+                    outcome.getOrNull() == true -> progress.copy(skipped = progress.skipped + 1)
+                    else -> progress
+                }
+            }
+            if (progress != before) onProgress(progress)
+        }
+        return progress
+    }
+
+    private fun BatchProgress.withFailure(failure: PhotoFailure): BatchProgress =
+        copy(failed = failed + 1, failures = failures + failure)
+
+    private fun beginProbe(photo: BackupPhoto): Pending =
+        synchronized(lock) { begin(Request.PROBE, "probe", "photo" to photo.json()) }
+
+    private fun probeResult(reply: Control): Result<Boolean> {
+        if (reply.name == "itemError") return Result.failure(PhotoException(PhotoFailure.fromReply(reply)))
+        return Result.success(when (reply.string("result")) {
             "alreadyPresent" -> true
             "missing" -> false
             else -> throw ProtocolException()
-        }
+        })
     }
 
     private suspend fun upload(prepared: PreparedPhoto, progress: BatchProgress, update: (BatchProgress) -> Unit): Boolean {
@@ -156,15 +268,15 @@ class BackupSession(
         }
     }
 
-    private fun begin(request: Request, name: String, vararg fields: Pair<String, kotlinx.serialization.json.JsonElement>): Pending {
+    private fun begin(request: Request, name: String, vararg fields: Pair<String, JsonElement>): Pending {
         if (phase == Phase.CLOSED) throw IOException()
-        check(pending == null)
+        check(pending.isEmpty() || (request == Request.PROBE && pending.first().request == Request.PROBE && pending.size < PHOTO_GROUP_SIZE))
         val operation = Pending(UUID.randomUUID().toString(), request)
-        pending = operation
+        pending.addLast(operation)
         try {
             wire.send(Control.of(name, "id" to JsonPrimitive(operation.id), *fields))
         } catch (error: IOException) {
-            pending = null
+            pending.removeLast()
             throw error
         }
         return operation
@@ -217,7 +329,7 @@ class BackupSession(
     }
 
     private fun reply(message: Control) = synchronized(lock) {
-        val operation = pending ?: throw ProtocolException()
+        val operation = pending.firstOrNull() ?: throw ProtocolException()
         val allowed = when (operation.request) {
             Request.OFFER -> setOf("batchDecision", "batchBusy")
             Request.FINISH -> setOf("batchFinished")
@@ -228,9 +340,10 @@ class BackupSession(
         when (operation.request) {
             Request.OFFER -> phase = if (message.name == "batchDecision" && message.boolean("accepted")) Phase.SENDING else Phase.IDLE
             Request.FINISH -> phase = Phase.IDLE
-            else -> Unit
+            Request.PROBE -> operation.probeOutcome = probeResult(message)
+            Request.COMMIT -> Unit
         }
-        pending = null
+        pending.removeFirst()
         operation.reply.complete(message)
     }
 
@@ -307,8 +420,8 @@ class BackupSession(
         synchronized(lock) {
             if (phase == Phase.CLOSED) return false
             phase = Phase.CLOSED
-            pending?.reply?.completeExceptionally(IOException())
-            pending = null
+            pending.forEach { it.reply.completeExceptionally(IOException()) }
+            pending.clear()
             receiving = null
             review?.cancel()
             reader?.cancel()

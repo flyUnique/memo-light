@@ -199,6 +199,105 @@ struct BackupRunnerTests {
             "looked-up:prepare", "looked-up:open", "looked-up:close", "looked-up:discard"
         ])
     }
+
+    @Test
+    func preparesTheNextGroupDuringUploadAndRechecksIdenticalPhotosAfterCommit() async {
+        let memory = MemorySource()
+        let upcoming = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let source = DeferredSource { item in
+            let snapshot = try memory.prepare(item)
+            if item.value == "five" { upcoming.continuation.yield(()) }
+            return snapshot
+        }
+        let receiver = PipelineReceiver(upcoming: upcoming.stream)
+        let items = ["one", "two", "one", "four", "five"].map(SourceItemID.init)
+        let result = await BackupRunner().run(items: items, source: source, receiver: receiver)
+
+        #expect(result.stored == 4 && result.skipped == 1 && result.failures.isEmpty)
+        #expect(await receiver.groups == [["one", "two", "four"], ["five"]])
+        #expect(await receiver.serialChecks == ["one"])
+        #expect(await receiver.uploads == ["one", "two", "four", "five"])
+        #expect(memory.events.withLock { $0.filter { $0.hasSuffix(":discard") }.count } == 5)
+    }
+
+    @Test(arguments: [false, true])
+    func interruptionKeepsConfirmedProbeOutcomesAndReleasesPreparedSnapshots(duringLookup: Bool) async {
+        let source = MemorySource()
+        let receiver = InterruptedPipelineReceiver(duringLookup: duringLookup)
+        let items = ["one", "two", "three", "four", "five"].map(SourceItemID.init)
+        let result = await BackupRunner().run(items: items, source: source, receiver: receiver)
+
+        #expect(result.interrupted)
+        #expect(result.skipped == 1 && result.stored == 0 && result.pending == 3)
+        #expect(result.failures == [BackupError.corruptBackup.errorDescription])
+        #expect(await receiver.uploads == (duringLookup ? [] : ["one"]))
+        let events = source.events.withLock { $0 }
+        #expect(events.filter { $0.hasSuffix(":prepare") }.count == events.filter { $0.hasSuffix(":discard") }.count)
+    }
+}
+
+private actor InterruptedPipelineReceiver: BatchedPhotoProbeReceiver {
+    let duringLookup: Bool
+    private(set) var uploads: [String] = []
+
+    init(duringLookup: Bool) { self.duringLookup = duringLookup }
+
+    func probeTogether(_ photos: [PhotoDescriptor]) -> PhotoProbeResults {
+        #expect(photos.count == photoProbeGroupLimit)
+        var replies: [Result<PhotoPresence, BackupError>] = [.success(.missing), .success(.alreadyPresent), .failure(.corruptBackup)]
+        if !duringLookup { replies.append(.success(.missing)) }
+        return PhotoProbeResults(replies: replies, interrupted: duringLookup)
+    }
+
+    func probe(_ photo: PhotoDescriptor) -> PhotoPresence {
+        Issue.record("Unexpected serial probe")
+        return .missing
+    }
+
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody) throws -> PhotoCommit {
+        uploads.append(photo.displayName)
+        throw BackupError.disconnected
+    }
+}
+
+private actor PipelineReceiver: BatchedPhotoProbeReceiver {
+    let upcoming: AsyncStream<Void>
+    private(set) var groups: [[String]] = []
+    private(set) var serialChecks: [String] = []
+    private(set) var uploads: [String] = []
+
+    init(upcoming: AsyncStream<Void>) { self.upcoming = upcoming }
+
+    func probeTogether(_ photos: [PhotoDescriptor]) -> PhotoProbeResults {
+        groups.append(photos.map(\.displayName))
+        return PhotoProbeResults(replies: photos.map { _ in .success(.missing) })
+    }
+
+    func probe(_ photo: PhotoDescriptor) -> PhotoPresence {
+        serialChecks.append(photo.displayName)
+        return uploads.contains(photo.displayName) ? .alreadyPresent : .missing
+    }
+
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
+        if uploads.isEmpty {
+            let prepared = await withTaskGroup(of: Bool.self) { tasks in
+                tasks.addTask { [upcoming] in
+                    var events = upcoming.makeAsyncIterator()
+                    return await events.next() != nil
+                }
+                tasks.addTask {
+                    try? await Task.sleep(for: .seconds(2))
+                    return false
+                }
+                defer { tasks.cancelAll() }
+                return await tasks.next() ?? false
+            }
+            #expect(prepared)
+        }
+        #expect(try await body.read(maxBytes: photoChunkSize) == Data(photo.displayName.utf8))
+        uploads.append(photo.displayName)
+        return .stored
+    }
 }
 
 private struct DeferredSource: PhotoSource {

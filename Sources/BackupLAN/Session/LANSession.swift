@@ -1,7 +1,7 @@
 import BackupCore
 import Foundation
 
-public actor LANSession: BackupReceiver {
+public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
     private typealias PeerApproval = (requiresBatch: Bool, firstMessage: Task<LANMessage, any Error>)
 
     private enum Batch {
@@ -19,9 +19,17 @@ public actor LANSession: BackupReceiver {
     }
 
     private struct PendingRequest {
-        let id = UUID()
+        let ids: [UUID]
         let kind: Request
-        let response = AsyncStream<LANMessage>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let response: (stream: AsyncStream<LANMessage>, continuation: AsyncStream<LANMessage>.Continuation)
+        var delivered = 0
+        var probeReplies: [Result<PhotoPresence, BackupError>] = []
+
+        init(kind: Request, count: Int) {
+            self.kind = kind
+            ids = (0..<count).map { _ in UUID() }
+            response = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(count))
+        }
     }
 
     public nonisolated let nearbyVerificationCode: String?
@@ -268,9 +276,11 @@ public actor LANSession: BackupReceiver {
     }
 
     private func deliverReply(_ message: LANMessage) throws {
-        guard let pendingRequest else { throw LANError.invalidMessage }
+        guard var pending = pendingRequest, pending.delivered < pending.ids.count else {
+            throw LANError.invalidMessage
+        }
         let id: UUID
-        switch (message, pendingRequest.kind, batch) {
+        switch (message, pending.kind, batch) {
         case (.batchDecision(let reply, let accepted), .offer(let count), .offering):
             id = reply
             batch = accepted ? .sending(LANBatchUpdate(total: count)) : .idle
@@ -287,9 +297,18 @@ public actor LANSession: BackupReceiver {
         default:
             throw LANError.invalidMessage
         }
-        guard id == pendingRequest.id,
-              case .enqueued = pendingRequest.response.continuation.yield(message) else { throw LANError.invalidMessage }
-        pendingRequest.response.continuation.finish()
+        guard id == pending.ids[pending.delivered] else { throw LANError.invalidMessage }
+        pending.delivered += 1
+        if case .probe = pending.kind {
+            switch message {
+            case .presence(_, let result): pending.probeReplies.append(.success(result))
+            case .itemError(_, let failure): pending.probeReplies.append(.failure(failure.error))
+            default: break
+            }
+        }
+        pendingRequest = pending
+        guard case .enqueued = pending.response.continuation.yield(message) else { throw LANError.invalidMessage }
+        if pending.delivered == pending.ids.count { pending.response.continuation.finish() }
     }
 
     private func reply(timeout: Duration = LANWire.timeout) async throws -> LANMessage {
@@ -338,6 +357,23 @@ public actor LANSession: BackupReceiver {
         }
     }
 
+    package func probeTogether(_ photos: [PhotoDescriptor]) async throws -> PhotoProbeResults {
+        guard (1...photoProbeGroupLimit).contains(photos.count),
+              photos.allSatisfy(\.isValid) else { throw BackupError.invalidDescriptor }
+        var results: [Result<PhotoPresence, BackupError>] = []
+        do {
+            try await request(.probe, count: photos.count) { pending in
+                defer { results = pendingRequest?.probeReplies ?? [] }
+                let frames = zip(pending.ids, photos).map { LANMessage.probe(id: $0, photo: $1) }
+                try await wire.send(probes: frames)
+                for _ in photos { _ = try await reply() }
+            }
+        } catch where error is CancellationError || (error as? BackupError) == .disconnected {
+            return PhotoProbeResults(replies: results, interrupted: true)
+        }
+        return PhotoProbeResults(replies: results)
+    }
+
     public func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
         try await commit(photo, body: body, onPhotoProgress: nil)
     }
@@ -369,30 +405,51 @@ public actor LANSession: BackupReceiver {
     private func sendBody(_ body: any PhotoBody, length: Int64, onPhotoProgress: PhotoProgressObserver?) async throws -> BackupError? {
         var remaining = length
         var progress = PhotoByteProgress()
+        var chunks: [Data] = []
+        var sentFirstChunk = false
         while true {
             let chunk: Data?
+            var failure: BackupError?
             do {
                 try Task.checkCancellation()
                 chunk = try await body.read(maxBytes: photoChunkSize)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                return error as? BackupError ?? .sourceUnavailable
+                chunk = nil
+                failure = error as? BackupError ?? .sourceUnavailable
             }
 
-            guard let chunk else { return remaining == 0 ? nil : .integrity }
-            guard !chunk.isEmpty, chunk.count <= photoChunkSize, Int64(chunk.count) <= remaining else {
-                return .integrity
+            if let chunk {
+                if !chunk.isEmpty, chunk.count <= photoChunkSize, Int64(chunk.count) <= remaining {
+                    chunks.append(chunk)
+                    remaining -= Int64(chunk.count)
+                    if sentFirstChunk, chunks.count < LANWire.photoFramesPerWrite, remaining > 0 { continue }
+                } else {
+                    failure = .integrity
+                }
+            } else if remaining > 0, failure == nil {
+                failure = .integrity
             }
-            remaining -= Int64(chunk.count)
-            try await wire.send(bytes: chunk)
-            if let onPhotoProgress, let update = progress.report(bytes: length - remaining, totalBytes: length) {
-                await onPhotoProgress(update)
+
+            if !chunks.isEmpty {
+                // Keep validated bytes ahead of the end or abort marker.
+                try await wire.send(photoChunks: chunks)
+                sentFirstChunk = true
+                chunks.removeAll(keepingCapacity: true)
+                if let onPhotoProgress, let update = progress.report(bytes: length - remaining, totalBytes: length) {
+                    await onPhotoProgress(update)
+                }
             }
+            if failure != nil || chunk == nil { return failure }
         }
     }
 
     private func request<T>(_ kind: Request, _ work: (UUID) async throws -> T) async throws -> T {
+        try await request(kind, count: 1) { pending in try await work(pending.ids[0]) }
+    }
+
+    private func request<T>(_ kind: Request, count: Int, _ work: (PendingRequest) async throws -> T) async throws -> T {
         guard !disconnected, active else { throw BackupError.disconnected }
         switch kind {
         case .offer:
@@ -401,16 +458,16 @@ public actor LANSession: BackupReceiver {
             guard case .sending(let update) = batch, update.canFinish(failed: failed) else { throw LANError.invalidBatch }
         case .probe, .commit:
             guard case .sending(let outgoingBatch) = batch else { throw LANError.batchApprovalRequired }
-            guard outgoingBatch.pending > 0 else { throw LANError.invalidBatch }
+            guard outgoingBatch.pending >= count else { throw LANError.invalidBatch }
         }
         guard pendingRequest == nil else { throw LANError.sessionBusy }
-        let pending = PendingRequest(kind: kind)
+        let pending = PendingRequest(kind: kind, count: count)
         pendingRequest = pending
         if case .offer = kind { batch = .offering }
         defer { pendingRequest = nil }
         do {
             return try await withTaskCancellationHandler {
-                try await work(pending.id)
+                try await work(pending)
             } onCancel: { [wire] in
                 wire.cancel()
             }

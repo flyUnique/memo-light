@@ -23,7 +23,7 @@ const { Invitation } = await import('../entry/src/main/ets/protocol/Invitation.t
 const { BYTE_LIMIT, Control, ProtocolError, Wire } = await import('../entry/src/main/ets/protocol/Wire.ts');
 const { HostInvitation, joinInvitation, joinNearby } = await import('../entry/src/main/ets/protocol/Pairing.ts');
 const { NearbyOffer } = await import('../entry/src/main/ets/protocol/NearbyOffer.ts');
-const { PhotoError } = await import('../entry/src/main/ets/protocol/Session.ts');
+const { BackupSession, PhotoError } = await import('../entry/src/main/ets/protocol/Session.ts');
 const { LinkTlsChannel } = await import('../entry/src/main/ets/network/LinkTlsChannel.ts');
 const fixture = JSON.parse(await readFile(new URL('../../Tests/Fixtures/Protocol/v3.json', import.meta.url), 'utf8'));
 const nearbyFixture = JSON.parse(await readFile(new URL('../../Tests/Fixtures/Protocol/nearby-v1.json', import.meta.url), 'utf8'));
@@ -282,10 +282,16 @@ test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeou
     const sender = client.start(clientLibrary, async () => true);
     const receiver = host.start(hostLibrary, async () => true);
     try {
-      assert.equal((await sender.send(1, prepare())).progress.stored, 1);
-      assert.equal((await receiver.send(1, prepare())).progress.stored, 1);
-      assert.deepEqual(hostLibrary.originals.get(DIGEST), Buffer.from(PHOTO));
-      assert.deepEqual(clientLibrary.originals.get(DIGEST), Buffer.from(PHOTO));
+      const photos = [PHOTO, PHOTO.subarray(1)];
+      const prepareBatch = index => prepare(photos[index], `${index}.jpg`)();
+      assert.equal((await sender.send(photos.length, prepareBatch)).progress.stored, photos.length);
+      assert.equal((await receiver.send(photos.length, prepareBatch)).progress.stored, photos.length);
+      assert.equal((await sender.send(photos.length, prepareBatch)).progress.skipped, photos.length);
+      for (const photo of photos) {
+        const digest = createHash('sha256').update(photo).digest('hex');
+        assert.deepEqual(hostLibrary.originals.get(digest), Buffer.from(photo));
+        assert.deepEqual(clientLibrary.originals.get(digest), Buffer.from(photo));
+      }
     } finally {
       await Promise.all([sender.closeAndWait(), receiver.closeAndWait()]);
     }
@@ -446,5 +452,211 @@ test('source abort and receiver write failure leave the framed connection aligne
   } finally {
     send.close();
     receive.close();
+  }
+});
+
+test('v3 sends four probes before the first reply and prepares one more group during upload', { timeout: 4_000 }, async () => {
+  const [local, remote] = duplex();
+  const send = new BackupSession(new Wire(local), library(), async () => false, () => {}, () => {});
+  const peer = new Wire(remote);
+  const prepared = [];
+  const disposed = [];
+  const progress = [];
+  const upcoming = Promise.withResolvers();
+  const opened = Promise.withResolvers();
+  const allowBody = Promise.withResolvers();
+  const outgoing = send.send(9, async index => {
+    prepared.push(index);
+    if (index === 7) upcoming.resolve();
+    const photo = await prepare(Uint8Array.of(index), `${index}.jpg`)();
+    return { ...photo, dispose: async () => { disposed.push(index); }, open: async () => {
+      opened.resolve();
+      await allowBody.promise;
+      return photo.open();
+    } };
+  }, update => progress.push(update));
+  outgoing.catch(() => {});
+  try {
+    const offer = await peer.control(500);
+    assert.equal(offer.name, 'offerBatch');
+    await peer.send(new Control('batchDecision', { id: offer.id(), accepted: true }));
+    const probes = [];
+    for (let index = 0; index < 4; index++) {
+      const probe = await peer.control(500);
+      assert.equal(probe.name, 'probe');
+      assert.equal(probe.object('photo').displayName, `${index}.jpg`);
+      probes.push(probe);
+    }
+    for (const [index, probe] of probes.entries()) {
+      await peer.send(new Control('presence', { id: probe.id(), result: index === 0 ? 'missing' : 'alreadyPresent' }));
+    }
+    const commit = await peer.control(500);
+    assert.equal(commit.name, 'commit');
+    await Promise.all([upcoming.promise, opened.promise]);
+    assert.deepEqual(prepared, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(progress.at(-1).skipped, 3);
+    assert.ok(!progress.some(update => update.stage === 'transferring'));
+    allowBody.resolve();
+    assert.deepEqual((await peer.read(500)).bytes, Uint8Array.of(0));
+    assert.equal((await peer.control(500)).id(), commit.id());
+    await peer.send(new Control('committed', { id: commit.id(), result: 'stored' }));
+    for (let index = 4; index < 9; index++) {
+      const probe = await peer.control(500);
+      assert.equal(probe.name, 'probe');
+      assert.equal(probe.object('photo').displayName, `${index}.jpg`);
+      await peer.send(new Control('presence', { id: probe.id(), result: 'alreadyPresent' }));
+    }
+    const finish = await peer.control(500);
+    assert.equal(finish.name, 'finishBatch');
+    await peer.send(new Control('batchFinished', { id: finish.id() }));
+    const result = (await outgoing).progress;
+    assert.deepEqual([result.stored, result.skipped, result.failed], [1, 8, 0]);
+    assert.deepEqual(disposed.sort((a, b) => a - b), prepared);
+  } finally {
+    allowBody.resolve();
+    await send.closeAndWait();
+    await outgoing.catch(() => {});
+  }
+});
+
+test('a wrong probe ID stops the batch and releases the current and late snapshots', { timeout: 4_000 }, async () => {
+  const [local, remote] = duplex();
+  const send = new BackupSession(new Wire(local), library(), async () => false, () => {}, () => {});
+  const peer = new Wire(remote);
+  const disposed = [];
+  const progress = [];
+  const upcoming = Promise.withResolvers();
+  const continuePreparing = Promise.withResolvers();
+  const outgoing = send.send(6, async (index, cancelled) => {
+    if (index === 4) {
+      upcoming.resolve(cancelled);
+      await continuePreparing.promise;
+    }
+    const photo = await prepare(Uint8Array.of(index), `${index}.jpg`)();
+    return { ...photo, dispose: async () => { disposed.push(index); } };
+  }, update => progress.push(update));
+  outgoing.catch(() => {});
+  try {
+    const offer = await peer.control(500);
+    await peer.send(new Control('batchDecision', { id: offer.id(), accepted: true }));
+    const first = await peer.control(500);
+    const second = await peer.control(500);
+    const third = await peer.control(500);
+    await peer.control(500);
+    assert.notEqual(second.id(), third.id());
+    const cancelled = await upcoming.promise;
+    await peer.send(new Control('presence', { id: first.id(), result: 'alreadyPresent' }));
+    await peer.send(new Control('presence', { id: third.id(), result: 'alreadyPresent' }));
+    await assert.rejects(peer.control(500), { code: 'closed' });
+    assert.equal(cancelled(), true);
+    continuePreparing.resolve();
+    await assert.rejects(outgoing, { code: 'closed' });
+    assert.deepEqual(disposed.sort((a, b) => a - b), [0, 1, 2, 3, 4]);
+    assert.equal(progress.at(-1).skipped, 1);
+  } finally {
+    continuePreparing.resolve();
+    await send.closeAndWait();
+    await outgoing.catch(() => {});
+  }
+});
+
+test('probe receipts reach progress before disconnect even while an earlier snapshot disposal waits', { timeout: 4_000 }, async () => {
+  const [local, remote] = duplex();
+  const closed = Promise.withResolvers();
+  const send = new BackupSession(new Wire(local), library(), async () => false, () => {}, closed.resolve);
+  const peer = new Wire(remote);
+  const disposal = Promise.withResolvers();
+  const progress = [];
+  const outgoing = send.send(4, async index => {
+    const photo = await prepare(Uint8Array.of(index), `${index}.jpg`)();
+    return { ...photo, dispose: async () => { if (index === 0) await disposal.promise; } };
+  }, update => progress.push(update));
+  outgoing.catch(() => {});
+  try {
+    const offer = await peer.control(500);
+    await peer.send(new Control('batchDecision', { id: offer.id(), accepted: true }));
+    const first = await peer.control(500);
+    const second = await peer.control(500);
+    const third = await peer.control(500);
+    await peer.control(500);
+    await peer.send(new Control('presence', { id: first.id(), result: 'alreadyPresent' }));
+    await peer.send(new Control('itemError', { id: second.id(), failure: { code: 'storage' } }));
+    await peer.send(new Control('presence', { id: third.id(), result: 'alreadyPresent' }));
+    peer.close();
+    await closed.promise;
+    const last = progress.at(-1);
+    assert.deepEqual([last.stored, last.skipped, last.failed], [0, 2, 1]);
+    assert.deepEqual(last.failures, ['storage']);
+  } finally {
+    disposal.resolve();
+    await send.closeAndWait();
+    await assert.rejects(outgoing, { code: 'closed' });
+  }
+});
+
+test('the byte target ends a group even when the next photo is still preparing', { timeout: 4_000 }, async () => {
+  const [local, remote] = duplex();
+  const send = new BackupSession(new Wire(local), library(), async () => false, () => {}, () => {});
+  const peer = new Wire(remote);
+  const releasePreparation = Promise.withResolvers();
+  const outgoing = send.send(2, async index => {
+    if (index === 1) await releasePreparation.promise;
+    const photo = await prepare(Uint8Array.of(index), `${index}.jpg`)();
+    if (index === 0) photo.descriptor.byteCount = 9 * 1024 * 1024;
+    return photo;
+  });
+  outgoing.catch(() => {});
+  try {
+    const offer = await peer.control(500);
+    await peer.send(new Control('batchDecision', { id: offer.id(), accepted: true }));
+    for (let index = 0; index < 2; index++) {
+      const probe = await peer.control(500);
+      assert.equal(probe.name, 'probe');
+      assert.equal(probe.object('photo').displayName, `${index}.jpg`);
+      await peer.send(new Control('presence', { id: probe.id(), result: 'alreadyPresent' }));
+      releasePreparation.resolve();
+    }
+    const finish = await peer.control(500);
+    await peer.send(new Control('batchFinished', { id: finish.id() }));
+    assert.equal((await outgoing).progress.skipped, 2);
+  } finally {
+    releasePreparation.resolve();
+    await send.closeAndWait();
+    await outgoing.catch(() => {});
+  }
+});
+
+test('a repeated digest uses a fresh probe after the earlier upload and per-photo failures preserve the batch', async () => {
+  const [client, host] = await pair();
+  const repository = library();
+  const open = repository.begin;
+  let uploads = 0;
+  repository.begin = async photo => { uploads++; return open(photo); };
+  repository.contains = async photo => {
+    if (photo.displayName === 'unreadable.jpg') throw new PhotoError('corruptBackup');
+    return repository.originals.has(photo.digest);
+  };
+  const completed = [];
+  const send = client.start(library(), async () => 'accept');
+  const receive = host.start(repository, async () => 'accept', (progress, done) => { if (done) completed.push(progress); });
+  try {
+    const result = await send.send(4, index => {
+      if (index === 0) return prepare(PHOTO, 'original.jpg')();
+      if (index === 1) return prepare(PHOTO, 'renamed.jpg')();
+      if (index === 2) return prepare(PHOTO.subarray(1), 'unreadable.jpg')();
+      return Promise.reject(new PhotoError('sourceUnavailable'));
+    });
+    for (const progress of [result.progress, completed[0]]) {
+      assert.deepEqual([progress.stored, progress.skipped, progress.failed, progress.pending], [1, 1, 2, 0]);
+      assert.deepEqual(progress.failures.slice().sort(), ['corruptBackup', 'sourceUnavailable']);
+    }
+    assert.equal(uploads, 1);
+    assert.deepEqual(repository.originals.get(DIGEST), Buffer.from(PHOTO));
+    const recovered = await send.send(2, index => prepare(PHOTO.subarray(2), `retry-${index}.jpg`, index === 0)());
+    assert.deepEqual([recovered.progress.stored, recovered.progress.skipped, recovered.progress.failed], [1, 0, 1]);
+    assert.equal(uploads, 3);
+    assert.equal((await receive.send(1, prepare())).progress.stored, 1);
+  } finally {
+    await Promise.all([send.closeAndWait(), receive.closeAndWait()]);
   }
 });

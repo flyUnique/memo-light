@@ -29,6 +29,23 @@ public extension BackupReceiver {
     }
 }
 
+package let photoProbeGroupLimit = 4
+
+package struct PhotoProbeResults: Sendable {
+    package let replies: [Result<PhotoPresence, BackupError>]
+    package let interrupted: Bool
+
+    package init(replies: [Result<PhotoPresence, BackupError>], interrupted: Bool = false) {
+        self.replies = replies
+        self.interrupted = interrupted
+    }
+}
+
+package protocol BatchedPhotoProbeReceiver: BackupReceiver {
+    /// Checks valid descriptors in order. An interruption can return a prefix of verified replies.
+    func probeTogether(_ photos: [PhotoDescriptor]) async throws -> PhotoProbeResults
+}
+
 /// An item identifier meaningful only to the source that provided it.
 public struct SourceItemID: Hashable, Sendable {
     public let value: String

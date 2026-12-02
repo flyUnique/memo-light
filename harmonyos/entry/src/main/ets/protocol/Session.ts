@@ -115,25 +115,51 @@ type RequestName = 'offerBatch' | 'probe' | 'commit' | 'finishBatch';
 const OFFER_WAIT_MS = 100_000;
 const OFFER_DECISION_MS = 90_000;
 const MAX_BATCH_COUNT = 2_147_483_647;
+const PROBE_WINDOW = 4;
+const GROUP_BYTE_TARGET = 8 * 1024 * 1024;
 
 class Pending {
   readonly name: RequestName;
   readonly id: string;
   readonly allowed: string[];
+  readonly written: Promise<void>;
   readonly promise: Promise<Control>;
+  readonly onReply: ((message: Control) => void) | null;
   resolve: (message: Control) => void = () => {};
   reject: (reason: ProtocolError) => void = () => {};
 
-  constructor(name: RequestName, id: string, allowed: string[]) {
+  constructor(name: RequestName, id: string, allowed: string[], written: Promise<void>,
+    onReply: ((message: Control) => void) | null) {
     this.name = name;
     this.id = id;
     this.allowed = allowed;
+    this.written = written;
+    this.onReply = onReply;
     this.promise = new Promise<Control>((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
     });
-    // The peer can disconnect while a commit body is still being written.
+    // A queued probe or a commit body can still be in flight when the peer disconnects.
+    this.written.catch(() => {});
     this.promise.catch(() => {});
+  }
+}
+
+class PreparedItem {
+  photo: PreparedPhoto | null;
+  readonly failure: PhotoFailure | null;
+  probe: Pending | null = null;
+  missing = true;
+
+  constructor(photo: PreparedPhoto | null, failure: PhotoFailure | null = null) {
+    this.photo = photo;
+    this.failure = failure;
+  }
+
+  async dispose(): Promise<void> {
+    const photo = this.photo;
+    this.photo = null;
+    try { await photo?.dispose(); } catch (_) { /* Cleanup cannot undo a receiver receipt. */ }
   }
 }
 
@@ -148,7 +174,7 @@ export class BackupSession {
   private readonly stopping: Promise<void>;
   private finishStopping: () => void = () => {};
   private phase: Phase = 'idle';
-  private pending: Pending | null = null;
+  private readonly pending: Pending[] = [];
   private incoming: BatchProgress | null = null;
   private requestSequence = 0;
   private notifyClosed = true;
@@ -168,16 +194,25 @@ export class BackupSession {
     this.ensureOpen();
     if (this.phase !== 'idle') return new SendResult('busy');
     this.phase = 'offering';
+    let current: PreparedItem[] = [];
+    let upcoming: Promise<PreparedItem[]> | null = null;
     try {
       const decision = await this.request('offerBatch', { total: count }, ['batchDecision', 'batchBusy'], null, OFFER_WAIT_MS);
       if (decision.name === 'batchBusy') return new SendResult('busy');
       if (!decision.boolean('accepted')) return new SendResult('declined');
       const progress = new BatchProgress(count);
       update(progress.copy());
-      for (let index = 0; index < count; index++) {
+      upcoming = this.prepareGroup(0, count, prepare);
+      let index = 0;
+      while (upcoming) {
+        update(progress.copy('preparing'));
+        current = await upcoming;
+        upcoming = null;
         this.ensureOpen();
-        await this.sendPhoto(index, prepare, progress, update);
-        update(progress.copy());
+        index += current.length;
+        if (index < count) upcoming = this.prepareGroup(index, count, prepare);
+        await this.sendGroup(current, progress, update);
+        current = [];
       }
       await this.request('finishBatch', { failed: progress.failed }, ['batchFinished']);
       return new SendResult('completed', progress.copy());
@@ -185,6 +220,11 @@ export class BackupSession {
       this.stop();
       if (error instanceof ProtocolError) throw error;
       throw new ProtocolError('network');
+    } finally {
+      for (const item of current) await item.dispose();
+      if (upcoming) {
+        for (const item of await upcoming) await item.dispose();
+      }
     }
   }
 
@@ -198,33 +238,89 @@ export class BackupSession {
     await this.worker;
   }
 
-  private async sendPhoto(index: number, prepare: PreparePhoto, progress: BatchProgress, update: SendProgress): Promise<void> {
-    let photo: PreparedPhoto;
-    update(progress.copy('preparing'));
-    try {
-      photo = await prepare(index, () => this.phase === 'closed');
-    } catch (error) {
-      progress.markFailure(error instanceof PhotoError ? error.code : 'sourceUnavailable');
-      return;
+  private async prepareGroup(start: number, count: number, prepare: PreparePhoto): Promise<PreparedItem[]> {
+    const items: PreparedItem[] = [];
+    const cancelled = (): boolean => this.phase === 'closed';
+    let bytes = 0;
+    for (let index = start; index < count && items.length < PROBE_WINDOW && bytes < GROUP_BYTE_TARGET && !cancelled(); index++) {
+      let photo: PreparedPhoto;
+      try {
+        photo = await prepare(index, cancelled);
+      } catch (error) {
+        items.push(new PreparedItem(null, error instanceof PhotoError ? error.code : 'sourceUnavailable'));
+        continue;
+      }
+      const isValid = isValidDescriptor(photo.descriptor);
+      const item = new PreparedItem(photo, isValid ? null : 'invalidDescriptor');
+      items.push(item);
+      if (isValid) bytes += photo.descriptor.byteCount;
+      else await item.dispose();
     }
-    try {
-      this.ensureOpen();
-      if (!isValidDescriptor(photo.descriptor)) throw new PhotoError('invalidDescriptor');
-      update(progress.copy('checking'));
-      const probe = await this.request('probe', { photo: descriptorFields(photo.descriptor) }, ['presence', 'itemError']);
-      if (probe.name === 'itemError') throw new PhotoError(readFailure(probe));
-      const result = probe.string('result');
-      if (result === 'alreadyPresent') progress.skipped++;
-      else if (result === 'missing') {
-        if (await this.upload(photo, progress, update)) progress.stored++;
-        else progress.skipped++;
-      } else throw new ProtocolError('protocol');
-    } catch (error) {
-      if (error instanceof PhotoError) progress.markFailure(error.code);
-      else throw error;
-    } finally {
-      try { await photo.dispose(); } catch (_) { /* A local cleanup failure cannot undo a receiver receipt. */ }
+    return items;
+  }
+
+  private async sendGroup(items: PreparedItem[], progress: BatchProgress, update: SendProgress): Promise<void> {
+    const digests = new Set<string>();
+    for (const item of items) {
+      const photo = item.photo;
+      // A repeated digest is queried after its preceding photo has finished.
+      if (!photo || digests.has(photo.descriptor.digest)) continue;
+      digests.add(photo.descriptor.digest);
+      item.probe = this.beginProbe(item, photo, progress, update);
     }
+    const stage = digests.size > 0 ? 'checking' : 'preparing';
+    if (digests.size > 0) update(progress.copy(stage));
+    // Drain the ordered probe replies before sending any commit frame or body.
+    for (const item of items) {
+      if (item.failure) {
+        progress.markFailure(item.failure);
+        update(progress.copy(stage));
+      } else if (item.probe) await this.reply(item.probe);
+    }
+    if (items.every(item => !item.photo || !item.missing)) update(progress.copy());
+    for (const item of items) {
+      const photo = item.photo;
+      if (!photo) continue;
+      if (!item.missing) {
+        await item.dispose();
+        continue;
+      }
+      try {
+        if (!item.probe) {
+          update(progress.copy('checking'));
+          await this.reply(this.beginProbe(item, photo, progress, update));
+        }
+        if (item.missing) {
+          if (await this.upload(photo, progress, update)) progress.stored++;
+          else progress.skipped++;
+        }
+      } catch (error) {
+        if (!(error instanceof PhotoError)) throw error;
+        progress.markFailure(error.code);
+      }
+      update(progress.copy());
+      await item.dispose();
+    }
+  }
+
+  private beginProbe(item: PreparedItem, photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Pending {
+    return this.beginRequest('probe', { photo: descriptorFields(photo.descriptor) }, ['presence', 'itemError'], reply => {
+      item.missing = this.needsUpload(reply, progress);
+      // Publish confirmed items before a later reply or the connection can fail.
+      if (!item.missing) update(progress.copy('checking'));
+    });
+  }
+
+  private needsUpload(probe: Control, progress: BatchProgress): boolean {
+    if (probe.name === 'itemError') {
+      progress.markFailure(readFailure(probe));
+      return false;
+    }
+    const result = probe.string('result');
+    if (result === 'missing') return true;
+    if (result !== 'alreadyPresent') throw new ProtocolError('protocol');
+    progress.skipped++;
+    return false;
   }
 
   private async upload(photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Promise<boolean> {
@@ -267,15 +363,30 @@ export class BackupSession {
 
   private async request(name: RequestName, fields: Fields, allowed: string[], body: ((id: string) => Promise<void>) | null = null,
     timeout = IO_TIMEOUT_MS): Promise<Control> {
+    const request = this.beginRequest(name, fields, allowed);
+    if (body) {
+      await request.written;
+      await body(request.id);
+    }
+    return await this.reply(request, timeout);
+  }
+
+  private beginRequest(name: RequestName, fields: Fields, allowed: string[], onReply: ((message: Control) => void) | null = null): Pending {
     this.ensureOpen();
-    if (this.pending) throw new ProtocolError('protocol');
+    if (this.pending.length > 0 &&
+      (name !== 'probe' || this.pending[0].name !== 'probe' || this.pending.length >= PROBE_WINDOW)) {
+      throw new ProtocolError('protocol');
+    }
     // Sequence numbers are unique per connection and encoded as UUIDs for v3.
     const id = '00000000-0000-4000-8000-' + (++this.requestSequence).toString(16).padStart(12, '0');
-    const request = new Pending(name, id, allowed);
-    this.pending = request;
     fields.id = id;
-    await this.wire.send(new Control(name, fields));
-    if (body) await body(id);
+    const request = new Pending(name, id, allowed, this.wire.send(new Control(name, fields)), onReply);
+    this.pending.push(request);
+    return request;
+  }
+
+  private async reply(request: Pending, timeout = IO_TIMEOUT_MS): Promise<Control> {
+    await request.written;
     return await before(() => request.promise, timeout, () => this.stop());
   }
 
@@ -334,13 +445,14 @@ export class BackupSession {
   }
 
   private handleReply(message: Control): void {
-    const request = this.pending;
+    const request = this.pending[0];
     if (!request || !request.allowed.includes(message.name) || request.id !== message.id()) throw new ProtocolError('protocol');
     if (request.name === 'offerBatch') {
       this.phase = message.name === 'batchDecision' && message.boolean('accepted') ? 'sending' : 'idle';
     }
     if (request.name === 'finishBatch') this.phase = 'idle';
-    this.pending = null;
+    request.onReply?.(message);
+    this.pending.shift();
     request.resolve(message);
   }
 
@@ -442,8 +554,8 @@ export class BackupSession {
     this.phase = 'closed';
     this.wire.close();
     this.finishStopping();
-    this.pending?.reject(new ProtocolError('closed'));
-    this.pending = null;
+    for (const request of this.pending) request.reject(new ProtocolError('closed'));
+    this.pending.length = 0;
     this.incoming = null;
   }
 }

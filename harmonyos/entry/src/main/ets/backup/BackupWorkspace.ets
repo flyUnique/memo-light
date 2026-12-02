@@ -567,8 +567,8 @@ export class BackupWorkspace {
     this.view.sending = true;
     this.outgoingQueued = targets.length;
     const snapshots = new BatchSnapshots(targets.map((recipient: Recipient) => recipient.view.id),
-      (index: number) => this.library.prepare(selection[index], () => this.disposed ||
-        targets.every((recipient: Recipient) => !recipient.view.connected)));
+      (index: number, cancelled: () => boolean) => this.library.prepare(selection[index], () => this.disposed || cancelled()),
+      (id: number) => this.recipients.get(id)?.view.connected === true);
     for (const target of targets) {
       target.view.status = '等待发送';
       target.view.progress = undefined;

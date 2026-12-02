@@ -30,24 +30,78 @@
 
 图库清单另用包含 2,000 张样片的 APFS 备份库验证。停止构建后，在同一 Release 进程交替运行两个版本 10 轮。重新打开库后的首次列举中位耗时从 246.77 ms 降至 194.98 ms，在同一库对象上再次读取从 230.54 ms 降至 137.16 ms。两次都得到 2,000 条记录。操作系统文件缓存已热，这组计时只包含清单读取、校验展示元数据及排序。
 
-## 复测大文件
+## 传输阶段计时与合并写入
 
-下列命令从仓库样张生成一个独立的 112.6 MB 压力文件。基准在临时库中收发，输出正向、反向和重发的耗时，以及测试进程的峰值常驻内存（RSS）。RSS 包含 Swift Testing 宿主，比较版本时请使用相同的构建方式和指标。
+用现有照片进度事件分段记录发送端耗时。准备包含快照与 SHA-256。查重包含接收端核对及返回结果。传输包含读取与分块发送。提交包含剩余数据到达、接收端校验与落盘、发送端收到回执。表中峰值是测试进程 RSS，包含 Swift Testing 宿主。
+
+112.6 MB 样图的本机 TLS 回环基线中，分块发送约占首次备份耗时的七成。接收预读试验的结果波动较大。最终在 Apple 发送端将最多三个完整数据帧合并到一次网络写入，首帧和文件尾立即发送。该样图包含 1,718 个数据帧，正文网络写入从 1,718 次降为 574 次。
+
+同一台 Mac、同一 Swift Debug 配置、同一组样片，交替运行原版和优化版各五次，每项取各自中位数。
+
+| 本机 TLS 回环 | 原版 | 优化版 |
+| --- | ---: | ---: |
+| 大图正向完整备份 | 483 ms | 443 ms |
+| 大图正向分块发送 | 348 ms | 301 ms |
+| 大图反向完整备份 | 514 ms | 470 ms |
+| 大图反向分块发送 | 371 ms | 348 ms |
+| 大图重发并去重 | 141 ms | 140 ms |
+| 大图双向及重发进程峰值 RSS | 69.7 MB | 69.2 MB |
+
+单轮耗时有波动，反向传输在部分轮次更慢。120 张约 55 KB 的小图在原版本机首传中位数为 559 ms，其中等待接收提交回执约 357 ms。本机 Python 中继的原版单轮首传为 660 ms，其中查重约 140 ms，等待提交回执约 408 ms。后续可在真实高延迟链路复测查重，并评估分批查询摘要的收益。
+
+合并写入后的 Swift 测试、Mac 和 iOS 构建、Swift 与 Android／鸿蒙协议互通及本机 Python 中继验证均通过。故障用例在发送一块或两块后中断，接收端均收到已校验的块并正确处理后续照片。真机 Wi‑Fi、蓝牙和公网吞吐待测。本轮本机测试期间的诊断目录没有相关异常退出记录。
+
+## 同一接收端的分组查重与原件预备
+
+发送端在双方同意当前批次后，发出最多四条带独立 ID 的 v3 查重请求，再逐张上传缺失原件。发送当前组时只提前准备下一组。每组最多四张，累计准备达到 8 MiB 后停止加入后续照片。原件大小在准备后取得，最后一张可跨过预算。收到并核验的去重或错误回执在断线时继续计入结果。
+
+在同一台 Mac 的 Swift Debug 测试进程中，对实际 Python 中继的两条 TLS 连接各增加 40 ms 单向延迟。设备之间的附加 RTT 约 160 ms。样本为 24 张 54,825 字节的 JPEG。基线为上一轮合并写入后的版本。每个版本取三轮中位数，首传核对入库 24 张，重发核对跳过 24 张。
+
+| 高延迟中继回环 | 基线 | 分组查重后 |
+| --- | ---: | ---: |
+| 首传完整批次 | 8.37 秒 | 5.47 秒 |
+| 重发完整批次 | 4.32 秒 | 1.36 秒 |
+| 首传中等待查重 | 约 4.0 秒 | 约 1.0 秒 |
+
+鸿蒙协议另在 Mac 上的 Node 进程中做五轮交替对比。模拟 24 ms RTT，12 张已备份照片的重发中位数从 361.0 ms 降至 132.1 ms。同一份 112,562,552 字节样图再次双向收发和重发后摘要一致，Node 进程的峰值 RSS 中位数为 125.14 MiB 和 125.83 MiB。
+
+自动化用例覆盖四条查重的并发等待、重复摘要防止重复上传、逐张查重错误、错误请求 ID、部分回执后断线、上传期间断线、下一组准备重叠与清理。Swift、Kotlin/JVM、Node 协议测试与跨端 TLS 互通通过。Mac、iOS 和 Android 调试构建通过，鸿蒙通过公开 API 12 SDK 的无扫码验证构建。实际设备和实际公网链路下的吞吐需要单独测量。
+
+## 复测大文件与小图批次
+
+下列命令从仓库样张生成一个 112.6 MB 压力文件和 120 张各具不同摘要的小图。基准在临时库中收发，大图用例输出双向收发、重发去重和进程峰值 RSS，小图用例输出首传及重发的阶段耗时。
 
 ```sh
 sample_dir=$(mktemp -d)
-python3 - "$sample_dir/stress.jpg" <<'PY'
+python3 - "$sample_dir" <<'PY'
 import sys
 from pathlib import Path
 
+root = Path(sys.argv[1])
 source = Path("Prototype/assets/lighthouse.jpg").read_bytes()
 assert source[:2] == b"\xff\xd8" and source[-2:] == b"\xff\xd9"
-with Path(sys.argv[1]).open("xb") as image:
+with (root / "stress.jpg").open("xb") as image:
     image.write(source[:-2])
     image.seek(112_562_550)
     image.write(source[-2:])
+source = Path("Prototype/assets/hills.jpg").read_bytes()
+assert source[:2] == b"\xff\xd8"
+(root / "small").mkdir()
+for index in range(120):
+    marker = b"\xff\xef\x00\x06" + index.to_bytes(4, "big")
+    (root / "small" / f"{index:03d}.jpg").write_bytes(source[:2] + marker + source[2:])
 PY
-MEMOLIGHT_BENCHMARK_PHOTO="$sample_dir/stress.jpg" swift test --filter benchmarkLargePhotoOverLoopback
+MEMOLIGHT_BENCHMARK_PHOTO="$sample_dir/stress.jpg" \
+MEMOLIGHT_BENCHMARK_SMALL_DIRECTORY="$sample_dir/small" \
+swift test --filter 'benchmarkLargePhotoOverLoopback|benchmarkSmallPhotoBatch' --no-parallel
+
+MEMOLIGHT_BENCHMARK_SMALL_DIRECTORY="$sample_dir/small" \
+scripts/test-relay.sh --filter benchmarkSmallPhotoBatch --no-parallel
+
+mkdir "$sample_dir/small-24"
+cp "$sample_dir/small"/{000..023}.jpg "$sample_dir/small-24/"
+MEMOLIGHT_BENCHMARK_SMALL_DIRECTORY="$sample_dir/small-24" MEMOLIGHT_TEST_RELAY_DELAY_MS=40 \
+scripts/test-relay.sh --filter benchmarkSmallPhotoBatch --no-parallel
 ```
 
 ## 验证范围

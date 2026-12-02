@@ -840,7 +840,17 @@ final class BackupModel {
     }
 
     private func updateOutgoingCounts(_ update: BackupProgress, peerID: UUID, on connection: LANSession, batchID: UUID) {
-        guard let index = activeDelivery(peerID, on: connection, batchID: batchID) else { return }
+        let index: Int
+        if let active = activeDelivery(peerID, on: connection, batchID: batchID) {
+            index = active
+        } else {
+            // The disconnect monitor can reach the workbench before the sender drains its verified replies.
+            guard update.interrupted, latestBatchID == batchID, connections[peerID] == nil,
+                  let failed = peers.firstIndex(where: { $0.id == peerID && $0.phase == .failed && !$0.isConnected }),
+                  let previous = peers[failed].progress, update.total == previous.total,
+                  update.completed >= previous.completed else { return }
+            index = failed
+        }
         peers[index].progress = update
         if legacyTarget == peerID { progress = update }
     }

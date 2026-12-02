@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
 # Run the native backup flow through the actual relay using a process-local test CA.
+# MEMOLIGHT_TEST_RELAY_DELAY_MS optionally adds this latency per direction on each relay connection.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/memolight-relay.XXXXXXXX")
 relay_pid=
+proxy_pid=
 cleanup() {
-    if [[ -n "$relay_pid" ]]; then
-        kill "$relay_pid" 2>/dev/null || true
-        wait "$relay_pid" 2>/dev/null || true
-    fi
+    local pid
+    for pid in "$proxy_pid" "$relay_pid"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     rm -rf "$fixture"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+wait_for_port() {
+    local pid=$1 log=$2 prefix=$3 port attempt
+    for ((attempt=0; attempt<100; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then cat "$log" >&2; return 1; fi
+        port=$(awk -v prefix="$prefix" 'index($0, prefix) == 1 && $NF ~ /^[0-9]+$/{print $NF; exit}' "$log")
+        if [[ -n "$port" ]]; then printf '%s\n' "$port"; return; fi
+        sleep 0.1
+    done
+    echo "Test relay or delay proxy did not become ready." >&2
+    cat "$log" >&2
+    return 1
+}
 
 cat > "$fixture/ca.cnf" <<'CONF'
 [req]
@@ -47,13 +65,14 @@ export MEMOLIGHT_RELAY_ACCESS_KEY
 python3 -B Relay/server.py --cert "$fixture/server.pem" --key "$fixture/server.key" \
     --bind 127.0.0.1 --port 0 >"$fixture/relay.log" 2>&1 &
 relay_pid=$!
-for ((attempt=0; attempt<100; attempt++)); do
-    if ! kill -0 "$relay_pid" 2>/dev/null; then cat "$fixture/relay.log" >&2; exit 1; fi
-    MEMOLIGHT_TEST_RELAY_PORT=$(awk '/^光影拾记中继正在监听 TCP 端口 [0-9]+$/{print $NF; exit}' "$fixture/relay.log")
-    if [[ -n "$MEMOLIGHT_TEST_RELAY_PORT" ]]; then break; fi
-    sleep 0.1
-done
-if [[ -z "$MEMOLIGHT_TEST_RELAY_PORT" ]]; then echo "Test relay did not become ready." >&2; exit 1; fi
+MEMOLIGHT_TEST_RELAY_PORT=$(wait_for_port "$relay_pid" "$fixture/relay.log" "光影拾记中继正在监听 TCP 端口 ")
+if [[ -n "${MEMOLIGHT_TEST_RELAY_DELAY_MS:-}" ]]; then
+    python3 -B scripts/delay-test-relay.py "$MEMOLIGHT_TEST_RELAY_PORT" "$MEMOLIGHT_TEST_RELAY_DELAY_MS" \
+        >"$fixture/proxy.log" 2>&1 &
+    proxy_pid=$!
+    MEMOLIGHT_TEST_RELAY_PORT=$(wait_for_port "$proxy_pid" "$fixture/proxy.log" "Test relay delay listening on ")
+    printf 'Test relay delay is %s ms one-way per relay connection.\n' "$MEMOLIGHT_TEST_RELAY_DELAY_MS"
+fi
 export MEMOLIGHT_TEST_RELAY_PORT
 if [[ ${1:-} == --android ]]; then
     shift
@@ -61,4 +80,9 @@ if [[ ${1:-} == --android ]]; then
 else
     if [[ $# == 0 ]]; then set -- --filter 'BackupReplayTests|RelayInterruptionTests'; fi
     swift test "$@"
+fi
+if [[ -n "$proxy_pid" ]] && ! kill -0 "$proxy_pid" 2>/dev/null; then
+    echo "Test relay delay proxy exited during the run." >&2
+    cat "$fixture/proxy.log" >&2
+    exit 1
 fi

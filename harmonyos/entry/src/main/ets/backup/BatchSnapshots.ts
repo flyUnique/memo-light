@@ -14,11 +14,14 @@ class SnapshotEntry {
 export class BatchSnapshots {
   private readonly recipients: Set<number>;
   private readonly entries = new Map<number, SnapshotEntry>();
-  private readonly prepare: (index: number) => Promise<PreparedPhoto>;
+  private readonly prepare: (index: number, cancelled: () => boolean) => Promise<PreparedPhoto>;
+  private readonly isConnected: (recipient: number) => boolean;
 
-  constructor(recipients: number[], prepare: (index: number) => Promise<PreparedPhoto>) {
+  constructor(recipients: number[], prepare: (index: number, cancelled: () => boolean) => Promise<PreparedPhoto>,
+    isConnected: (recipient: number) => boolean) {
     this.recipients = new Set(recipients);
     this.prepare = prepare;
+    this.isConnected = isConnected;
   }
 
   async borrow(index: number, recipient: number): Promise<PreparedPhoto> {
@@ -27,7 +30,7 @@ export class BatchSnapshots {
     }
     let entry = this.entries.get(index);
     if (entry === undefined) {
-      entry = new SnapshotEntry(this.prepare(index), this.recipients);
+      entry = new SnapshotEntry(this.prepare(index, () => this.hasNoConnectedRecipient()), this.recipients);
       this.entries.set(index, entry);
     }
     const photo = await entry.photo;
@@ -45,6 +48,13 @@ export class BatchSnapshots {
     for (const index of Array.from(this.entries.keys())) {
       await this.release(index, recipient);
     }
+  }
+
+  private hasNoConnectedRecipient(): boolean {
+    for (const recipient of this.recipients) {
+      if (this.isConnected(recipient)) return false;
+    }
+    return true;
   }
 
   private async release(index: number, recipient: number): Promise<void> {

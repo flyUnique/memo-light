@@ -69,7 +69,21 @@ internal data class PairedDevice(
     val receiving: Boolean = false,
     val incomingInterrupted: Boolean = false,
     val incomingRejected: Boolean = false,
-)
+    val outgoingAttempt: Any? = null,
+) {
+    fun reportOutgoingProgress(attempt: Any, progress: BatchProgress): PairedDevice {
+        if (outgoingAttempt !== attempt) return this
+        if (connected && (outgoing == OutgoingPhase.WAITING || outgoing == OutgoingPhase.SENDING)) {
+            return copy(outgoing = OutgoingPhase.SENDING, outgoingProgress = progress)
+        }
+        if (!connected && outgoing == OutgoingPhase.INTERRUPTED && progress.stage == null &&
+            progress.completed >= (outgoingProgress?.completed ?: 0)
+        ) {
+            return copy(outgoingProgress = progress)
+        }
+        return this
+    }
+}
 
 internal data class IncomingOffer(val peerId: Int, val count: Int)
 
@@ -432,7 +446,9 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         if (state.value.sending || uris.isEmpty()) return
         selection = uris.toList()
         mutableState.update { state ->
-            state.copy(selectionCount = selection.size, devices = state.devices.map { it.copy(outgoing = null, outgoingProgress = null) })
+            state.copy(selectionCount = selection.size, devices = state.devices.map {
+                it.copy(outgoing = null, outgoingProgress = null, outgoingAttempt = null)
+            })
         }
     }
 
@@ -458,7 +474,11 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         val ids = targets.mapTo(mutableSetOf()) { it.id }
         mutableState.update { state ->
             state.copy(devices = state.devices.map { device ->
-                if (device.id in ids) device.copy(outgoing = OutgoingPhase.QUEUED, outgoingProgress = BatchProgress(selected.size))
+                if (device.id in ids) device.copy(
+                    outgoing = OutgoingPhase.QUEUED,
+                    outgoingProgress = BatchProgress(selected.size),
+                    outgoingAttempt = attempt,
+                )
                 else device
             })
         }
@@ -498,9 +518,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             updatePeer(peer.id) { it.copy(outgoing = OutgoingPhase.WAITING) }
             val result = peer.session.send(count, prepare) { progress ->
                 viewModelScope.launch {
-                    if (isCurrentAttempt(peer, attempt)) updatePeer(peer.id) {
-                        it.copy(outgoing = OutgoingPhase.SENDING, outgoingProgress = progress)
-                    }
+                    updatePeer(peer.id) { it.reportOutgoingProgress(attempt, progress) }
                 }
             }
             if (!isCurrentAttempt(peer, attempt)) return

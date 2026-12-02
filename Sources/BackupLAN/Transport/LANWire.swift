@@ -13,6 +13,8 @@ final class LANWire: Sendable {
     static let pairingTimeout: Duration = .seconds(15)
     static let batchReviewTimeout: Duration = .seconds(90)
     static let batchReplyTimeout: Duration = .seconds(100)
+    // Leave room for frame headers below the HarmonyOS receive queue's byte limit.
+    static let photoFramesPerWrite = 3
     private static let maxControlSize = 16 * 1024
     private static let queue = DispatchQueue(label: "Memolight.LAN", qos: .userInitiated)
     private let connection: NWConnection
@@ -105,17 +107,51 @@ final class LANWire: Sendable {
         try await send(kind: 1, bytes: bytes)
     }
 
+    func send(probes: [LANMessage]) async throws {
+        guard (1...photoProbeGroupLimit).contains(probes.count) else { throw LANError.invalidMessage }
+        var packet = Data()
+        let encoder = JSONEncoder()
+        for probe in probes {
+            guard case .probe = probe else { throw LANError.invalidMessage }
+            let bytes = try encoder.encode(probe)
+            guard bytes.count <= Self.maxControlSize else { throw LANError.invalidMessage }
+            Self.appendFrame(kind: 1, bytes: bytes, to: &packet)
+        }
+        try await send(packet: packet)
+    }
+
     func send(bytes: Data) async throws {
         guard !bytes.isEmpty, bytes.count <= photoChunkSize else { throw LANError.invalidMessage }
         try await send(kind: 2, bytes: bytes)
     }
 
+    func send(photoChunks: [Data]) async throws {
+        guard (1...Self.photoFramesPerWrite).contains(photoChunks.count),
+              photoChunks.allSatisfy({ !$0.isEmpty && $0.count <= photoChunkSize }) else {
+            throw LANError.invalidMessage
+        }
+        // One transport write carries several complete v3 frames.
+        var packet = Data(capacity: photoChunks.reduce(0) { $0 + 5 + $1.count })
+        for chunk in photoChunks {
+            Self.appendFrame(kind: 2, bytes: chunk, to: &packet)
+        }
+        try await send(packet: packet)
+    }
+
     private func send(kind: UInt8, bytes: Data) async throws {
+        var packet = Data(capacity: bytes.count + 5)
+        Self.appendFrame(kind: kind, bytes: bytes, to: &packet)
+        try await send(packet: packet)
+    }
+
+    private static func appendFrame(kind: UInt8, bytes: Data, to packet: inout Data) {
         let length = UInt32(bytes.count)
-        var frame = Data([kind, UInt8(truncatingIfNeeded: length >> 24), UInt8(truncatingIfNeeded: length >> 16),
-                          UInt8(truncatingIfNeeded: length >> 8), UInt8(truncatingIfNeeded: length)])
-        frame.append(bytes)
-        let packet = frame
+        packet.append(contentsOf: [kind, UInt8(truncatingIfNeeded: length >> 24), UInt8(truncatingIfNeeded: length >> 16),
+                                   UInt8(truncatingIfNeeded: length >> 8), UInt8(truncatingIfNeeded: length)])
+        packet.append(bytes)
+    }
+
+    private func send(packet: Data) async throws {
         try await before(Self.timeout) {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
