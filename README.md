@@ -65,6 +65,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 
 | 文档 | 内容 |
 | --- | --- |
+| [品牌手册](docs/brand.md) | 「光影拾记」的名字、时光与记忆的故事、传播文案和摄影选图 |
 | [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
 | [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与光影拾记的设计取舍 |
 | [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |
