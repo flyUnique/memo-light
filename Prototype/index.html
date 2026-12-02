@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1d2139">
-  <title>光影拾记 · 在 Mac 与手机之间备份照片</title>
+  <title>光影拾记 · 设备间备份</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -58,7 +58,8 @@
     .signal { border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px; background: var(--surface); color: var(--muted); white-space: nowrap; font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
     .signal::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #8b92a3; }
     .signal[data-paired="true"]::before { background: #32967d; }
-    .preview-tools { display: flex; align-items: center; gap: 9px; }
+    .preview-tools { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .scenario-switch { white-space: nowrap; }
     .device-switch { display: inline-flex; align-items: center; border: 1px solid var(--line); padding: 3px; border-radius: 12px; }
     .device-switch button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; min-height: 31px; padding: 4px 12px; border-radius: 8px; color: var(--muted); }
     .device-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px #15192c20; }
@@ -84,6 +85,7 @@
     .secondary { background: var(--surface); border-color: var(--line); }
     .text-button { color: var(--accent); padding-inline: 8px; }
     .photo-hero .primary { color: #33305f; background: #fff; padding: 11px 18px; box-shadow: 0 4px 16px #15122624; }
+    .photo-hero .secondary { color: #fff; background: #29143b; border-color: #a7a0bb; }
     .button:disabled { opacity: .5; }
     @media (hover:hover) {
       .button:hover:not(:disabled),.device-switch button:hover,.help:hover { filter: brightness(.95); }
@@ -126,7 +128,7 @@
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-    .access-options { display: inline-grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
+    .access-options { display: inline-grid; grid-template-columns: repeat(4, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
     .access-options button { font-size: 13px; padding: 5px 10px; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; white-space: nowrap; }
     .access-options [aria-pressed="true"] { border-color: var(--selected-line); background: var(--accent-soft); color: var(--accent); }
     .access-fields { display: grid; gap: 10px; }
@@ -173,7 +175,7 @@
     .stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin: 18px 0; }
     .stats div { border-radius: 12px; padding: 12px; background: var(--canvas); }
     .stats dt { font-size: 13px; color: var(--muted); } .stats dd { margin: 4px 0 0; font-size: 23px; line-height: 1.3; font-weight: 650; font-variant-numeric: tabular-nums; }
-    .phone-panel .button,.phone-panel .text-button { margin: 0 5px 5px 0; }
+    .phone-panel > .button,.phone-panel > .text-button { margin: 0 5px 5px 0; }
     .samples { margin-top: 20px; }
     .samples p { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
     .samples .sample-grid { margin-bottom: 0; }
@@ -185,6 +187,9 @@
     .modal-content > img { width: 100%; height: auto; max-height: 55vh; object-fit: contain; margin-top: 15px; border-radius: 12px; }
     .modal-content p,.modal-content ol { margin: 12px 0 0; color: var(--muted); }
     .modal-content li { margin: 7px 0; }
+    .nearby-results { display: grid; gap: 12px; margin-top: 12px; }
+    .nearby-results p { margin: 0; }
+    .pairing-feedback { margin: 12px 0; }
     .switch-label { color: var(--muted); font-size: 12px; }
     .shell[data-device="phone"] .main { max-width: 770px; }
     @media (min-width:641px) {
@@ -310,9 +315,10 @@
         </div>
         <div class="preview-tools"><span class="switch-label">演示设备</span>
           <div class="device-switch" role="group" aria-label="切换演示设备">
-            <button type="button" data-action="device" data-value="mac" aria-pressed="true" aria-label="切换到 Mac 演示"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg>Mac</button>
-            <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 手机演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>手机</button>
+            <button type="button" data-action="device" data-value="mac" aria-pressed="true" aria-label="切换到 Mac 演示"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg><span>Mac</span></button>
+            <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 手机演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg><span>手机</span></button>
           </div>
+          <button class="text-button scenario-switch" type="button" data-action="scenario" data-value="phones" aria-pressed="false">手机互传</button>
           <button class="help" type="button" data-action="help" title="演示说明" aria-label="演示说明"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
         </div>
       </header>
@@ -351,7 +357,10 @@
     const image = (id) => `<img src="assets/${id}.jpg" alt="${photos[id].title}" width="504" height="504">`;
     const modal = byId('modal');
     const library = { mac: new Set(), phone: new Set() };
-    const channels = { lan: '局域网', tailscale: 'Tailscale', relay: '公网中继' };
+    const phoneLibraries = { mac: new Set(), phone: new Set() };
+    const channels = { lan: '局域网', tailscale: 'Tailscale', relay: '公网中继', bluetooth: '蓝牙' };
+    const demoVerification = '36D8-4F13-4E61-9EAD';
+    const nearbyLifetime = 120_000;
     const folders = { standard: 'Mac 备份文件夹', external: '外置磁盘 / Memolight' };
     const folderLibraries = { standard: new Set(), external: new Set() };
     let folder = null;
@@ -385,6 +394,8 @@
         }
         library.mac = folder ? folderLibraries[folder] : new Set();
         library.phone = records(saved?.phone);
+        phoneLibraries.mac = records(saved?.phonePair?.first);
+        phoneLibraries.phone = records(saved?.phonePair?.second);
         libraryStorageError = null;
       } catch {
         libraryStorageError = 'read';
@@ -393,24 +404,36 @@
     readLibrary();
     const state = {
       pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set() }, job: null,
-      selectedChannel: 'lan', activeChannel: null,
+      selectedChannel: 'lan', activeChannel: null, nearby: false, nearbyExpired: false, phoneDemo: false, creatingInvite: false,
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
       tabs: { mac: 'work', phone: 'work' }
     };
     let pickerDraft;
     let jobTimer;
+    let nearbyTimer;
+    let demoNearbyId = 0x8C21F3;
     let copyFeedbackTimer;
     const peer = (side) => side === 'phone' ? 'mac' : 'phone';
-    const deviceLabel = (side, viewer) => side === 'phone' && viewer === 'mac' ? '手机' : devices[side].label;
+    const deviceLabel = side => state.phoneDemo ? (side === 'mac' ? '手机 A' : '手机 B') : devices[side].label;
+    const recordsFor = side => (state.phoneDemo ? phoneLibraries : library)[side];
     const receiver = () => peer(state.job.sender);
     const paired = () => state.pairing === 'paired';
     const working = () => state.job?.phase === 'running';
+    const hasInterruptedBatch = () => state.job?.phase === 'interrupted';
     const busy = () => state.job?.phase === 'review' || working();
-    const needsFolder = () => paired() && state.job?.phase === 'review' && receiver() === 'mac' && !folder;
+    const needsFolder = () => !state.phoneDemo && paired() && state.job?.phase === 'review' && receiver() === 'mac' && !folder;
     const folderLabel = () => folders[folder] ?? '尚未选择保存位置';
     const hasSession = () => state.pairing === 'scanned' || paired();
     const canChooseFolder = () => state.pairing === 'offline' || needsFolder();
     const announce = (message) => { byId('announcement').textContent = message; };
+    const nearbyExpiredMessage = () => `附近配对已过期。请在 ${deviceLabel('mac')} 上重新开启配对。`;
+    const discoverLabel = () => state.phoneDemo ? '查找附近设备' : '查找附近的 Mac';
+    const nearbyDeviceName = channel => {
+      const name = demoNearbyId.toString(16).toUpperCase();
+      return `${state.phoneDemo ? '设备' : 'Mac'} ${name} · ${channels[channel]}`;
+    };
+    const nearbyVerificationDetails = channel =>
+      `接入渠道 · ${channels[channel]}<br>核对校验码 <strong>${demoVerification}</strong>，确认另一台设备显示相同校验码。`;
 
     function action(label, name, value = '', style = 'primary', graphic = '', disabled = false, accessibleLabel = '') {
       const glyph = graphic ? icon(graphic) : '';
@@ -423,11 +446,11 @@
     }
 
     function renderNav(side) {
-      const destinations = [['work', side === 'mac' ? '工作台' : '备份', 'grid'], ['library', '备份库', 'photos']];
+      const destinations = [['work', side === 'mac' && !state.phoneDemo ? '工作台' : '备份', 'grid'], ['library', '备份库', 'photos']];
       if (side === 'mac') destinations.push(['settings', '设置', 'settings']);
       destinations.push(['guide', '使用指南', 'guide']);
       return destinations.map(([tab, name, graphic]) => `
-        <button type="button" data-action="tab" data-value="${side}-${tab}" aria-label="${name}" title="${name}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}<span>${name}</span>${tab === 'library' && library[side].size ? ` <span class="device-nav-count">${library[side].size}</span>` : ''}</button>
+        <button type="button" data-action="tab" data-value="${side}-${tab}" aria-label="${name}" title="${name}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}<span>${name}</span>${tab === 'library' && recordsFor(side).size ? ` <span class="device-nav-count">${recordsFor(side).size}</span>` : ''}</button>
       `).join('');
     }
 
@@ -447,17 +470,17 @@
       };
       return `<div class="settings-page">
         ${state.activeChannel ? '<p class="hint">修改的参数从下一次生成配对码时生效。</p>' : ''}
-        ${profile('tailscale', field('tailscaleHost', '此 Mac 的 Tailscale 地址', 'mac.demo.ts.net'))}
+        ${profile('tailscale', field('tailscaleHost', state.phoneDemo ? '此设备的 Tailscale 地址' : '此 Mac 的 Tailscale 地址', '100.64.0.2'))}
         ${profile('relay', field('relayHost', '中继服务器', 'relay.example.org')
           + field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"')
           + field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'maxlength="64"'), '演示只记录是否已填写密钥。')}
-        <section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
+        ${state.phoneDemo ? '' : `<section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
           ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', !canChooseFolder())}</div>
-          <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section></div>`;
+          <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section>`}</div>`;
     }
 
     function settingsIssue(channel, values) {
-      if (channel === 'lan') return '';
+      if (channel === 'lan' || channel === 'bluetooth') return '';
       const host = (channel === 'relay' ? values.relayHost : values.tailscaleHost).trim().toLowerCase().replace(/\.$/, '');
       const octets = host.split('.');
       const ipv4 = octets.length === 4 && octets.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
@@ -468,7 +491,7 @@
       const dns = host.length <= 253 && !/^[.\d]+$/.test(host) && octets.every(part => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(part));
       const valid = channel === 'relay' ? (dns || ipv4 || ipv6)
         : (dns && host.endsWith('.ts.net')) || (ipv4 && octets[0] === '100' && +octets[1] >= 64 && +octets[1] <= 127) || ipv6.startsWith('[fd7a:115c:a1e0:');
-      if (!valid) return channel === 'tailscale' ? '请输入此 Mac 的 Tailscale IP 或完整 MagicDNS 名称。' : '请输入中继服务器地址。';
+      if (!valid) return channel === 'tailscale' ? '请输入此设备的 Tailscale IP 或完整 MagicDNS 名称。' : '请输入中继服务器地址。';
       if (channel === 'relay') {
         if (!/^\d+$/.test(values.port) || Number(values.port) < 1 || Number(values.port) > 65535) return 'TLS 端口范围为 1 至 65535。';
         if (!/^[a-f0-9]{64}$/i.test(values.accessKey)) return '使用 64 个十六进制字符作为演示密钥。';
@@ -499,38 +522,65 @@
       return `<section class="summary" aria-label="连接与保存位置"><div class="summary-picker">
         <span id="channel-label">${hasSession() ? '下次配对渠道' : '接入渠道'}</span>
         <div class="access-options" role="group" aria-labelledby="channel-label">${options}</div></div>
-        <p class="summary-location">${icon('folder')}<span>Mac 接收位置</span>${folderLabel()}</p></section>`;
+        ${state.phoneDemo ? '' : `<p class="summary-location">${icon('folder')}<span>Mac 接收位置</span>${folderLabel()}</p>`}</section>`;
     }
 
     function hero(heading, description, buttons) {
       return `<section class="photo-hero"><h3>${heading}</h3><p>${description}</p><div class="action-row">${buttons}</div></section>`;
     }
 
-    function macPairing() {
-      const retry = state.job?.phase === 'interrupted';
-      const heading = retry ? '重新连接手机' : '连接手机';
-      const guidance = settingsIssue(state.selectedChannel, savedSettings);
-      const detail = guidance ? (state.selectedChannel === 'tailscale' ? '尚未配置 Tailscale 地址。' : '尚未配置公网中继参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
-        : { lan: '让两台设备连接同一局域网，然后用手机扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在手机上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在手机上扫描或粘贴配对码。' }[state.selectedChannel]);
-      const panels = {
-        offline: hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr', Boolean(guidance))),
-        code: macPairingTicket(false),
-        scanned: macPairingTicket(true)
-      };
-      // Inactive panels contribute their intrinsic size at the current width.
-      const active = `<div>${panels[state.pairing]}</div>`;
-      const inactive = Object.entries(panels).filter(([step]) => step !== state.pairing)
-        .map(([, panel]) => `<div inert>${panel}</div>`).join('');
-      return `<div class="pair-slot">${active}${inactive}</div>${retry ? resultStats() : ''}`;
+    function pairingFeedback() {
+      const expiry = state.nearbyExpired ? `<p class="hint pairing-feedback">${nearbyExpiredMessage()}</p>` : '';
+      return expiry + (hasInterruptedBatch() ? resultStats() : '');
     }
 
-    function macPairingTicket(scanned) {
+    function macPairing() {
+      const retry = hasInterruptedBatch();
+      const heading = state.phoneDemo ? (retry ? '重新连接另一台手机' : '创建配对邀请') : (retry ? '重新连接手机' : '连接手机');
+      const guidance = settingsIssue(state.selectedChannel, savedSettings);
+      const detail = guidance ? (state.selectedChannel === 'tailscale' ? '尚未配置 Tailscale 地址。' : '尚未配置公网中继参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
+        : { lan: state.phoneDemo ? '两台手机可加入同一 Wi-Fi 或 Android 本地热点。在另一台手机扫描配对码。'
+            : '两台设备可加入同一 Wi-Fi。Mac 和 iPhone 也可在附近通过 Wi-Fi 直连。',
+          tailscale: '两台设备连接同一 Tailscale 网络后，在另一台设备上扫描或粘贴配对码。',
+          relay: '通过中继服务器连接两台设备。在另一台设备上扫描或粘贴配对码。',
+          bluetooth: `开启两端蓝牙并让设备靠近。在另一台设备上点「${discoverLabel()}」，再核对两端校验码。` }[state.selectedChannel]);
+      const bluetooth = state.selectedChannel === 'bluetooth';
+      const primary = action(bluetooth ? '开始蓝牙配对' : '生成配对码', 'make-code', '', 'primary', bluetooth ? 'pair' : 'qr', Boolean(guidance));
+      const nearby = state.selectedChannel === 'lan' ? action('开启附近配对', 'make-code', 'nearby', 'secondary', 'pair') : '';
+      const panels = {
+        offline: hero(heading, detail, primary + nearby),
+        code: macPairingTicket(false, false),
+        scanned: macPairingTicket(true, false),
+        nearbyCode: macPairingTicket(false, true),
+        nearbyScanned: macPairingTicket(true, true)
+      };
+      // Inactive panels contribute their intrinsic size at the current width.
+      const step = state.nearby && state.pairing !== 'offline'
+        ? (state.pairing === 'code' ? 'nearbyCode' : 'nearbyScanned') : state.pairing;
+      const active = `<div>${panels[step]}</div>`;
+      const inactive = Object.entries(panels).filter(([key]) => key !== step)
+        .map(([, panel]) => `<div inert>${panel}</div>`).join('');
+      return `<div class="pair-slot">${active}${inactive}</div>${pairingFeedback()}`;
+    }
+
+    function macPairingTicket(scanned, nearby) {
       const confirmed = state.approvals.has('mac');
-      const heading = scanned ? (confirmed ? '等待手机确认' : '确认配对') : (state.activeChannel === 'lan' ? '等待手机扫码' : '等待手机连接');
-      const description = scanned ? `通过${channels[state.activeChannel]}连接手机。两端确认后，都可以选择照片发送。`
+      const channel = state.activeChannel ?? state.selectedChannel;
+      if (nearby) {
+        const button = scanned
+          ? (confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'secondary', 'arrow')
+            : action('核对一致并确认配对', 'pair', 'mac', 'primary', 'check')) + action('取消配对', 'disconnect', '', 'secondary')
+          : action('前往手机查找', 'jump', 'phone-nearby', 'primary', 'arrow') + action('取消配对', 'cancel-code', '', 'secondary');
+        return phonePanel(scanned ? (confirmed ? '等待手机确认' : '确认配对') : '等待附近设备',
+          scanned ? nearbyVerificationDetails(channel)
+            : `<strong>${nearbyDeviceName(channel)}</strong><br>在另一台设备上点「${discoverLabel()}」，选择此设备。`,
+          'pair', `<div class="action-row">${button}</div>`);
+      }
+      const heading = scanned ? (confirmed ? '等待手机确认' : '确认配对') : (channel === 'lan' ? '等待手机扫码' : '等待手机连接');
+      const description = scanned ? `通过${channels[channel]}连接手机。两端确认后，都可以选择照片发送。`
         : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">手机演示</button> 中模拟扫码，然后在两端确认配对。';
       const buttons = scanned ? (confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'primary', 'arrow')
-        : action('确认配对', 'pair', 'mac', 'primary', 'check'))
+        : action('确认配对', 'pair', 'mac', 'primary', 'check')) + action('取消配对', 'disconnect', '', 'secondary')
         : action('复制配对码', 'copy-code', '', 'pair-copy', 'copy') + action('取消配对', 'cancel-code', '', 'secondary');
       const refresh = scanned ? '' : `<button type="button" class="ticket-refresh" data-action="make-code" aria-label="刷新配对码" title="刷新配对码">${icon('refresh')}</button>`;
       return `<div class="stage"><div class="pair-stage"><div class="pair-info">${titleIcon(scanned ? 'pair' : 'scan')}<h3>${heading}</h3><p>${description}</p>
@@ -549,20 +599,37 @@
     }
 
     function phonePairing() {
-      let content = hero('连接你的 Mac', '扫描或粘贴 Mac 生成的配对码，自动识别接入渠道。',
-        action('前往 Mac 生成配对码', 'jump', 'mac-code', 'primary', 'arrow'));
-      if (state.pairing === 'code') {
-        content = hero('扫描配对码', 'Mac 已生成配对码。模拟扫码后，在两端确认配对。',
-          action('模拟扫码', 'scan', '', 'primary', 'scan'));
+      const reconnecting = hasInterruptedBatch();
+      const host = deviceLabel('mac');
+      const discover = action(discoverLabel(), 'discover-nearby', '', 'secondary', 'pair');
+      let content = hero(reconnecting ? `重新连接 ${host}` : `连接你的 ${host}`,
+        reconnecting ? `扫描或粘贴 ${host} 上的新配对码，也可以在附近重新配对。`
+          : `扫描或粘贴 ${host} 生成的配对码，自动识别接入渠道。`,
+        action(`前往 ${host} 生成配对码`, 'jump', 'mac-code', 'primary', 'arrow') + discover);
+      if (state.pairing === 'code' && !state.nearby) {
+        content = hero('扫描配对码', `${host} 已生成配对码。模拟扫码后，在两端确认配对。`,
+          action('模拟扫码', 'scan', '', 'primary', 'scan') + discover);
+      }
+      if (state.pairing === 'code' && state.nearby) {
+        content = hero(state.phoneDemo ? '连接附近设备' : '连接附近的 Mac', `${host} 已开启附近配对。找到设备后，核对两端的校验码。`,
+          action(discoverLabel(), 'discover-nearby', '', 'primary', 'pair'));
       }
       if (state.pairing === 'scanned') {
         const confirmed = state.approvals.has('phone');
-        content = phonePanel(confirmed ? '等待 Mac 确认' : '确认配对',
-          `通过${channels[state.activeChannel]}连接 Mac。两端确认后，都可以选择照片发送。`, 'pair',
-          confirmed ? action('前往 Mac 确认', 'jump', 'mac-pair', 'secondary', 'arrow')
-            : action('确认配对', 'pair', 'phone', 'primary', 'check'));
+        const approve = confirmed ? action(`前往 ${host} 确认`, 'jump', 'mac-pair', 'secondary', 'arrow')
+          : action(state.nearby ? '核对一致并确认配对' : '确认配对', 'pair', 'phone', 'primary', 'check');
+        content = phonePanel(confirmed ? `等待 ${host} 确认` : '确认配对',
+          state.nearby ? nearbyVerificationDetails(state.activeChannel)
+            : `通过${channels[state.activeChannel]}连接 ${host}。两端确认后，都可以选择照片发送。`, 'pair',
+          `<div class="action-row">${approve}${action('取消配对', 'disconnect', '', 'secondary')}</div>`);
       }
-      return content + samplePreview();
+      const hotspot = state.pairing === 'offline'
+        ? phonePanel('本地热点', 'Android 可在备份页开启本地热点。让另一台设备加入后，选择局域网并生成配对码。', 'pair')
+        : '';
+      const tags = !hasSession() ? phonePanel('NFC 标签', '读取光影拾记标签后进入附近配对。',
+        'scan', action('读取 NFC 标签', 'discover-nearby', 'nfc', 'secondary', 'scan')
+          + action('写入 NFC 标签', 'write-tag', '', 'secondary')) : '';
+      return content + pairingFeedback() + hotspot + tags + samplePreview();
     }
 
     function photoCards(ids, selected) {
@@ -584,7 +651,8 @@
       const detail = selected.size ? `发送后，请在 ${recipient} 确认接收。` : `可以发送给 ${recipient}，也可以接收对方发送的照片。`;
       const choose = action(selected.size ? '重新选择' : '选择照片', 'choose-photos', '',
         selected.size ? 'secondary' : 'primary', 'photos');
-      const send = selected.size ? action(side === 'mac' ? '发送到手机' : '发送到 Mac', 'review', '', 'primary', 'arrow') : '';
+      const send = selected.size ? action(state.phoneDemo ? '发送照片' : side === 'mac' ? '发送到手机' : '发送到 Mac',
+        'review', '', 'primary', 'arrow') : '';
       return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>${detail}</p>
         ${selected.size ? photoCards([...selected]) : ''}<div class="action-row">${send}${choose}</div></div>`;
     }
@@ -606,14 +674,14 @@
     }
 
     function libraryView(side) {
-      const ids = [...library[side]];
-      const missingFolder = side === 'mac' && !folder;
+      const ids = [...recordsFor(side)];
+      const missingFolder = side === 'mac' && !state.phoneDemo && !folder;
       const emptyTitle = missingFolder ? '先选一个保存位置' : '还没有备份的照片';
       const emptyAction = missingFolder && canChooseFolder() ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder') : '';
       const warning = libraryStorageError ? `<div class="stage" role="status"><p>${libraryStorageError === 'read' ? '无法读取演示备份库，请检查浏览器本地存储。' : '浏览器暂时无法保存本次演示记录。'}</p>${action(libraryStorageError === 'read' ? '重新读取' : '重新保存', 'retry-library', '', 'secondary')}</div>` : '';
       const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids)}`
-        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从${side === 'mac' ? '手机' : ' Mac '}收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
-      const storage = side === 'mac' ? folderLabel() : '手机应用内备份库';
+        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从 ${deviceLabel(peer(side))} 收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
+      const storage = side === 'mac' && !state.phoneDemo ? folderLabel() : '手机应用内备份库';
       return `<div class="library-view">${warning}${photos}<div class="shelf-link">
         <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
     }
@@ -720,9 +788,10 @@
       const setting = active?.dataset?.setting;
       const pane = active?.closest('[data-side]');
       const side = state.device;
-      const onMac = side === 'mac';
+      const onHost = side === 'mac';
+      const onMac = onHost && !state.phoneDemo;
       const reading = state.tabs[side] === 'guide';
-      document.querySelector('.shell').dataset.device = side;
+      document.querySelector('.shell').dataset.device = onMac ? 'mac' : 'phone';
       document.querySelector('.shell').classList.toggle('reading', reading);
       const reader = byId('guide-reader');
       reader.hidden = !reading;
@@ -730,23 +799,36 @@
       byId('workbench-title').textContent = { work: onMac ? '工作台' : '备份', library: '备份库', settings: '设置', guide: '使用指南' }[state.tabs[side]];
       byId('workbench-title').parentElement.hidden = reading;
       byId('connection-label').dataset.paired = paired();
-      byId('connection-label').textContent = { offline: '设备未配对', code: state.activeChannel === 'lan' ? '等待扫码' : '等待连接', scanned: '等待确认配对 · ' + channels[state.activeChannel], paired: '设备已配对 · ' + channels[state.activeChannel] }[state.pairing];
+      const invitationStatus = state.nearby ? '等待附近设备' : state.activeChannel === 'lan' ? '等待扫码' : '等待连接';
+      byId('connection-label').textContent = { offline: '设备未配对', code: invitationStatus, scanned: '等待确认配对 · ' + channels[state.activeChannel], paired: '设备已配对 · ' + channels[state.activeChannel] }[state.pairing];
       const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
-      byId('local-icon').innerHTML = icon(side);
-      byId('local-device-name').textContent = onMac ? '此 Mac' : '此手机';
+      byId('local-icon').innerHTML = icon(onMac ? 'mac' : 'phone');
+      byId('local-device-name').textContent = state.phoneDemo ? deviceLabel(side) : onMac ? '此 Mac' : '此手机';
       for (const button of document.querySelectorAll('[data-action="device"]')) {
-        button.setAttribute('aria-pressed', String(button.dataset.value === side));
+        const device = button.dataset.value;
+        button.setAttribute('aria-pressed', String(device === side));
+        button.setAttribute('aria-label', `切换到 ${deviceLabel(device)} 演示`);
+        button.querySelector('span').textContent = deviceLabel(device);
+        button.querySelector('use').setAttribute('href', `#i-${state.phoneDemo ? 'phone' : device}`);
       }
-      byId('mac-nav').hidden = !onMac;
-      byId('phone-nav').hidden = onMac;
-      byId('phone-body').hidden = onMac || reading;
+      const scenario = document.querySelector('[data-action="scenario"]');
+      scenario.setAttribute('aria-pressed', String(state.phoneDemo));
+      scenario.disabled = state.pairing !== 'offline' || hasInterruptedBatch();
+      byId('mac-nav').hidden = !onHost;
+      byId('phone-nav').hidden = onHost;
+      byId('phone-body').hidden = onHost || reading;
       byId('mac-nav').innerHTML = renderNav('mac');
       byId('phone-nav').innerHTML = renderNav('phone');
       const pending = state.tabs.mac !== 'work' && state.job?.phase === 'review' && receiver() === 'mac'
         ? `<div class="pending-request">${action('查看接收请求', 'jump', 'mac-accept', 'primary')}</div>` : '';
-      byId('mac-content').hidden = !onMac || (reading && !pending);
+      const hostWork = state.phoneDemo && !state.creatingInvite && state.pairing === 'offline'
+        ? hero('连接设备', '选择接入渠道并创建邀请，在另一台手机上扫码或查找附近设备。',
+          action('创建配对邀请', 'creation', '', 'primary', 'qr')) + pairingFeedback()
+        : workspaceSummary() + (paired() ? batchWorkspace('mac') + disconnect : macPairing());
+      byId('mac-content').setAttribute('aria-label', `${deviceLabel('mac')} 工作区`);
+      byId('mac-content').hidden = !onHost || (reading && !pending);
       byId('mac-content').innerHTML = pending + (state.tabs.mac === 'guide' ? '' : state.tabs.mac === 'library' ? libraryView('mac')
-        : state.tabs.mac === 'settings' ? settingsPage() : workspaceSummary() + (paired() ? batchWorkspace('mac') + disconnect : macPairing()));
+        : state.tabs.mac === 'settings' ? settingsPage() : hostWork);
       for (const input of document.querySelectorAll('[data-setting]')) input.value = draft[input.dataset.setting];
       checkAccessSettings();
       byId('phone-body').innerHTML = state.tabs.phone === 'library' ? libraryView('phone')
@@ -783,14 +865,64 @@
       state.tabs.phone = 'work';
     }
 
-    function makeCode() {
+    function resetPairing() {
+      clearTimeout(nearbyTimer);
+      state.pairing = 'offline';
+      state.activeChannel = null;
+      state.nearby = false;
+      state.nearbyExpired = false;
+      state.code = '';
+      state.approvals.clear();
+    }
+
+    function pairingStartFocus(side, nearby = false) {
+      if (side === 'phone') {
+        return nearby ? '#phone-body [data-action="discover-nearby"][data-value=""]'
+          : '#phone-body [data-action="jump"][data-value="mac-code"]';
+      }
+      if (settingsIssue(state.selectedChannel, savedSettings)) return '#mac-content [data-action="channel"][aria-pressed="true"]';
+      const value = nearby && state.selectedChannel === 'lan' ? 'nearby' : '';
+      return `#mac-content [data-action="make-code"][data-value="${value}"]`;
+    }
+
+    function nearbyResults() {
+      const found = state.pairing === 'code' && state.nearby;
+      const message = state.nearbyExpired ? '附近配对已过期。' : '暂未找到附近设备。';
+      const creationPlace = state.phoneDemo ? '手机 A 的配对邀请页' : 'Mac 工作台';
+      const content = found ? action(nearbyDeviceName(state.activeChannel), 'select-nearby', '', 'primary', 'pair')
+        : `<p>${message}请在 ${creationPlace} 点「开启附近配对」，或选择「蓝牙」后点「开始蓝牙配对」。</p>`
+          + action(`前往 ${creationPlace}`, 'jump', 'mac-nearby', 'secondary', 'arrow');
+      return `<div class="nearby-results">${content}</div>`;
+    }
+
+    function expireNearby() {
+      const shouldRefocus = document.activeElement?.closest('.pair-slot');
+      resetPairing();
+      state.nearbyExpired = true;
+      if (modal.open && modal.querySelector('[data-action="select-nearby"]')) {
+        byId('modal-content').innerHTML = nearbyResults();
+        modal.querySelector('.close-modal').focus();
+      }
+      render();
+      if (shouldRefocus) focusControl(pairingStartFocus('mac', true));
+      announce(nearbyExpiredMessage());
+    }
+
+    function makeCode(nearby = false) {
       const next = String(100000 + Math.floor(Math.random() * 900000));
       state.code = next === state.code ? String(Number(next) - 1).padStart(6, '0') : next;
       state.activeChannel = state.selectedChannel;
+      state.nearby = nearby || state.selectedChannel === 'bluetooth';
+      state.nearbyExpired = false;
       state.pairing = 'code';
       state.approvals.clear();
       state.tabs.phone = 'work';
-      announce('配对码已生成，可以切到 手机演示进行扫码。');
+      clearTimeout(nearbyTimer);
+      if (state.nearby) {
+        demoNearbyId++;
+        nearbyTimer = setTimeout(expireNearby, nearbyLifetime);
+      }
+      announce(state.nearby ? `已开启附近配对，请在另一台设备上点「${discoverLabel()}」。` : '配对码已生成，可以切到另一台设备扫码。');
     }
 
     async function copyCode(button) {
@@ -817,13 +949,15 @@
     function openReview(side, ids) {
       state.job = { sender: side, ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
       state.tabs.phone = 'work';
+      if (state.phoneDemo) state.tabs[receiver()] = 'work';
       announce(`请在 ${deviceLabel(receiver(), side)} 确认接收。`);
     }
 
     function persistLibrary() {
       try {
         const folders = Object.fromEntries(Object.entries(folderLibraries).map(([key, items]) => [key, [...items]]));
-        localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone], folder, folders }));
+        const phonePair = { first: [...phoneLibraries.mac], second: [...phoneLibraries.phone] };
+        localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone], folder, folders, phonePair }));
         libraryStorageError = null;
       } catch {
         libraryStorageError = 'write';
@@ -831,7 +965,7 @@
     }
 
     function savePhoto(id) {
-      library[receiver()].add(id);
+      recordsFor(receiver()).add(id);
       persistLibrary();
     }
 
@@ -841,7 +975,7 @@
       clearInterval(jobTimer);
       const hadProgressFocus = document.activeElement?.matches('[data-action="interrupt"]');
       const id = job.ids[job.index];
-      if (library[receiver()].has(id)) job.skipped++;
+      if (recordsFor(receiver()).has(id)) job.skipped++;
       else {
         savePhoto(id);
         job.added++;
@@ -862,7 +996,7 @@
     function schedule() {
       const job = state.job;
       job.photoStartedAt = performance.now();
-      job.photoIsDuplicate = library[receiver()].has(job.ids[job.index]);
+      job.photoIsDuplicate = recordsFor(receiver()).has(job.ids[job.index]);
       const duration = job.photoIsDuplicate ? demoDuplicateDuration : demoPhotoDuration;
       jobTimer = setInterval(() => {
         if (!working()) { clearInterval(jobTimer); return; }
@@ -878,16 +1012,16 @@
       if (lostAck) savePhoto(job.ids[job.index]);
       job.phase = 'interrupted';
       job.lostAck = lostAck;
-      state.pairing = 'offline';
-      state.activeChannel = null;
-      state.code = '';
+      resetPairing();
       setWorkTabs();
       announce(lostAck ? '模拟确认丢失。照片已保存，发送端仍显示未完成。' : '模拟断网。已完成的照片已保留。');
     }
 
     const jumpTargets = {
       'mac-code': ['mac', '[data-action="make-code"]'],
+      'mac-nearby': ['mac', '#mac-content [data-action="channel"][aria-pressed="true"]'],
       'phone-scan': ['phone', '[data-action="scan"]'],
+      'phone-nearby': ['phone', '#phone-body [data-action="discover-nearby"][data-value=""]'],
       'phone-pair': ['phone', '[data-action="pair"][data-value="phone"]'],
       'mac-pair': ['mac', '[data-action="pair"][data-value="mac"]'],
       'phone-accept': ['phone', '[data-action="accept"][data-value="phone"]'],
@@ -923,7 +1057,7 @@
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>此页同时模拟 Mac 和手机。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 工作台选择接入渠道并生成配对码，在手机模拟扫码，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
+          showModal('使用演示', '<p>选择「手机互传」可切换到两部手机。照片、二维码与网络故障均为示例，各设备的演示备份库独立保存。</p><ol><li>在 Mac 工作台或手机 A 创建邀请，另一台手机模拟扫码或查找附近设备，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -932,14 +1066,28 @@
           state.device = value;
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
+        case 'scenario':
+          if (state.pairing !== 'offline' || hasInterruptedBatch()) return;
+          state.phoneDemo = !state.phoneDemo;
+          state.creatingInvite = false;
+          state.device = 'mac';
+          state.selected = { mac: new Set(), phone: new Set() };
+          state.job = null;
+          setWorkTabs();
+          window.scrollTo({ top: 0, behavior: 'instant' });
+          break;
+        case 'creation':
+          state.creatingInvite = true;
+          focus = '#mac-content [data-action="channel"][aria-pressed="true"]';
+          break;
         case 'channel':
           if (side !== 'mac' || !Object.hasOwn(channels, value) || state.selectedChannel === value) return;
           state.selectedChannel = value;
+          state.nearbyExpired = false;
           if (state.pairing === 'code') {
-            state.pairing = 'offline';
-            state.activeChannel = null;
-            state.code = '';
-            announce('旧配对码已取消。可以用所选渠道生成新码。');
+            const wasNearby = state.nearby;
+            resetPairing();
+            announce(wasNearby ? '已结束上一次附近配对。可以用所选渠道重新配对。' : '旧配对码已取消。可以用所选渠道生成新码。');
           } else if (hasSession()) {
             announce(`当前连接使用${channels[state.activeChannel]}，下次配对使用${channels[value]}。`);
           }
@@ -995,31 +1143,41 @@
         }
         case 'make-code':
           if (hasSession() || settingsIssue(state.selectedChannel, savedSettings)) return;
-          makeCode();
-          focus = '[data-action="copy-code"]';
+          makeCode(value === 'nearby');
+          focus = state.nearby ? '[data-action="jump"][data-value="phone-nearby"]' : '[data-action="copy-code"]';
           break;
         case 'copy-code':
           if (state.pairing === 'code') void copyCode(button);
           return;
-        case 'cancel-code':
-          if (state.pairing !== 'code') return;
-          state.pairing = 'offline';
-          state.activeChannel = null;
-          state.code = '';
-          announce('已取消配对。');
-          focus = '#mac-content [data-action="make-code"]';
-          break;
         case 'jump': {
           const [side, selector] = jumpTargets[value];
+          if (modal.open) modal.close();
           state.device = side;
           state.tabs[side] = 'work';
+          if (state.phoneDemo && (value === 'mac-code' || value === 'mac-nearby')) state.creatingInvite = true;
           focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]'
             : value === 'mac-code' && settingsIssue(state.selectedChannel, savedSettings)
               ? '#mac-content [data-action="channel"][aria-pressed="true"]' : selector;
           break;
         }
+        case 'discover-nearby':
+          if (side !== 'phone' || hasSession()) return;
+          showModal(discoverLabel(), nearbyResults());
+          return;
+        case 'write-tag':
+          showModal('写入 NFC 标签', '<p>用支持 NFC 的手机写入一张空白 NDEF 标签。读到该标签时会打开附近设备列表。</p>');
+          return;
+        case 'select-nearby':
+          if (state.pairing !== 'code' || !state.nearby) return;
+          clearTimeout(nearbyTimer);
+          modal.close();
+          state.pairing = 'scanned';
+          state.tabs.mac = 'work';
+          announce(`已找到 ${deviceLabel('mac')}，请核对两端校验码并确认配对。`);
+          focus = '[data-action="pair"][data-value="phone"]';
+          break;
         case 'scan':
-          if (state.pairing !== 'code') return;
+          if (state.pairing !== 'code' || state.nearby) return;
           state.pairing = 'scanned';
           state.tabs.mac = 'work';
           announce('模拟扫码完成，请在两端确认配对。');
@@ -1037,7 +1195,7 @@
           state.pairing = 'paired';
           state.code = '';
           announce('设备已配对。两台设备都可以发送照片。');
-          focus = `${pane} [data-action="choose-photos"]`;
+          focus = `${pane} [data-action="${hasInterruptedBatch() && state.job.sender === side ? 'replay' : 'choose-photos'}"]`;
           break;
         case 'choose-photos':
           if (!paired() || busy()) return;
@@ -1095,23 +1253,25 @@
           focus = `#${receiver() === 'mac' ? 'mac-content' : 'phone-body'} [data-action="interrupt"][data-value=""]`;
           break;
         case 'interrupt':
+          focus = pairingStartFocus(side, state.nearby);
           interrupt(value === 'ack');
-          focus = side === 'mac' ? '[data-action="make-code"]' : '[data-action="jump"][data-value="mac-code"]';
           break;
-        case 'disconnect':
-          if (!paired()) return;
+        case 'cancel-code':
+        case 'disconnect': {
+          if (name === 'cancel-code' ? state.pairing !== 'code' : !hasSession()) return;
+          const wasPaired = paired();
+          focus = pairingStartFocus(side, state.nearby);
           if (working()) interrupt(false);
           else {
-            state.pairing = 'offline';
-            state.activeChannel = null;
-            if (state.job?.phase === 'review') state.job.phase = 'interrupted';
-            else state.job = null;
+            resetPairing();
+            if (wasPaired) state.creatingInvite = false;
+            if (wasPaired && state.job?.phase === 'review') state.job.phase = 'interrupted';
+            else if (wasPaired && !hasInterruptedBatch()) state.job = null;
             setWorkTabs();
+            announce(wasPaired ? '设备已断开，可以重新配对。' : '已取消配对。');
           }
-          state.approvals.clear();
-          announce('设备已断开，可以重新生成配对码。');
-          focus = state.device === 'mac' ? '[data-action="make-code"]' : '[data-action="jump"][data-value="mac-code"]';
           break;
+        }
         case 'open-receiver':
           state.device = receiver();
           state.tabs[receiver()] = 'library';

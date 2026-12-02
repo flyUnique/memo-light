@@ -1,0 +1,13 @@
+{
+  "offer": "memolight-nearby:1:00112233-4455-6677-8899-aabbccddeeff|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=|4102444800|129",
+  "nonce": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+  "code": "36D8-4F13-4E61-9EAD",
+  "displayId": "001122",
+  "advertisementName": "ML001122B",
+  "hello": {
+    "nearbyHello": {
+      "version": 3,
+      "nonce": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="
+    }
+  }
+}

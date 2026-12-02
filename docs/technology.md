@@ -7,9 +7,9 @@
 | 原生 App | Swift 6 语言模式、SwiftUI、Observation | 共享备份状态和大部分界面逻辑。Mac 工作台与 iPhone 导航按各自平台呈现，系统权限和选择器由平台代码处理。 |
 | 工程与模块 | `Memolight.xcodeproj` 和仓库内的 Swift Package | Xcode 管理两个应用目标的打包、签名与权限。SwiftPM 管理核心、来源、仓储、局域网模块及各自测试。 |
 | 照片来源 | iPhone 用 PhotoKit 读取授权的本地原件。Mac 用 `NSOpenPanel` 和文件 URL | 通过平台选择器取得用户授权。封装为 `PhotoSource`，现有备份流程可继续支持新的来源。 |
-| 配对和传输 | Network framework、Bonjour、TCP 和 TLS 1.3 | 按邀请通过 Bonjour、Tailscale 地址或公网中继定位 Mac，iPhone 在每条渠道上校验设备证书。同一条连接允许两端轮流发起备份。 |
+| 配对和传输 | Network framework、Bonjour、TCP、BLE L2CAP 和 TLS 1.3 | 按邀请通过 Bonjour、Tailscale、公网中继或蓝牙连接 Mac，手机校验设备证书。同一条连接允许两端轮流发起备份。 |
 | 公网中继 | Python 标准库 asyncio 和 ssl | 独立进程管理有时效的会话并按块转发。端侧验证中继证书，设备间 TLS 在转发通道内独立建立。[部署指南](../Relay/README.md) |
-| 局域网身份 | Security、Swift Certificates 的 `X509`、应用沙盒文件 | Mac 将 P-256 私钥和自签证书保存在仅属主可读写的本地文件中，建立连接时载入内存。iPhone 校验本次二维码中的证书指纹。 |
+| 局域网身份 | Security、Swift Certificates 的 `X509`、应用沙盒文件 | Mac 将 P-256 私钥和自签证书保存在仅属主可读写的本地文件中，建立连接时载入内存。加入端核对邀请中的证书指纹。iPhone 使用同类沙盒文件，Android 证书身份由应用 Keystore 提供。 |
 | 本机配置 | Apple SDK 自带的 SQLite，通过 Swift 的 `SQLite3` 模块访问 | Mac 将目录授权和可复用的渠道参数交给 `LocalConfigurationStore` 管理。CryptoKit AES-GCM 加密中继访问密钥，认证数据绑定服务器地址和端口。事务用于导入旧值和提交更新。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) |
 | 校验和存储 | CryptoKit SHA-256，ImageIO/Uniform Type Identifiers，Foundation 文件 API，Darwin 独占重命名 | 保留原始字节并按内容去重。单张照片及其元数据在同一卷上一次提交，存储格式可独立演进。 |
 | 浏览和导出 | ImageIO 缩略图，Mac 通过 Finder 或系统默认 App 打开，iPhone 通过 Quick Look 和 `ShareLink` | 可复用系统的图片查看和分享能力。缩略图与原件传输分开，导出由用户发起。 |
@@ -23,15 +23,17 @@
 | 决策 | 选用的方案 | 当前取舍 |
 | --- | --- | --- |
 | 原生双端 | SwiftUI 搭配平台 API | 两端共享协议和领域逻辑。相机、照片、Finder 和目录授权留在平台边界，便于逐端验证。 |
-| 文件传输 | 局域网、Tailscale、自建公网中继 | 局域网默认使用 Bonjour。Tailscale 借助用户已有的虚拟网络，公网中继由两端主动连接。三条渠道都要求两台设备同时在线。 |
+| 文件传输 | 局域网、Tailscale、自建公网中继、BLE L2CAP | 局域网使用 Bonjour／NSD。附近备份时，Apple 使用 Network.framework 的点对点 Wi-Fi，Android 通过系统本地热点建立同一局域网。Tailscale 借助用户已有的虚拟网络，公网中继由两端主动连接。蓝牙渠道用 BLE L2CAP 承载设备 TLS 流量。 |
 | 照片备份库 | 按内容摘要组织文件和 JSON 元数据 | 可用 Finder 检查原件，索引可重建。未来需要跨照片查询时可从已提交的文件生成索引。 |
 | 重试 | 以单张照片为单位重新查询、传输或跳过 | 断线后的未完成照片从头发送。当前把长度、摘要和接收端发布作为一致性条件。 |
 | 会话帧 | 限长控制消息加二进制块 | 状态和错误可单独验证。维护会话协议版本，并用协议测试固定互操作和拒绝行为。 |
 
 ## 版本与依赖
 
+- Apple 蓝牙使用 Core Bluetooth，Mac 沙盒开启蓝牙权限，手机首次使用时申请系统权限。iPhone 真机 NFC 需要签名描述文件包含 `com.apple.developer.nfc.readersession.formats` 的 `TAG` 能力。 [Apple Core Bluetooth](https://developer.apple.com/documentation/corebluetooth/cbl2capchannel) · [Apple NFC 标签会话](https://developer.apple.com/documentation/corenfc/nfctagreadersession)
+
 - 部署下限是 macOS 14 和 iOS 17。`Package.swift` 声明 SwiftPM 工具版本 6.0，当前锁定依赖中 `swift-crypto` 的清单要求 Swift 6.2，因此构建工具链下限按 Swift 6.2 管理。
-- 直接依赖只有 `swift-certificates`，声明从 `1.13.0` 起。实际解析为 `1.21.2`，传递依赖为 `swift-asn1 1.7.5` 和 `swift-crypto 5.2.0`。`X509` 只链接到 macOS 上的 `BackupLAN`。
+- 直接依赖只有 `swift-certificates`，声明从 `1.13.0` 起。实际解析为 `1.21.2`，传递依赖为 `swift-asn1 1.7.5` 和 `swift-crypto 5.2.0`。`X509` 链接到 Apple 端的 `BackupLAN`，用于创建本机证书。
 - SwiftPM 和 Xcode 均有 `Package.resolved`。更新依赖时核对两份锁文件的版本与修订一致，再重跑测试和双端构建。
 - 当前验证工具链为 Xcode 27.2 和 Swift 6.4.2。部署下限由工程配置声明，目标构建和最低版本设备实测分别记录。
 
@@ -50,6 +52,69 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 默认测试在独立的临时目录中验证配对身份的首次创建、权限和复用。第二条命令额外启用本机 Bonjour 检查。iOS 构建命令验证编译与打包，安装和真机联调还需要签名、设备与局域网。相关数据兼容性见 [架构设计](architecture.md)。
 
 可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核同一次连接来回传输，以及两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
+
+### 性能验证
+
+先记录受影响的用户操作和瓶颈，再选取对应指标。用同一设备或运行时、构建模式、样本与测量方法比较改动前后。网络测试同时记录接入方式，图库测试区分首次读取和重复打开。重复测量时写明次数并报告中位数。样本和工具应可复现。
+
+| 改动范围 | 主要验证 |
+| --- | --- |
+| 原件读写、格式校验、传输与缓冲 | 用同一份大样图完整双向收发并重发，核对接收字节或摘要、去重结果、完整操作耗时和进程峰值内存。修改块处理时覆盖满块和尾块。格式校验和缓冲分配可另测各自阶段。 |
+| 图库清单、缩略图与选片 | 用同一批样片核对首次打开、重复打开和提交新原件后的刷新。检查展示缓存失效、失败重试和长列表滚动。 |
+| 发现、连接与进度反馈 | 记录发起查找至首次可操作结果的时间、取消后的资源释放，以及传输期间的操作响应。涉及实体链路时明确设备、渠道与测试条件。 |
+
+报告区分进程峰值内存、累计分配和单阶段耗时。回环、桌面 JVM、模拟器和实体设备分别记录。采集条件不足时注明覆盖边界。 [现有性能回归样例](audits/2026-12-02-performance-and-ux.md)
+
+### 附近 Wi-Fi 验证
+
+- 本机核对 Bonjour 的客户端与监听器参数，显式地址和中继继续使用常规连接。通过发布的 Bonjour 服务配对后，在同一 TLS 连接验证双向发送、拒绝与重发去重。
+- Mac 独立测试包确认了附近 Wi-Fi 提示和「生成配对码」入口。iOS 模拟器确认了附近提示，Android API 37 模拟器完成权限拒绝、再次授权、热点开启、凭证显示、关闭和系统租约释放。原型和三端应用包内的图文指南也已核对。
+- 2026-12-02 17:05 至 17:07 本机测试中，iOS 模拟器运行期间出现六次系统服务异常退出，涉及 `intelligencetasksd` 四次和 `AppIntentsLiveEntityService` 两次。主动关闭模拟器时，`dtdeviceinfod` 与 `maild` 各有一次系统停止超时记录。应用进程在关停前保持运行，配对页复查通过。Mac 首次辅助检查超时，打开独立测试窗口后复查成功。Android 测试期间的崩溃与无响应日志为空。
+- 实体 Mac 与 iPhone 的无路由器点对点传输，以及 Mac 实际加入 Android 本地热点后的双向备份，仍需要两台实体设备验证。 [Apple 网络 API 选型](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api) · [Android 本地热点](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot)
+
+### 蓝牙与 NFC 验证
+
+2026-12-02 在 Mac 本机、iOS 27.2 模拟器和 Android API 37 模拟器验收。
+
+| 层级 | 结果 |
+| --- | --- |
+| 自动化 | Swift（含 Bonjour 与 Swift 中继回环）和 Python 中继回归通过。Swift 和 Kotlin 共用附近邀请与校验码夹具，核对未启用附近配对时拒绝、双端确认、双向备份、拒收和重复内容跳过。Swift Mac 主机与 Kotlin/JVM 通过本机替代蓝牙字节流双向发送 112,562,552 字节 JPEG，核对接收原件摘要和重复发送结果。Apple 蓝牙桥以替代流验证双向有界读写和半关闭，NFC 标签解析覆盖空标签、已有标记及外部内容。 |
+| 构建与资源 | Mac、iOS 模拟器、未签名 iOS 设备 build 和 Android 调试 APK 构建通过。Android 协议与应用单元测试通过，Lint 无错误，APK v2 签名验证通过。三个安装包内的指南、样式和配图与仓库资源一致。 |
+| 实际界面 | Mac 前台测试窗口核对了局域网的「生成配对码」「开启附近配对」及蓝牙的「开始蓝牙配对」。iOS 模拟器显示查找入口和 NFC 菜单。Android 模拟器验证了权限拒绝、重新授权、空结果、取消和 NFC 不可用提示。原型在 1040 和 640 CSS px 验证了启用蓝牙、取消后重试、NFC 发现、双端核对和工作台卡片位置。 |
+| 实体无线与签名 | Mac 与 iPhone、Mac 与 Android 的 BLE 广播发现、关闭 Wi-Fi 后双向收发及实体 NFC 标签读写待联调。iOS 真机安装需要含 NFC Tag Reading 能力的签名描述文件。 |
+
+17:20:06，Mac 临时蓝牙桥测试辅助程序 `BridgeCheck` 在清理时因重复恢复测试 continuation 退出一次。修正测试夹具并手动重启后，双向字节和半关闭检查通过。17:26:53，iOS 模拟器的 `AppIntentsLiveEntityService` 异常退出一次，光影拾记进程保持运行并完成界面截图。主动关闭模拟器时，`chronod`、`dmd`、`icloudmailagent`、`tccd`、`maild` 共记录五次系统服务退出超时。Mac、iOS 和 Android 本轮应用诊断中未发现光影拾记崩溃。
+
+### 附近配对交互与 Android 性能复验
+
+2026-12-02 在本机、桌面 JVM 和模拟器验证。探测、接收与重发保留证书核对、双方确认、逐批授权和接收端原件校验。
+
+| 检查 | 结果 |
+| --- | --- |
+| 原型与本机界面 | Chrome 10 项检查通过，覆盖 1040、640、390 和 320 CSS px、两种外观、扫码取消、附近邀请失效续开及两个发送角色的中断恢复。Mac 前台测试包在 1040 和 640 pt 确认可操作的配对入口。iOS 27.2 模拟器显示附近入口和 NFC 菜单。Android API 37 模拟器在同一应用进程两次打开备份库，均显示正确的空库。 |
+| 自动化与构建 | Swift 测试含 Bonjour、中继回环、广播失效与旧回调隔离。Python 中继 5 项、Android 应用 10 项和 JVM 协议 15 项通过。Mac、iOS 模拟器、未签名 iOS 设备构建与 Android 调试 APK 通过。Android Lint 无错误，三端包内指南通过一致性检查。 |
+| 大图回环 | 用 112,562,552 字节样图交错验证 Swift Mac 与桌面 Kotlin/JVM 的局域网回环，旧版与缓冲优化版各三次。拒收、双向收发及重发去重均通过。Kotlin 测试进程峰值内存占用中位数从 159.2 MiB 降至 103.6 MiB。另用替代蓝牙字节流验证一次附近 TLS 回环。 |
+| JPEG 扫描 | 对同一 112,562,552 字节样图在桌面 JVM 交错运行旧版和新版，两次预热、各五次测量。结构扫描中位数从 599.9 ms 降至 70.6 ms。此阶段计时排除系统图片解码、网络与磁盘提交。 |
+| 展示清单 | 1000 条合成记录各重复读取五次。桌面 JVM 中位数从 127.9 ms 降至 0.029 ms，计时排除界面布局与图片解码。 |
+| 接收缓冲分配 | 读取 2048 个 64 KiB 正文帧的 JVM 线程累计分配从 134,338,512 字节降至 163,904 字节。完整往返的进程峰值另见大图回环。 |
+
+本轮未发现光影拾记意外退出。17:39:57 主动关闭 iOS 模拟器时有五条系统服务停止超时记录，分别为 `chronod`、`dmd`、`filecoordinationd`、`swcd` 和 `tccd`。关停前已核对应用进程与截图。实体蓝牙发现、广播中断恢复、无线吞吐和手机性能仍待真机测试。
+
+### 手机互传验证
+
+2026-12-02 在本机、iOS 27.2 模拟器和 Android API 37 模拟器完成验证。
+
+| 层级 | 结果 |
+| --- | --- |
+| Android 主机与 Swift 客户端 | 局域网、局域网附近发现、蓝牙、Tailscale 与公网中继各在一次连接内完成拒收、双向原件收发及双向重发去重。局域网、蓝牙和中继用 112,562,552 字节 JPEG。蓝牙通过受控回环字节桥替代电波，附近发现和 Tailscale 使用回环端点。中继运行实际 Python 服务，以测试 CA 验证外层 TLS。附近路径也在两端比对了校验码。 |
+| iOS 模拟器 | 应用沙盒生成保密的签名身份。邀请端核对本次桥接的回环来源后，经限长测试字节流建立 TLS。两端拒收、交替发送、重发一批，并逐字节核对落盘原件。另测试虚拟地址无法绑定时的 Tailscale 回环创建路径。 |
+| Android 模拟器 | 实际应用创建局域网 TLS 与 NSD 邀请，显示二维码，取消后恢复创建入口。流程内应用进程保持运行。 |
+| 原型与构建 | Chrome 验证手机创建和加入、两部手机轮换发送、蓝牙邀请经 NFC 入口加入，以及填写远程设置后使用 Tailscale 和公网中继。Mac、iOS 模拟器、iOS 未签名真机目标及 Android 调试构建通过，三个 App 包内指南与仓库一致。 |
+| 回归 | Swift 测试含 Bonjour、中继回环、蓝牙桥来源和远程邀请码保持。Swift 主机与 Kotlin 加入端的大图局域网回归通过。Android 应用 13 项和 JVM 协议 21 项通过。Lint 无错误，APK v2 签名通过。 |
+
+iOS 模拟器的 `AppIntentsLiveEntityService` 在 17:59:54 和 18:05:06 各退出一次，两轮应用测试均通过。两轮主动关停共记录六条系统服务退出超时。Android 模拟器在 17:59–18:00 启动期间共七条系统或后台进程无响应记录，首次界面检查遇到 System UI 提示。待系统恢复后，同一模拟器通过二维码创建和取消复测。应用诊断未见意外退出。
+
+实体手机之间的局域网、Apple 点对点 Wi-Fi、Android 本地热点、BLE 和 NFC，真实 Tailnet 及部署后的公网中继待设备联调。平台监听使用 Android 系统 VPN 接口或 iOS 的限定回环。 [Tailscale Android 后端](https://github.com/tailscale/tailscale-android/blob/main/libtailscale/backend.go) · [Tailscale 设备互通](https://tailscale.com/docs/how-to/connect-to-devices)
 
 ## 维护应用内使用指南
 

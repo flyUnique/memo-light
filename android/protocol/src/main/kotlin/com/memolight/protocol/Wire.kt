@@ -55,7 +55,7 @@ internal class Control private constructor(val json: JsonObject) {
 
 internal sealed interface Frame {
     data class Message(val control: Control) : Frame
-    data class Bytes(val data: ByteArray) : Frame
+    data class Bytes(val data: ByteArray, val length: Int) : Frame
 }
 
 /** One reader owns a stream. Writes hold a lock for one full frame. */
@@ -66,7 +66,9 @@ internal class Wire(
 ) {
     private val reader = DataInputStream(input)
     private val writer = DataOutputStream(BufferedOutputStream(output, PHOTO_CHUNK_SIZE + FRAME_HEADER_SIZE))
+    private var photoBuffer: ByteArray? = null
 
+    /** Consume byte frames synchronously, before the next read reuses their buffer. */
     fun read(firstByteTimeout: Int = 0): Frame {
         readTimeout(firstByteTimeout)
         val kind = reader.readUnsignedByte()
@@ -78,16 +80,17 @@ internal class Wire(
             else -> throw ProtocolException()
         }
         if (length !in 1..limit) throw ProtocolException()
+        if (kind == BYTES) {
+            val bytes = photoBuffer ?: ByteArray(PHOTO_CHUNK_SIZE).also { photoBuffer = it }
+            reader.readFully(bytes, 0, length)
+            return Frame.Bytes(bytes, length)
+        }
         val bytes = ByteArray(length)
         reader.readFully(bytes)
-        return if (kind == CONTROL) {
-            val json = try { bytes.decodeToString(throwOnInvalidSequence = true) } catch (_: java.nio.charset.CharacterCodingException) {
-                throw ProtocolException()
-            }
-            Frame.Message(Control.decode(json))
-        } else {
-            Frame.Bytes(bytes)
+        val json = try { bytes.decodeToString(throwOnInvalidSequence = true) } catch (_: java.nio.charset.CharacterCodingException) {
+            throw ProtocolException()
         }
+        return Frame.Message(Control.decode(json))
     }
 
     fun control(firstByteTimeout: Int = 0): Control =

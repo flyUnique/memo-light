@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.memolight.protocol.LanInvitation
+import com.memolight.protocol.NearbyOffer
 import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
 import java.net.InetSocketAddress
@@ -15,16 +16,22 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class MacDiscovery(context: Context) {
+internal class DeviceDiscovery(context: Context) {
     private val manager = context.getSystemService(NsdManager::class.java)
 
-    suspend fun find(invitation: LanInvitation): InetSocketAddress {
-        invitation.checkExpiry()
+    suspend fun find(invitation: LanInvitation): InetSocketAddress =
+        find(invitation.serviceName, invitation.expiresAt)
+
+    suspend fun find(offer: NearbyOffer): InetSocketAddress = find(offer.serviceName, offer.expiresAt)
+
+    private suspend fun find(serviceName: String, expiresAt: Instant): InetSocketAddress {
+        val available = Duration.between(Instant.now(), expiresAt)
+        if (available.isNegative || available.isZero) throw PairingException(PairingFailure.EXPIRED)
         val service = manager ?: throw PairingException(PairingFailure.NETWORK)
-        val budget = minOf(15_000, Duration.between(Instant.now(), invitation.expiresAt).toMillis())
-        return withTimeoutOrNull(budget) { discover(service, invitation.serviceName) }
+        val budget = minOf(15_000, available.toMillis())
+        return withTimeoutOrNull(budget) { discover(service, serviceName) }
             ?: run {
-                invitation.checkExpiry()
+                if (expiresAt <= Instant.now()) throw PairingException(PairingFailure.EXPIRED)
                 throw PairingException(PairingFailure.NETWORK)
             }
     }

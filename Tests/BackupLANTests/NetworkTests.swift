@@ -478,6 +478,19 @@ struct NetworkTests {
         }
     }
 
+    @Test
+    func peerWiFiIsEnabledOnlyForBonjourPairing() throws {
+        let fingerprint = Data(repeating: 1, count: 32)
+        let service = NWEndpoint.service(name: "Memolight-test", type: LANInvitation.serviceType, domain: "local.", interface: nil)
+        let direct = NWEndpoint.hostPort(host: "127.0.0.1", port: 443)
+        let identity = try TLSIdentity.generate().identity
+
+        #expect(LANWire.clientParameters(fingerprint: fingerprint, endpoint: service).includePeerToPeer)
+        #expect(!LANWire.clientParameters(fingerprint: fingerprint, endpoint: direct).includePeerToPeer)
+        #expect(try LANWire.serverParameters(identity: identity, advertisesBonjour: true).includePeerToPeer)
+        #expect(try !LANWire.serverParameters(identity: identity).includePeerToPeer)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_BONJOUR"] == "1"))
     func pairingUsesAdvertisedBonjourService() async throws {
         let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: true)

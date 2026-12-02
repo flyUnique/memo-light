@@ -34,8 +34,8 @@ struct BackupBatchView: View {
     private let peerName = "手机"
     private let sendTitle = "发送到手机"
     #else
-    private let peerName = "Mac"
-    private let sendTitle = "发送到 Mac"
+    private let peerName = "对方设备"
+    private let sendTitle = "发送照片"
     #endif
 
     @ViewBuilder private var sending: some View {

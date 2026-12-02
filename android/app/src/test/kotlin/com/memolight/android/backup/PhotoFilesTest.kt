@@ -6,6 +6,7 @@ import com.memolight.protocol.PhotoFailure
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -42,6 +43,54 @@ class PhotoFilesTest {
         assertTrue(files.list().isEmpty())
         assertTrue(library.listFiles().orEmpty().isEmpty())
     }
+
+    @Test
+    fun reusesDisplayInventoryUntilAnotherReceiverPublishesAnOriginal() = withLibrary { files, library ->
+        assertTrue(files.list().isEmpty())
+        assertTrue(files.store(descriptor) { it.write(bytes) })
+        val published = files.list().single()
+        library.resolve(hash).resolve("name").writeText("更改的展示名.jpg")
+        assertEquals(descriptor.displayName, files.list().single().name)
+
+        val other = PhotoFiles(library, library.parentFile ?: error("expected a library parent")) { PhotoFormat.JPEG }
+        val extra = descriptorFor(byteArrayOf(0), "另一张.jpg")
+        assertTrue(other.store(extra) { it.write(0) })
+        assertEquals(setOf(extra.displayName, "更改的展示名.jpg"), files.list().map { it.name }.toSet())
+
+        published.file.writeBytes(byteArrayOf(12, 0, 56))
+        assertEquals(PhotoFailure.CORRUPT, assertFailsWith<PhotoException> { files.contains(descriptor) }.failure)
+    }
+
+    @Test
+    fun retriesAnInventoryReadAfterTheLibraryBecomesReadable() = withLibrary { files, library ->
+        library.writeText("fixture: the directory is unavailable")
+        assertFailsWith<IOException> { files.list() }
+        assertTrue(library.delete())
+        assertTrue(files.store(descriptor) { it.write(bytes) })
+        assertEquals(descriptor.displayName, files.list().single().name)
+    }
+
+    @Test
+    fun anUnreadableDisplayNameDoesNotHideOtherBackups() = withLibrary { files, library ->
+        val extra = descriptorFor(byteArrayOf(0), "另一张.jpg")
+        assertTrue(files.store(descriptor) { it.write(bytes) })
+        assertTrue(files.store(extra) { it.write(0) })
+        val name = library.resolve(hash).resolve("name").toPath()
+        if (!Files.getFileStore(name).supportsFileAttributeView("posix")) return@withLibrary
+        val original = Files.getPosixFilePermissions(name)
+        try {
+            Files.setPosixFilePermissions(name, PosixFilePermissions.fromString("---------"))
+            if (!Files.isReadable(name)) assertEquals(extra.displayName, files.list().single().name)
+        } finally {
+            Files.setPosixFilePermissions(name, original)
+        }
+    }
+
+    private fun descriptorFor(bytes: ByteArray, name: String) = BackupPhoto(
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
+        bytes.size.toLong(),
+        name,
+    )
 
     private fun withLibrary(test: (PhotoFiles, File) -> Unit) {
         val base = Files.createTempDirectory("memolight-library").toFile()

@@ -3,6 +3,7 @@ package com.memolight.android.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.text.format.Formatter
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.memolight.android.R
@@ -58,6 +60,7 @@ import com.memolight.protocol.PhotoStage
 internal fun MemolightApp(model: BackupViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var exportPhoto by remember { mutableStateOf<LibraryPhoto?>(null) }
 
@@ -70,11 +73,12 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
 
     val incoming = state.incomingCount
     LaunchedEffect(incoming) { if (incoming != null) tab = 0 }
-
-    val openLibrary = {
-        tab = 1
-        model.refreshLibrary()
+    LaunchedEffect(tab) { if (tab == 1) model.watchLibrary() }
+    LifecycleStartEffect(model, activity) {
+        onStopOrDispose { if (activity?.isChangingConfigurations != true) model.stopHosting() }
     }
+
+    val openLibrary = { tab = 1 }
     val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffc4bbff))
     else lightColorScheme(primary = Color(0xff5749c5))
     MaterialTheme(colorScheme = scheme) {
@@ -84,10 +88,7 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
                 destinations.forEachIndexed { index, (label, icon) ->
                     NavigationBarItem(
                         selected = tab == index,
-                        onClick = {
-                            tab = index
-                            if (index == 1) model.refreshLibrary()
-                        },
+                        onClick = { tab = index },
                         icon = { Icon(painterResource(icon), contentDescription = null) },
                         label = { Text(label) },
                     )
@@ -106,7 +107,9 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
                     1 -> LibraryPage(
                         state.photos,
                         state.loadingLibrary,
+                        state.libraryLoadFailed,
                         state.libraryMessage,
+                        retry = model::retryLibrary,
                         preview = { photo ->
                             try {
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", photo.file)
@@ -175,8 +178,12 @@ private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary
             }
         } else {
             PairingPanel(state, model)
+            if (state.connection == ConnectionPhase.DISCONNECTED || state.connection == ConnectionPhase.DISCOVERING) {
+                NearbyPanel(state, model)
+            }
         }
         state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (state.connection == ConnectionPhase.DISCONNECTED) HotspotPanel(model)
         state.interruptedProgress?.let {
             Text("本批已中断", style = MaterialTheme.typography.titleMedium)
             Counters(it)
@@ -189,7 +196,7 @@ private fun TransferActions(state: BackupUiState, model: BackupViewModel, openLi
     val offer = state.incomingCount
     if (offer != null) {
         Text("确认接收 $offer 张照片", style = MaterialTheme.typography.titleMedium)
-        Text("这批照片来自 Mac，接收后将保存到本机备份库。")
+        Text("这批照片来自对方设备，接收后将保存到本机备份库。")
         BatchActions("确认接收", { model.decide(true) }, "拒绝本批", { model.decide(false) })
         return
     }
@@ -206,7 +213,7 @@ private fun TransferActions(state: BackupUiState, model: BackupViewModel, openLi
         ProgressPanel(outgoing, receiving = false, running = state.sending)
     } else if (state.sending) {
         Text("等待接收端确认")
-        Text("已提交 ${state.selectionCount} 张照片，请在 Mac 上确认接收。")
+        Text("已提交 ${state.selectionCount} 张照片，请在对方设备上确认接收。")
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
     if (state.canStart && outgoing != null) {
@@ -218,10 +225,10 @@ private fun TransferActions(state: BackupUiState, model: BackupViewModel, openLi
     } else if (state.canStart) {
         Text(if (state.selectionCount == 0) "选择要备份的照片" else "已选 ${state.selectionCount} 张照片")
         if (state.selectionCount > 0) {
-            Text("发送后，请在 Mac 确认接收。")
-            BatchActions(if (state.retrying) "重试这一批" else "发送到 Mac", model::send, "重新选择", choosePhotos)
+            Text("发送后，请在对方设备上确认接收。")
+            BatchActions(if (state.retrying) "重试这一批" else "发送照片", model::send, "重新选择", choosePhotos)
         } else {
-            Text("可以发送给 Mac，也可以接收 Mac 发送的照片。")
+            Text("两端都可以选择照片并发送给对方。")
             Button(onClick = choosePhotos) { Text("选择照片") }
         }
     }

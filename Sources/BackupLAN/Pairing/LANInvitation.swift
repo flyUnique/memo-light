@@ -10,6 +10,7 @@ public struct LANInvitation: Equatable, Sendable {
     let token: Data
     let fingerprint: Data
     public let expiresAt: Date
+    public var nearbyDisplayID: String { NearbyOffer.shortID(for: id) }
 
     enum Destination: Equatable, Sendable {
         case bonjour

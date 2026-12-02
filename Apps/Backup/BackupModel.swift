@@ -9,6 +9,10 @@ import Observation
 final class BackupModel {
     enum SendPhase { case selecting, awaitingAcceptance, sending, finished, interrupted }
 
+    struct NearbyPairingFailure: Error {
+        let message: String
+    }
+
     private(set) var progress: BackupProgress?
     private(set) var incomingProgress: LANBatchUpdate?
     private(set) var outgoingPhotoProgress: PhotoTransferProgress?
@@ -25,6 +29,13 @@ final class BackupModel {
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
     private(set) var activeChannel: PairingChannel?
+    var invitationStatus: String? {
+        guard invitation != nil else { return nil }
+        if publishesNearby { return "等待附近设备" }
+        return activeChannel == .localNetwork ? "等待扫码" : "等待连接"
+    }
+    var nearbyVerificationCode: String? { session?.nearbyVerificationCode }
+    private var releaseNearby: (() -> Void)?
     private(set) var isReceivingBatch = false
     var canSend: Bool { isReady && !isRunning && incomingCount == nil && !isReceivingBatch }
     private(set) var isReady = false
@@ -33,8 +44,15 @@ final class BackupModel {
     private var itemIDs: [SourceItemID] = []
     var selectionCount: Int { itemIDs.count }
     private var source: (any PhotoSource)?
-    #if os(macOS)
+    struct NearbyPublication {
+        let start: (LANHost, Bool, @escaping @MainActor (String) -> Void) async throws -> Void
+        let accepted: () -> Void
+        let cancel: () -> Void
+    }
+
     private var connectionInProgress: Bool { isBusy || hasSession || invitation != nil }
+    private(set) var publishesNearby = false
+    private(set) var isHostingInvitation = false
 
     private(set) var selectedChannel = PairingChannel.localNetwork
     private var savedParameters = PairingChannelForm()
@@ -46,10 +64,8 @@ final class BackupModel {
         }
     }
     private var profileFeedback: [SavedConnectionSettings.Profile: String] = [:]
-    private(set) var folderSettingsError: String?
     private(set) var relayKeyUnavailable = false
     private var draftBaselines: [SavedConnectionSettings.Profile: LocalConfiguration] = [:]
-    private var currentBookmark: Data?
 
     func settingsFeedback(for channel: PairingChannel) -> String? {
         channel.storedProfile.flatMap { profileFeedback[$0] }
@@ -77,24 +93,34 @@ final class BackupModel {
     var pairingGuidance: String? {
         guard (try? savedParameters.route(for: selectedChannel)) == nil else { return nil }
         switch selectedChannel {
-        case .localNetwork: return nil
+        case .localNetwork, .bluetooth: return nil
         case .tailscale: return "尚未配置 Tailscale 地址。"
         case .relay: return relayKeyUnavailable ? "无法读取已保存的中继访问密钥。" : "尚未配置公网中继参数。"
         }
     }
 
     private var host: LANHost?
-    private let legacyPreferences: UserDefaults
     private let storeOverride: LocalConfigurationStore?
     private let startHost: @Sendable (BackupAccessRoute, String) async throws -> LANHost
     private var configurationStore: LocalConfigurationStore {
         get throws { try storeOverride ?? .applicationStore() }
     }
 
+    #if os(macOS)
+    private(set) var folderSettingsError: String?
+    private var currentBookmark: Data?
+    private let legacyPreferences: UserDefaults
+
     init(configurationStore: LocalConfigurationStore? = nil, legacyPreferences: UserDefaults = .standard,
          startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) {
         storeOverride = configurationStore
         self.legacyPreferences = legacyPreferences
+        self.startHost = startHost
+    }
+    #else
+    init(configurationStore: LocalConfigurationStore? = nil,
+         startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) {
+        storeOverride = configurationStore
         self.startHost = startHost
     }
     #endif
@@ -113,8 +139,23 @@ final class BackupModel {
         notice = message
     }
 
-    private func report(_ error: any Error, fallback: String) {
+    private func report(_ error: any Error, fallback: String, nearby: Bool = false) {
+        if let failure = error as? NearbyPairingFailure {
+            notice = failure.message
+            return
+        }
         if let failure = error as? LANError {
+            if nearby {
+                switch failure {
+                case .invitationExpired:
+                    notice = "附近配对已过期，请重新开启附近配对。"
+                    return
+                case .invalidInvitation, .invitationUsed, .authenticationFailed:
+                    notice = "无法验证本次附近邀请，请在发出邀请的设备上重新开启配对。"
+                    return
+                default: break
+                }
+            }
             if let channel = activeChannel, failure == .networkUnavailable || failure == .timedOut {
                 notice = channel.connectionHelp
             } else {
@@ -150,11 +191,16 @@ final class BackupModel {
         try setFolder(url, saveBookmark: stale)
         if !stale { currentBookmark = bookmark }
     }
+    #endif
 
     private func readPreferences(discarding discardedProfile: SavedConnectionSettings.Profile? = nil) throws {
+        #if os(macOS)
         let legacy = legacyPreferences.data(forKey: "backupFolder")
         let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
         if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
+        #else
+        let configuration = try configurationStore.configuration()
+        #endif
         savedParameters = PairingChannelForm(configuration)
         relayKeyUnavailable = configuration.relayKeyUnavailable
         for profile in SavedConnectionSettings.Profile.allCases {
@@ -164,6 +210,7 @@ final class BackupModel {
                 settingsDraft.replace(profile, with: savedParameters)
             }
         }
+        #if os(macOS)
         // Receive authorization stays with the current session until it ends.
         guard !connectionInProgress else { return }
         if let bookmark = configuration.folderBookmark, library == nil || currentBookmark != bookmark {
@@ -177,6 +224,7 @@ final class BackupModel {
                 folderSettingsError = notice
             }
         }
+        #endif
     }
 
     func refreshSavedParameters() {
@@ -202,7 +250,7 @@ final class BackupModel {
         guard let profile = channel.storedProfile else { return }
         do {
             guard let baseline = draftBaselines[profile] else {
-                throw BackupError.storage("无法读取本机配置，请重新打开设置。")
+                throw BackupError.storage("无法读取本机配置，请重试。")
             }
             let settings = try settingsDraft.settings(for: profile, updating: baseline.connectionSettings)
             try configurationStore.setBackupPreferences(connectionSettings: settings, for: profile, replacing: baseline)
@@ -213,6 +261,7 @@ final class BackupModel {
         }
     }
 
+    #if os(macOS)
     var canChooseFolder: Bool { !connectionInProgress || (incomingCount != nil && library == nil) }
 
     func useBackupFolder(_ base: URL) {
@@ -257,7 +306,6 @@ final class BackupModel {
         notice = nil
     }
 
-    #if os(macOS)
     func selectChannel(_ channel: PairingChannel) {
         guard channel != selectedChannel else { return }
         selectedChannel = channel
@@ -266,16 +314,25 @@ final class BackupModel {
             if connectionInProgress { disconnect() }
             notice = nil
         }
+        #if os(iOS)
+        guard channel.storedProfile != nil else { return }
+        #endif
         do { try readPreferences() }
         catch { report(error, fallback: "无法读取本机设置，请重试。") }
     }
 
-    func startPairing() {
+    func startPairing(nearby: NearbyPublication? = nil) {
         guard !connectionInProgress else { return }
         let channel = selectedChannel
-        let route: BackupAccessRoute
+        if channel == .bluetooth && nearby == nil { return }
+        let publication = channel.storedProfile == nil ? nearby : nil
+        let route: BackupAccessRoute?
         do {
+            #if os(macOS)
             try readPreferences()
+            #else
+            if channel.storedProfile != nil { try readPreferences() }
+            #endif
             if let pairingGuidance {
                 notice = pairingGuidance
                 return
@@ -288,53 +345,114 @@ final class BackupModel {
         let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
         activeChannel = channel
         isBusy = true
+        isHostingInvitation = true
         notice = nil
+        releaseNearby = publication?.cancel
+        publishesNearby = publication != nil
         let current = UUID()
         operation = current
-        task = Task {
+        task = Task { [self] in
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
-                let newHost = try await startHost(route, accessKey)
+                let newHost: LANHost
+                if let route {
+                    newHost = try await startHost(route, accessKey)
+                } else {
+                    newHost = try await LANHost.startBluetooth()
+                }
                 guard operation == current, !Task.isCancelled else { await newHost.cancel(); return }
                 host = newHost
+                if let publication {
+                    await newHost.allowNearby()
+                    try await publication.start(newHost, channel == .bluetooth) { [weak self] message in
+                        guard let self, self.operation == current, self.publishesNearby else { return }
+                        self.disconnect()
+                        self.notice = message
+                    }
+                    guard operation == current, !Task.isCancelled else { await newHost.cancel(); return }
+                }
                 invitation = newHost.invitation
                 let connected = try await newHost.accept()
                 guard operation == current, !Task.isCancelled else { await connected.disconnect(); return }
                 host = nil
                 invitation = nil
+                publishesNearby = false
+                isHostingInvitation = false
+                publication?.accepted()
                 setSession(connected, channel: channel)
             } catch {
                 guard operation == current, !Task.isCancelled else { return }
-                report(error, fallback: channel.connectionHelp)
-                activeChannel = nil
+                releaseNearby?()
+                releaseNearby = nil
+                let failedHost = host
                 host = nil
                 invitation = nil
+                publishesNearby = false
+                isHostingInvitation = false
+                report(error, fallback: publication == nil ? channel.connectionHelp : "无法开启附近配对，请重试。",
+                       nearby: publication != nil)
+                activeChannel = nil
+                await failedHost?.cancel()
             }
         }
     }
-    #endif
+
+    func cancelHostingInvitation() {
+        guard isHostingInvitation else { return }
+        disconnect()
+    }
+
+    func appDidEnterBackground() {
+        guard isHostingInvitation else { return }
+        // A published remote code can be shared in another app within the existing invitation lifetime.
+        if activeChannel?.storedProfile != nil, let invitation, invitation.expiresAt > Date() { return }
+        cancelHostingInvitation()
+        notice = "邀请已取消。返回后可以重新创建配对邀请。"
+    }
 
     func join(_ code: String) {
         guard !isBusy, !hasSession else { return }
+        do {
+            let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
+            let channel = PairingChannel(invitation.accessRoute)
+            joinConnection(channel: channel, release: nil) {
+                try await (LANSession.connect(invitation: invitation), channel)
+            }
+        } catch {
+            report(error, fallback: "无法连接设备，请重新获取配对码。")
+        }
+    }
+
+    func joinNearby(release: @escaping () -> Void,
+                    connect: @escaping () async throws -> (LANSession, PairingChannel)) {
+        joinConnection(channel: nil, release: release, connect: connect)
+    }
+
+    private func joinConnection(channel: PairingChannel?, release: (() -> Void)?,
+                                connect: @escaping () async throws -> (LANSession, PairingChannel)) {
+        guard !isBusy, !hasSession else { return }
         isBusy = true
         notice = nil
+        activeChannel = channel
+        releaseNearby = release
         let current = UUID()
         operation = current
         task = Task {
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
-                let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
-                let channel = PairingChannel(invitation.accessRoute)
-                activeChannel = channel
-                let connected = try await LANSession.connect(invitation: invitation)
+                let (connected, channel) = try await connect()
                 guard operation == current, !Task.isCancelled else { await connected.disconnect(); return }
                 setSession(connected, channel: channel)
                 pairingCode = ""
             } catch {
                 guard operation == current, !Task.isCancelled else { return }
-                report(error, fallback: activeChannel?.connectionHelp ?? "无法连接 Mac，请重新获取配对码。")
+                releaseNearby?()
+                releaseNearby = nil
+                let fallback = release == nil ? "无法连接设备，请重新获取配对码。"
+                    : "无法连接附近设备，请检查蓝牙后重试。"
+                report(error, fallback: activeChannel?.connectionHelp ?? fallback, nearby: release != nil)
                 activeChannel = nil
             }
         }
@@ -359,8 +477,9 @@ final class BackupModel {
         }
     }
 
-    func approve() {
-        guard let connection = session, !isBusy, !isReady else { return }
+    func approve(verifiedNearby: Bool = false) {
+        guard let connection = session, !isBusy, !isReady,
+              connection.nearbyVerificationCode == nil || verifiedNearby else { return }
         let receiver = BatchLibraryReceiver()
         batchReceiver = receiver
         notice = nil
@@ -513,14 +632,16 @@ final class BackupModel {
         operation = UUID()
         task?.cancel()
         task = nil
+        releaseNearby?()
+        releaseNearby = nil
         monitor?.cancel()
         monitor = nil
         decideIncoming(false)
         if isRunning { sendPhase = .interrupted }
-        #if os(macOS)
         let previousHost = host
         host = nil
-        #endif
+        publishesNearby = false
+        isHostingInvitation = false
         let previousSession = session
         session = nil
         invitation = nil
@@ -536,9 +657,7 @@ final class BackupModel {
         pairingCode = ""
         notice = previousSession == nil ? nil : "连接已结束。可以重新配对后重试。"
         Task {
-            #if os(macOS)
             await previousHost?.cancel()
-            #endif
             if let previousSession {
                 await previousSession.disconnect()
                 if let receivingLibrary, library === receivingLibrary {

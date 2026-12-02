@@ -17,6 +17,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal data class LibraryPhoto(val name: String, val file: File, val byteCount: Long)
 
@@ -26,6 +28,9 @@ internal class PhotoFiles(
     private val identify: (File) -> PhotoFormat = PhotoFormat::identify,
 ) : BackupLibrary {
     private class InterruptedBody(val failure: IOException) : IOException()
+
+    val libraryChanges = LIBRARY_CHANGES.asStateFlow()
+    private var inventory: Pair<Long, List<LibraryPhoto>>? = null
 
     fun prepare(resolver: ContentResolver, uri: Uri, checkActive: () -> Unit): PreparedPhoto {
         val snapshot = try { File.createTempFile("original-", ".part", cache) }
@@ -109,6 +114,7 @@ internal class PhotoFiles(
                 if (contains(photo)) false
                 else {
                     Files.move(stage.toPath(), root.resolve(photo.digest).toPath(), ATOMIC_MOVE)
+                    LIBRARY_CHANGES.value += 1
                     true
                 }
             }
@@ -123,14 +129,24 @@ internal class PhotoFiles(
         }
     }
 
-    fun list(): List<LibraryPhoto> = root.listFiles().orEmpty()
-        .filter { it.name.length == 64 && it.name.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-        .mapNotNull { entry ->
-            val photo = photoFile(entry) ?: return@mapNotNull null
-            val name = entry.resolve("name")
-            if (!name.isFile || name.length() !in 1..1024) return@mapNotNull null
-            try { LibraryPhoto(name.readText(), photo, photo.length()) } catch (_: IOException) { null }
-        }.sortedBy { it.name }
+    @Synchronized
+    fun list(): List<LibraryPhoto> {
+        val revision = libraryChanges.value
+        inventory?.takeIf { it.first == revision }?.let { return it.second }
+        return readInventory().also { inventory = revision to it }
+    }
+
+    private fun readInventory(): List<LibraryPhoto> {
+        val entries = root.listFiles() ?: if (Files.notExists(root.toPath())) return emptyList() else throw IOException()
+        return entries.asSequence()
+            .filter { it.name.length == 64 && it.name.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            .mapNotNull { entry ->
+                val photo = photoFile(entry) ?: return@mapNotNull null
+                val name = entry.resolve("name")
+                if (!name.isFile || name.length() !in 1..1024) return@mapNotNull null
+                try { LibraryPhoto(name.readText(), photo, photo.length()) } catch (_: IOException) { null }
+            }.sortedBy { it.name }.toList()
+    }
 
     private fun photoFile(entry: File): File? = PhotoFormat.entries.map { entry.resolve("photo.${it.extension}") }
         .singleOrNull { it.isFile }
@@ -159,5 +175,6 @@ internal class PhotoFiles(
     private companion object {
         // All workspaces in this Android process share the private destination.
         val PUBLISH_LOCK = Any()
+        val LIBRARY_CHANGES = MutableStateFlow(0L)
     }
 }

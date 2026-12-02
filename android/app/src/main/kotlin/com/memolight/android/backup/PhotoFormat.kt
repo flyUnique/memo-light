@@ -1,11 +1,12 @@
 package com.memolight.android.backup
 
 import android.graphics.BitmapFactory
+import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
-import java.io.BufferedInputStream
 import java.io.EOFException
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 
 internal enum class PhotoFormat(val extension: String) {
@@ -20,7 +21,7 @@ internal enum class PhotoFormat(val extension: String) {
             if (options.outWidth <= 0 || options.outHeight <= 0) unsupported()
             return try {
                 when (options.outMimeType) {
-                    "image/jpeg" -> JPEG.also { checkJpeg(file) }
+                    "image/jpeg" -> JPEG.also { file.inputStream().use(::checkJpeg) }
                     "image/png" -> PNG.also { checkPng(file) }
                     "image/heic", "image/heif" -> HEIC.also { checkHeic(file) }
                     else -> unsupported()
@@ -36,13 +37,11 @@ internal enum class PhotoFormat(val extension: String) {
             if (!trailer.contentEquals(PNG_END)) unsupported()
         }
 
-        private fun checkJpeg(file: File) = BufferedInputStream(file.inputStream(), 64 * 1024).use { input ->
+        internal fun checkJpeg(source: InputStream) {
+            val input = JpegBlocks(source)
             if (input.read() != 0xff || input.read() != 0xd8) unsupported()
             var scanStarted = false
-            while (true) {
-                val next = input.read()
-                if (next < 0) unsupported()
-                if (next != 0xff) continue
+            while (input.findMarker()) {
                 var marker = input.read()
                 while (marker == 0xff) marker = input.read()
                 when (marker) {
@@ -50,23 +49,53 @@ internal enum class PhotoFormat(val extension: String) {
                     0x00, 0x01, in 0xd0..0xd8 -> Unit
                     0xd9 -> {
                         if (!scanStarted) unsupported()
-                        return@use
+                        return
                     }
                     else -> {
                         val high = input.read()
                         val low = input.read()
                         if (high < 0 || low < 0) unsupported()
                         val length = (high shl 8) or low
-                        if (length < 2) unsupported()
-                        var remaining = length - 2L
-                        while (remaining > 0) {
-                            val skipped = input.skip(remaining)
-                            if (skipped <= 0) unsupported()
-                            remaining -= skipped
-                        }
+                        // APP segments may contain complete EXIF thumbnails. Skip their payload.
+                        if (length < 2 || !input.skip(length - 2)) unsupported()
                         if (marker == 0xda) scanStarted = true
                     }
                 }
+            }
+            unsupported()
+        }
+
+        private class JpegBlocks(private val source: InputStream) {
+            private val bytes = ByteArray(PHOTO_CHUNK_SIZE)
+            private var position = 0
+            private var limit = 0
+
+            fun read(): Int = if (hasBytes()) bytes[position++].toInt() and 0xff else -1
+
+            fun findMarker(): Boolean {
+                while (hasBytes()) {
+                    while (position < limit) {
+                        if (bytes[position++] == 0xff.toByte()) return true
+                    }
+                }
+                return false
+            }
+
+            fun skip(count: Int): Boolean {
+                var remaining = count
+                while (remaining > 0 && hasBytes()) {
+                    val consumed = minOf(remaining, limit - position)
+                    position += consumed
+                    remaining -= consumed
+                }
+                return remaining == 0
+            }
+
+            private fun hasBytes(): Boolean {
+                if (position < limit) return true
+                position = 0
+                limit = source.read(bytes)
+                return limit > 0
             }
         }
 

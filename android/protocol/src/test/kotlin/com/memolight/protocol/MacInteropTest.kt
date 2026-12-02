@@ -5,6 +5,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
 import java.nio.file.Files
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -33,10 +34,14 @@ class MacInteropTest {
         val received = CompletableDeferred<BatchProgress>()
         val output = Files.createTempFile("memolight-client", ".jpg").toFile()
         try {
-            val invitation = LanInvitation.parse(code)
+            val nearby = if (System.getenv("MEMOLIGHT_ANDROID_INTEROP_CHANNEL") == "nearby") {
+                NearbyOffer.parse(code.encodeToByteArray())
+            } else null
+            val invitation = if (nearby == null) LanInvitation.parse(code) else null
             val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
-            val relayTrust = if (invitation.channel == PairingChannel.RELAY) relayTrust() else null
-            if (relayTrust != null) {
+            val endpoint = InetSocketAddress(loopback, port.toInt())
+            val relayTrust = if (invitation?.channel == PairingChannel.RELAY) relayTrust() else null
+            if (relayTrust != null && invitation != null) {
                 val wrongHost = LanInvitation.parse(code.replace("|relay|localhost|", "|relay|127.0.0.1|"))
                 val wrongTicket = LanInvitation.parse(code.substringBeforeLast('|') + "|" +
                     java.util.Base64.getEncoder().encodeToString(ByteArray(32)))
@@ -50,9 +55,22 @@ class MacInteropTest {
                     LanConnection(relayTrust, null).use { it.join(wrongTicket) }
                 }.failure)
             }
-            val directOverride = loopback.takeIf { invitation.channel == PairingChannel.TAILSCALE }
+            val directOverride = loopback.takeIf { invitation?.channel == PairingChannel.TAILSCALE }
             LanConnection(relayTrust, directOverride).use { client ->
-                client.join(invitation, InetSocketAddress(loopback, port.toInt()))
+                if (nearby != null) {
+                    val verification = client.joinNearby(nearby, endpoint) {
+                        val socket = Socket()
+                        object : NearbyStream {
+                            override val inputStream get() = socket.getInputStream()
+                            override val outputStream get() = socket.getOutputStream()
+                            override fun connect() = socket.connect(endpoint, PAIRING_TIMEOUT_MS)
+                            override fun close() = socket.close()
+                        }
+                    }
+                    assertTrue(Regex("[0-9A-F]{4}(?:-[0-9A-F]{4}){3}").matches(verification))
+                } else {
+                    client.join(requireNotNull(invitation), endpoint)
+                }
                 client.approve()
                 val library = object : BackupLibrary {
                     override fun contains(photo: BackupPhoto) = false
@@ -90,29 +108,29 @@ class MacInteropTest {
             output.delete()
         }
     }
+}
 
-    private fun relayTrust(): SSLSocketFactory {
-        val certificate = File(requireNotNull(System.getenv("MEMOLIGHT_TEST_RELAY_CA"))).inputStream().use {
-            CertificateFactory.getInstance("X.509").generateCertificate(it)
-        }
-        val roots = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("interop-ca", certificate)
-        }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(roots) }
-        return SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
+internal fun relayTrust(): SSLSocketFactory {
+    val certificate = File(requireNotNull(System.getenv("MEMOLIGHT_TEST_RELAY_CA"))).inputStream().use {
+        CertificateFactory.getInstance("X.509").generateCertificate(it)
     }
+    val roots = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+        load(null, null)
+        setCertificateEntry("interop-ca", certificate)
+    }
+    val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(roots) }
+    return SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
+}
 
-    private fun checksum(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val bytes = ByteArray(PHOTO_CHUNK_SIZE)
-            while (true) {
-                val count = input.read(bytes)
-                if (count < 0) break
-                digest.update(bytes, 0, count)
-            }
+internal fun checksum(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val bytes = ByteArray(PHOTO_CHUNK_SIZE)
+        while (true) {
+            val count = input.read(bytes)
+            if (count < 0) break
+            digest.update(bytes, 0, count)
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

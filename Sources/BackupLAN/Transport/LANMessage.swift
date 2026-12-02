@@ -3,6 +3,7 @@ import Foundation
 
 enum LANMessage: Codable, Sendable {
     case hello(version: Int, token: Data)
+    case nearbyHello(version: Int, nonce: Data)
     case accepted(version: Int)
     case incompatibleVersion
     case rejectedInvitation

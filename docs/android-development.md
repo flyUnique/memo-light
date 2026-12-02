@@ -4,12 +4,14 @@
 
 ## 开发边界
 
-- Android 作为 Mac 邀请的连接端。扫码与粘贴使用同一邀请解析入口，自动选择邀请指定的渠道。双方确认后才允许提交照片，每批仍需接收端确认。一次只处理一批。同一会话可交换发送方与接收方。
+- Android 可以创建临时邀请或连接现有邀请。平台层注册和撤销 NSD 服务，Kotlin/JVM 协议层处理邀请、TLS 和批次回执。扫码与粘贴使用同一邀请解析入口，自动选择邀请指定的渠道。双方确认后才允许提交照片，每批仍需接收端确认。一次只处理一批。同一会话可交换发送方与接收方。
 - 研制版本最低 API 29，编译和验证基线使用 API 35，Gradle 8.9、AGP 8.7.2、Kotlin 2.1.21，Gradle 进程用 JDK 17 或 21，字节码目标为 17。上架前按分发渠道核对目标 SDK 和权限要求。使用 Gradle Wrapper 固定工具链。 [AGP 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes) · [Kotlin 与 Gradle 兼容表](https://kotlinlang.org/docs/gradle-configure-project.html)
 - 只在用户主动连接时发现局域网设备。匹配邀请对应的会话服务。面向 API 37 或更高版本时，应在发现前获取适用的系统授权，验证拒绝后能够重新发起。直接访问和系统设备选择器的授权路径按实际交互选择。 [Android 局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)
 - 系统 Photo Picker 只授予所选照片。原件流以限长块复制和哈希，使用应用专用目录暂存。接收库提交前核对长度、SHA-256 和格式。相同内容只发布一次，文件名只作展示。所有数据提交完成后才回执。提供用户主动导出入口后，在应用帮助中说明卸载会移除应用专用资料。 [系统选片](https://developer.android.com/training/data-storage/shared/photo-picker) · [应用专用存储](https://developer.android.com/training/data-storage/app-specific)
 - 每次配对核验邀请中指定的叶证书 SHA-256 指纹。配对码、票据、私钥、原始照片路径和系统 URI 只留在访问所需的边界内。日志和 UI 不输出凭证、完整路径和系统异常文本。
 - Tailscale 使用邀请中的数值地址。中继外层 TLS 先验证系统信任链和主机名，再提交加入票据。相机随界面生命周期运行，二维码在本机解码。
+- 本地热点通过 `WifiManager.startLocalOnlyHotspot` 按需创建。Android 13 起申请附近设备权限。Android 10 至 12 使用系统要求的定位权限。只在当前页面显示热点凭证，关闭热点或退出应用时释放自己的租约。另一台设备加入后继续使用局域网邀请。 [Android 本地热点](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot)
+- 蓝牙适配留在应用层。现代 Android 加入附近设备时按需申请扫描和连接权限，创建附近邀请时按需申请发布和连接权限。旧系统使用系统要求的定位权限。蓝牙数据使用 LE L2CAP CoC 与回环桥，两端数据继续使用证书固定的 TLS。NFC 在支持的设备上读取或准备空白 NDEF 标签。 [Android BLE](https://developer.android.com/develop/connectivity/bluetooth/ble/ble-overview) · [Android LE CoC](https://developer.android.com/reference/android/bluetooth/BluetoothDevice) · [Android NFC](https://developer.android.com/develop/connectivity/nfc/nfc)
 - 正常使用依赖应用前台、设备在线和对端逐批确认。锁屏、系统结束进程、断线或权限撤销后，未确认的原件可以重新选择并按整张重试。新增后台运行、全量相册权限、删除传播或第三方云服务时单独规划。
 
 ## 目录和构建
@@ -22,7 +24,7 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-Apple 工程继续用根目录的 Xcode 和 SwiftPM 入口。跨语言用例共用 `Tests/Fixtures/Protocol/` 中的合成数据。从仓库根目录运行 `scripts/test-android-interop.sh` 可以启动临时 Mac TLS 主机并调用 Kotlin 测试。SDK 路径、用户目录、签名和构建产物保留在本地。提交 Gradle Wrapper 和模块依赖锁。
+Apple 工程继续用根目录的 Xcode 和 SwiftPM 入口。跨语言用例共用 `Tests/Fixtures/Protocol/` 中的合成数据。从仓库根目录运行 `scripts/test-android-interop.sh` 可以运行 Swift 主机与 Kotlin 客户端互通，也可用 `MEMOLIGHT_ANDROID_INTEROP_HOST=android` 验证反向角色。SDK 路径、用户目录、签名和构建产物保留在本地。提交 Gradle Wrapper 和模块依赖锁。
 
 用 `scripts/test-relay.sh --android` 启动实际中继服务并测试 Kotlin 客户端。用 `scripts/package-android.sh debug` 生成调试 APK。指定 `release` 会生成待发布者签名的 APK。图文指南使用 Apple 端与原型共用的 HTML、样式和资源。
 

@@ -1,4 +1,3 @@
-#if os(macOS)
 import BackupCore
 import Foundation
 import Network
@@ -6,18 +5,23 @@ import Network
 actor PairingListener {
     private let invitation: LANInvitation
     private let listener: NWListener
+    private let bluetoothOnly: Bool
     private var tunnel: RelayTunnel?
     private var candidates: [UUID: Task<Void, Never>] = [:]
+    private var bluetoothSource: NWEndpoint.Port?
+    private var pendingBluetoothPeers: [NWEndpoint.Port: NWConnection] = [:]
     private var expiry: Task<Void, Never>?
     private var consumed = false
+    private var allowsNearby = false
     private var stopped = false
     private var delivered = false
     private var waiting: CheckedContinuation<LANSession, any Error>?
     private var result: Result<LANSession, any Error>?
 
-    init(invitation: LANInvitation, listener: NWListener) {
+    init(invitation: LANInvitation, listener: NWListener, bluetoothOnly: Bool = false) {
         self.invitation = invitation
         self.listener = listener
+        self.bluetoothOnly = bluetoothOnly
     }
 
     deinit {
@@ -25,6 +29,7 @@ actor PairingListener {
         listener.cancel()
         expiry?.cancel()
         for task in candidates.values { task.cancel() }
+        for peer in pendingBluetoothPeers.values { peer.cancel() }
     }
 
     func listen(advertise: Bool) async throws -> UInt16 {
@@ -34,6 +39,8 @@ actor PairingListener {
             case .ready where !advertise:
                 continuation.yield(())
                 continuation.finish()
+            case .waiting(.posix(.EADDRNOTAVAIL)), .failed(.posix(.EADDRNOTAVAIL)):
+                continuation.finish(throwing: NWError.posix(.EADDRNOTAVAIL))
             case .waiting(.dns(localNetworkPolicyDenied)), .failed:
                 continuation.finish(throwing: LANError.networkUnavailable)
                 Task { await self?.fail(LANError.networkUnavailable) }
@@ -124,6 +131,39 @@ actor PairingListener {
             connection.cancel()
             return
         }
+        guard bluetoothOnly else {
+            authenticateCandidate(connection)
+            return
+        }
+        guard let source = Self.loopbackPort(connection.endpoint) else { connection.cancel(); return }
+        if source == bluetoothSource {
+            bluetoothSource = nil
+            authenticateCandidate(connection)
+        } else if bluetoothSource == nil, pendingBluetoothPeers.count < 8, pendingBluetoothPeers[source] == nil {
+            // The listener may see accept before the bridge reports its ready TCP source.
+            pendingBluetoothPeers[source] = connection
+        } else {
+            connection.cancel()
+        }
+    }
+
+    func authorizeBluetoothBridge(from source: NWEndpoint) -> Bool {
+        guard bluetoothOnly, !stopped, !consumed, candidates.count < 8,
+              let port = Self.loopbackPort(source) else { return false }
+        let accepted = pendingBluetoothPeers.removeValue(forKey: port)
+        for peer in pendingBluetoothPeers.values { peer.cancel() }
+        pendingBluetoothPeers.removeAll(keepingCapacity: true)
+        bluetoothSource = accepted == nil ? port : nil
+        if let accepted { authenticateCandidate(accepted) }
+        return true
+    }
+
+    private static func loopbackPort(_ endpoint: NWEndpoint) -> NWEndpoint.Port? {
+        guard case .hostPort(let address, let port) = endpoint, address == "127.0.0.1", port != .any else { return nil }
+        return port
+    }
+
+    private func authenticateCandidate(_ connection: NWConnection) {
         let id = UUID()
         let wire = LANWire(connection)
         candidates[id] = Task { [weak self] in
@@ -144,12 +184,31 @@ actor PairingListener {
         }
     }
 
+    func allowNearby() {
+        if !stopped && !consumed { allowsNearby = true }
+    }
+
     private func authenticate(_ request: LANMessage, wire: LANWire, id: UUID) async throws {
         guard !stopped, !consumed else { throw LANError.invitationUsed }
-        guard case .hello(let version, let token) = request else { throw LANError.invalidMessage }
-        guard securelyMatches(invitation.token, token) else {
-            try await wire.send(.rejectedInvitation)
-            throw LANError.authenticationFailed
+        let version: Int
+        let verificationCode: String?
+        switch request {
+        case let .hello(receivedVersion, token):
+            guard securelyMatches(invitation.token, token) else {
+                try await wire.send(.rejectedInvitation)
+                throw LANError.authenticationFailed
+            }
+            version = receivedVersion
+            verificationCode = nil
+        case let .nearbyHello(receivedVersion, nonce):
+            guard allowsNearby, nonce.count == 32 else {
+                try await wire.send(.rejectedInvitation)
+                throw LANError.authenticationFailed
+            }
+            version = receivedVersion
+            verificationCode = try NearbyOffer(invitation: invitation, psm: 0).verificationCode(nonce: nonce)
+        default:
+            throw LANError.invalidMessage
         }
         guard version == LANWire.version else {
             try await wire.send(.incompatibleVersion)
@@ -160,13 +219,13 @@ actor PairingListener {
             fail(LANError.invitationExpired)
             throw LANError.invitationExpired
         }
-        // The token is consumed atomically before any suspension can admit another connection.
+        // Only the accepted invitation may reach the two-device confirmation screen.
         consumed = true
         expiry?.cancel()
         do {
             try await wire.send(.accepted(version: version))
             try Task.checkCancellation()
-            let session = await LANSession.make(wire: wire, tunnel: tunnel)
+            let session = await LANSession.make(wire: wire, tunnel: tunnel, nearbyCode: verificationCode)
             guard !stopped else {
                 await session.disconnect()
                 throw CancellationError()
@@ -198,6 +257,9 @@ actor PairingListener {
         expiry = nil
         for task in candidates.values { task.cancel() }
         candidates.removeAll()
+        bluetoothSource = nil
+        for peer in pendingBluetoothPeers.values { peer.cancel() }
+        pendingBluetoothPeers.removeAll()
         if let waiting {
             self.waiting = nil
             if case .success = outcome { delivered = true } else { result = outcome }
@@ -207,4 +269,3 @@ actor PairingListener {
         }
     }
 }
-#endif

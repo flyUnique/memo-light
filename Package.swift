@@ -19,7 +19,7 @@ let package = Package(
         .target(name: "BackupStorage", dependencies: ["BackupCore"]),
         .target(name: "BackupLAN", dependencies: [
             "BackupCore",
-            .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.macOS]))
+            .product(name: "X509", package: "swift-certificates")
         ]),
         .target(
             name: "BackupAppModel", dependencies: ["BackupCore", "BackupLAN", "BackupStorage"], path: "Apps/Backup"

@@ -1,4 +1,3 @@
-#if os(macOS)
 import CryptoKit
 import Foundation
 import Security
@@ -86,4 +85,3 @@ struct TLSIdentity {
         }
     }
 }
-#endif

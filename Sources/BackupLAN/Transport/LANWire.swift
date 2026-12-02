@@ -26,7 +26,7 @@ final class LANWire: Sendable {
         self.connection = connection
     }
 
-    static func clientParameters(fingerprint: Data) -> NWParameters {
+    static func clientParameters(fingerprint: Data, endpoint: NWEndpoint? = nil) -> NWParameters {
         let tls = tlsOptions()
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_verify_block(options, { _, peerTrust, complete in
@@ -39,19 +39,23 @@ final class LANWire: Sendable {
             let digest = Data(SHA256.hash(data: SecCertificateCopyData(certificate) as Data))
             complete(securelyMatches(fingerprint, digest))
         }, queue)
-        return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        if case .service = endpoint {
+            parameters.includePeerToPeer = true
+        }
+        return parameters
     }
 
-    #if os(macOS)
-    static func serverParameters(identity: SecIdentity) throws -> NWParameters {
+    static func serverParameters(identity: SecIdentity, advertisesBonjour: Bool = false) throws -> NWParameters {
         let tls = tlsOptions()
         guard let identity = sec_identity_create(identity) else {
             throw LANError.identityUnavailable("TLS")
         }
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
-        return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.includePeerToPeer = advertisesBonjour
+        return parameters
     }
-    #endif
 
     private static func tlsOptions() -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()

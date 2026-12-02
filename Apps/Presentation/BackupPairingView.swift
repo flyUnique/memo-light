@@ -27,28 +27,65 @@ private extension View {
             .accessibilityHidden(!visible)
     }
 }
+#else
+import UIKit
+import UniformTypeIdentifiers
 #endif
 
 struct BackupPairingView: View {
     @Bindable var model: BackupModel
-    #if os(macOS)
+    let nearbyPublication: BackupModel.NearbyPublication
     @State private var copiedAt: Date?
-    @State private var copyFailed = false
     @State private var renderedCode: PairingCodeImage.Rendered?
+    #if os(macOS)
+    @State private var copyFailed = false
     #else
     let openScanner: () -> Void
+    let openNearby: () -> Void
+    let readTag: () -> Void
+    let writeTag: () -> Void
+    let tagAvailable: Bool
+    @State private var showsCreator = false
+    @State private var showsParameters = false
     @State private var showsManualEntry = false
     @FocusState private var editingCode: Bool
     #endif
 
     var body: some View {
+        pairingStage
+            .task(id: copiedAt) {
+                guard copiedAt != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { copiedAt = nil }
+            }
+            .onChange(of: model.invitation) {
+                copiedAt = nil
+                #if os(macOS)
+                copyFailed = false
+                #endif
+            }
+            .task(id: model.invitation) {
+                guard !model.publishesNearby, let payload = model.invitation?.qrPayload else {
+                    renderedCode = nil
+                    return
+                }
+                let result = await PairingCodeImage.render(payload)
+                if !Task.isCancelled { renderedCode = result }
+            }
+    }
+
+    @ViewBuilder private var pairingStage: some View {
         if model.hasSession {
             approval
         } else {
             #if os(macOS)
             macPairing
             #else
-            phonePairing
+            if showsCreator {
+                phoneCreator
+            } else {
+                phonePairing
+            }
             #endif
         }
     }
@@ -65,9 +102,10 @@ struct BackupPairingView: View {
             instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
         } else {
             instructions = switch model.selectedChannel {
-            case .localNetwork: "让两台设备连接同一局域网，然后用手机扫描配对码。"
+            case .localNetwork: "两台设备可加入同一 Wi-Fi。Mac 和 iPhone 也可在附近通过 Wi-Fi 直连。"
             case .tailscale: "两台设备连接同一 Tailscale 网络后，在手机上扫描或粘贴配对码。"
             case .relay: "通过中继服务器连接两台设备。在手机上扫描或粘贴配对码。"
+            case .bluetooth: "开启两端蓝牙并让设备靠近。在手机上选择附近设备后，在两端核对校验码。"
             }
         }
         return PairingCardLayout {
@@ -77,12 +115,12 @@ struct BackupPairingView: View {
                 fillsAvailableHeight: true
             ) {
                 if model.isBusy && !waiting {
-                    Button("取消生成") { model.disconnect() }
+                    Button("取消配对") { model.disconnect() }
                 } else {
-                    Button { model.startPairing() } label: {
-                        Label("生成配对码", systemImage: "qrcode")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { startActions }
+                        VStack(alignment: .leading, spacing: 8) { startActions }
                     }
-                    .disabled(model.pairingGuidance != nil)
                 }
             }
             .pairingFace(visible: !waiting)
@@ -100,21 +138,30 @@ struct BackupPairingView: View {
             }
             .frame(maxHeight: .infinity)
             .backupPanel()
-            .pairingFace(visible: waiting)
+            .pairingFace(visible: waiting && !model.publishesNearby)
+
+            nearbyWaiting
+                .frame(maxHeight: .infinity)
+                .backupPanel()
+                .pairingFace(visible: waiting && model.publishesNearby)
         }
-        .task(id: copiedAt) {
-            guard copiedAt != nil else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { copiedAt = nil }
-        }
-        .onChange(of: model.invitation) {
-            copiedAt = nil
-            copyFailed = false
-        }
-        .task(id: model.invitation) {
-            guard let payload = model.invitation?.qrPayload else { renderedCode = nil; return }
-            let result = await PairingCodeImage.render(payload)
-            if !Task.isCancelled { renderedCode = result }
+    }
+
+    @ViewBuilder private var startActions: some View {
+        if model.selectedChannel == .bluetooth {
+            Button { model.startPairing(nearby: nearbyPublication) } label: {
+                Label("开始蓝牙配对", systemImage: "antenna.radiowaves.left.and.right")
+            }
+        } else {
+            Button { model.startPairing() } label: {
+                Label("生成配对码", systemImage: "qrcode")
+            }
+            .disabled(model.pairingGuidance != nil)
+            if model.selectedChannel == .localNetwork {
+                Button("开启附近配对") { model.startPairing(nearby: nearbyPublication) }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
         }
     }
 
@@ -176,21 +223,231 @@ struct BackupPairingView: View {
         }
     }
 
-    private func copyInvitation() {
-        guard let invitation = model.invitation else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        copyFailed = !pasteboard.setString(invitation.qrPayload, forType: .string)
-        copiedAt = copyFailed ? nil : Date()
-        if copyFailed {
-            AccessibilityNotification.Announcement("复制失败，请重试或用手机扫码。").post()
-        } else {
-            AccessibilityNotification.Announcement("已复制配对码").post()
+    #else
+    private var phonePairing: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MemolightHero(
+                title: reconnecting ? "重新连接设备" : "连接设备",
+                detail: reconnecting ? "重新配对后可继续发送已选照片。"
+                    : "扫描另一台设备的配对码，或在这台手机上创建邀请。"
+            ) {
+                if model.isBusy {
+                    Button("取消连接") { model.disconnect() }
+                } else {
+                    Button(action: openScanner) {
+                        Label("扫描配对码", systemImage: "qrcode.viewfinder")
+                    }
+                }
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { nearbyActions }
+                VStack(alignment: .leading, spacing: 8) { nearbyActions }
+            }
+            .disabled(model.isBusy)
+            .backupPanel()
+
+            DisclosureGroup(isExpanded: $showsManualEntry) {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("在此粘贴完整配对码", text: $model.pairingCode)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($editingCode)
+                        .submitLabel(.go)
+                        .onSubmit { connectUsingCode() }
+                        .accessibilityIdentifier("pairingCode")
+                    Button("连接设备", action: connectUsingCode)
+                        .buttonStyle(.bordered)
+                        .disabled(!canConnect)
+                }
+                .padding(.top, 7)
+            } label: {
+                Label("使用配对码连接", systemImage: "keyboard")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+            }
+            .backupPanel()
+            .disabled(model.isBusy)
         }
     }
 
+    @ViewBuilder private var nearbyActions: some View {
+        Button {
+            showsParameters = model.pairingGuidance != nil
+            showsCreator = true
+        } label: {
+            Label("创建配对邀请", systemImage: "qrcode")
+        }
+        .buttonStyle(.bordered)
+        Button(action: openNearby) {
+            Label("查找附近设备", systemImage: "antenna.radiowaves.left.and.right")
+        }
+        .buttonStyle(.bordered)
+        Menu {
+            Button("读取 NFC 标签", action: readTag)
+            Button("写入 NFC 标签", action: writeTag)
+        } label: {
+            Label("NFC 标签", systemImage: "wave.3.right")
+        }
+        .disabled(!tagAvailable)
+    }
+
+    private var phoneCreator: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if model.invitation != nil {
+                if model.publishesNearby {
+                    nearbyWaiting.backupPanel()
+                } else {
+                    phoneTicket
+                }
+            } else if model.isHostingInvitation {
+                VStack(alignment: .leading, spacing: 12) {
+                    ProgressView("正在创建邀请…")
+                    Button("取消配对", action: model.cancelHostingInvitation).buttonStyle(.bordered)
+                }
+                .backupPanel()
+            } else {
+                Button {
+                    showsCreator = false
+                } label: {
+                    Label("返回连接设备", systemImage: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    BackupStageTitle("创建配对邀请", icon: "qrcode", detail: phoneCreatorInstructions)
+                    Picker("接入渠道", selection: Binding(get: { model.selectedChannel }, set: { channel in
+                        model.selectChannel(channel)
+                        showsParameters = model.pairingGuidance != nil
+                    })) {
+                        ForEach(PairingChannel.allCases, id: \.self) { channel in
+                            Text(channel.title).tag(channel)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("accessChannel")
+
+                    if let guidance = model.pairingGuidance {
+                        Text(guidance).font(.callout).foregroundStyle(BackupPalette.warning)
+                    }
+
+                    if model.selectedChannel == .bluetooth {
+                        Button("开始蓝牙配对") { model.startPairing(nearby: nearbyPublication) }
+                            .backupPrimaryAction()
+                    } else {
+                        Button("生成配对码") { model.startPairing() }
+                            .backupPrimaryAction()
+                            .disabled(model.pairingGuidance != nil)
+                        if model.selectedChannel == .localNetwork {
+                            Button("开启附近配对") { model.startPairing(nearby: nearbyPublication) }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .backupPanel()
+
+                if model.selectedChannel.storedProfile != nil {
+                    DisclosureGroup("连接参数", isExpanded: $showsParameters) {
+                        MobileConnectionSettings(model: model, channel: model.selectedChannel)
+                            .padding(.top, 10)
+                    }
+                    .backupPanel()
+                }
+            }
+        }
+    }
+
+    private var phoneTicket: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            BackupStageTitle(model.invitationStatus ?? "等待连接", icon: "qrcode.viewfinder",
+                             detail: "在另一部手机上扫描或粘贴配对码，然后在两端确认配对。")
+            ticket.frame(maxWidth: .infinity)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { phoneTicketActions }
+                VStack(alignment: .leading, spacing: 8) { phoneTicketActions }
+            }
+        }
+        .backupPanel()
+    }
+
+    private var phoneCreatorInstructions: String {
+        switch model.selectedChannel {
+        case .localNetwork: "两部手机可加入同一 Wi-Fi。两部 iPhone 也可在附近通过 Wi-Fi 直连。"
+        case .tailscale: "两部手机需加入同一 Tailscale 网络。"
+        case .relay: "两部手机通过配置的公网中继连接。"
+        case .bluetooth: "开启两部手机的蓝牙并让它们靠近。"
+        }
+    }
+
+    @ViewBuilder private var phoneTicketActions: some View {
+        Button(action: copyInvitation) {
+            ZStack {
+                Label("复制配对码", systemImage: "doc.on.doc").opacity(copiedAt == nil ? 1 : 0)
+                if copiedAt != nil { Label("已复制", systemImage: "checkmark") }
+            }
+        }
+        .backupPrimaryAction()
+        .accessibilityLabel(copiedAt == nil ? "复制配对码" : "已复制")
+        .accessibilityIdentifier("copyPairingCode")
+        Button("取消配对", action: model.cancelHostingInvitation).buttonStyle(.bordered)
+    }
+
+    private var canConnect: Bool {
+        !model.isBusy && !model.pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func connectUsingCode() {
+        guard canConnect else { return }
+        editingCode = false
+        model.join(model.pairingCode)
+    }
+    #endif
+
+    private var nearbyWaiting: some View {
+        let invitationID = model.invitation?.nearbyDisplayID ?? "000000"
+        let channel = model.activeChannel ?? model.selectedChannel
+        return BackupStageTitle(
+            "等待附近设备", icon: "antenna.radiowaves.left.and.right",
+            detail: "在另一端手机上点「查找附近设备」，选中下方设备，然后核对两端校验码。"
+        ) {
+            Text("设备 \(invitationID) · \(channel.title)")
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+            if let expiry = model.invitation?.expiresAt {
+                HStack {
+                    Text("有效期")
+                    Text(expiry, style: .timer).monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(BackupPalette.muted)
+            }
+            Button("取消配对", action: model.cancelHostingInvitation).buttonStyle(.bordered)
+        }
+    }
+
+    private func copyInvitation() {
+        guard !model.publishesNearby, let invitation = model.invitation else { return }
+        #if os(macOS)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        copyFailed = !pasteboard.setString(invitation.qrPayload, forType: .string)
+        if copyFailed {
+            copiedAt = nil
+            AccessibilityNotification.Announcement("复制失败，请重试或用手机扫码。").post()
+            return
+        }
+        #else
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: invitation.qrPayload]],
+            options: [.localOnly: true, .expirationDate: invitation.expiresAt]
+        )
+        #endif
+        copiedAt = Date()
+        AccessibilityNotification.Announcement("已复制配对码").post()
+    }
+
     private var ticket: some View {
-        let payload = model.invitation?.qrPayload
+        let payload = model.publishesNearby ? nil : model.invitation?.qrPayload
         return VStack(spacing: 10) {
             PairingCodeImage(rendered: renderedCode?.payload == payload ? renderedCode : nil,
                              isWaitingForImage: payload != nil)
@@ -210,58 +467,6 @@ struct BackupPairingView: View {
         }
     }
 
-    #else
-    private var phonePairing: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MemolightHero(
-                title: reconnecting ? "重新连接 Mac" : "连接你的 Mac",
-                detail: reconnecting ? "扫描或粘贴 Mac 上的新配对码，继续备份已选照片。"
-                    : "扫描或粘贴 Mac 生成的配对码，自动识别接入渠道。"
-            ) {
-                if model.isBusy {
-                    Button("取消连接") { model.disconnect() }
-                } else {
-                    Button(action: openScanner) {
-                        Label("扫描配对码", systemImage: "qrcode.viewfinder")
-                    }
-                }
-            }
-
-            DisclosureGroup(isExpanded: $showsManualEntry) {
-                VStack(alignment: .leading, spacing: 12) {
-                    TextField("在此粘贴 Mac 上的配对码", text: $model.pairingCode)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .focused($editingCode)
-                        .submitLabel(.go)
-                        .onSubmit { connectUsingCode() }
-                        .accessibilityIdentifier("pairingCode")
-                    Button("连接 Mac", action: connectUsingCode)
-                        .buttonStyle(.bordered)
-                        .disabled(!canConnect)
-                }
-                .padding(.top, 7)
-            } label: {
-                Label("使用配对码连接", systemImage: "keyboard")
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: 44)
-            }
-            .backupPanel()
-        }
-    }
-
-    private var canConnect: Bool {
-        !model.isBusy && !model.pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func connectUsingCode() {
-        guard canConnect else { return }
-        editingCode = false
-        model.join(model.pairingCode)
-    }
-    #endif
-
     private var approval: some View {
         VStack(alignment: .leading, spacing: 18) {
             BackupStageTitle(
@@ -271,14 +476,23 @@ struct BackupPairingView: View {
             if let channel = model.activeChannel {
                 Text("接入渠道 · \(channel.title)").font(.subheadline)
             }
+            if let code = model.nearbyVerificationCode {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("核对校验码").font(.subheadline.weight(.semibold))
+                    Text(verbatim: code).font(.system(.title3, design: .monospaced).weight(.semibold))
+                    Text("请确认另一台设备显示相同校验码。若不同，请取消配对。")
+                        .font(.callout).foregroundStyle(BackupPalette.muted)
+                }
+            }
             if model.isBusy {
                 ProgressView("等待另一端确认…")
                     .controlSize(.small)
             } else {
-                Button("确认配对") { model.approve() }
+                let verified = model.nearbyVerificationCode != nil
+                Button(verified ? "核对一致并确认配对" : "确认配对") { model.approve(verifiedNearby: verified) }
                     .backupPrimaryAction()
             }
-            BackupDisconnectButton(model: model)
+            Button("取消配对") { model.disconnect() }.buttonStyle(.bordered)
         }
         .backupPanel()
     }

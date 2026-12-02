@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,8 +42,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.memolight.android.backup.BackupUiState
 import com.memolight.android.backup.BackupViewModel
 import com.memolight.android.backup.ConnectionPhase
@@ -54,17 +57,36 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
+    var creating by rememberSaveable { mutableStateOf(false) }
+    val hostDraft = rememberSaveableStateHolder()
+    if (state.connection == ConnectionPhase.DISCOVERING) return
     if (state.connection != ConnectionPhase.DISCONNECTED) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val heading = if (state.connection == ConnectionPhase.CONNECTING) "正在连接 Mac" else "确认配对"
+                val heading = when {
+                    state.connection == ConnectionPhase.STARTING_INVITATION -> "正在创建配对邀请"
+                    state.connection == ConnectionPhase.WAITING_FOR_DEVICE ->
+                        if (state.invitation?.code == null) "等待附近设备" else "等待扫码"
+                    state.connection == ConnectionPhase.CONNECTING -> "正在连接设备"
+                    state.verificationCode != null -> "核对校验码"
+                    else -> "确认配对"
+                }
                 Text(heading, style = MaterialTheme.typography.titleLarge)
-                state.channel?.let { Text("接入渠道 · ${it.title}") }
+                if (state.connection != ConnectionPhase.WAITING_FOR_DEVICE || state.invitation?.code != null) {
+                    state.channel?.let { Text("接入渠道 · ${it.title}") }
+                }
                 when (state.connection) {
-                    ConnectionPhase.CONNECTING -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    ConnectionPhase.CONNECTING, ConnectionPhase.STARTING_INVITATION -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    ConnectionPhase.WAITING_FOR_DEVICE -> state.invitation?.let { HostInvitationContent(it, state.channel) }
                     ConnectionPhase.CONFIRM -> {
+                        state.verificationCode?.let {
+                            Text(it, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
+                            Text("请在对方设备上核对校验码。两端显示一致后再确认配对。")
+                        }
                         Text("两端确认后，都可以选择照片发送。")
-                        Button(onClick = model::approve) { Text("确认配对") }
+                        Button(onClick = model::approve) {
+                            Text(if (state.verificationCode != null) "核对一致并确认配对" else "确认配对")
+                        }
                     }
                     ConnectionPhase.APPROVING -> {
                         Text("等待另一端确认…")
@@ -72,12 +94,26 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                     }
                     else -> Unit
                 }
-                TextButton(onClick = { model.disconnect() }) { Text("取消连接") }
+                TextButton(onClick = { model.disconnect() }) {
+                    Text(if (state.connection == ConnectionPhase.CONNECTING) "取消连接" else "取消配对")
+                }
             }
         }
         return
     }
 
+    if (creating) {
+        val settings by model.hostSettings.collectAsStateWithLifecycle()
+        settings?.let {
+            hostDraft.SaveableStateProvider("host-channel") {
+                HostChannelPicker(it, model) {
+                    hostDraft.removeState("host-channel")
+                    creating = false
+                }
+            }
+        }
+        return
+    }
     val context = LocalContext.current
     var scanning by rememberSaveable { mutableStateOf(false) }
     var manual by rememberSaveable { mutableStateOf(false) }
@@ -116,19 +152,20 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = { manual = !manual }) { Text("使用配对码连接") }
+            TextButton(onClick = { creating = true }) { Text("创建配对邀请") }
             if (manual) {
                 if (permissionDenied) Text("请允许相机访问，或粘贴配对码继续连接。")
                 OutlinedTextField(
                     value = code,
                     onValueChange = { if (it.length <= 1024) code = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("在此粘贴 Mac 上的配对码") },
+                    label = { Text("粘贴对方设备的配对码") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { submit() }),
                     singleLine = true,
                 )
-                Button(enabled = code.isNotBlank(), onClick = submit) { Text("连接 Mac") }
+                Button(enabled = code.isNotBlank(), onClick = submit) { Text("连接设备") }
             }
         }
     }
@@ -151,13 +188,13 @@ private fun PairingHero(reconnecting: Boolean, onScan: () -> Unit) {
         }
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                if (reconnecting) "重新连接 Mac" else "连接你的 Mac",
+                if (reconnecting) "重新连接设备" else "连接设备",
                 style = MaterialTheme.typography.headlineSmall,
                 color = Color.White,
             )
             Text(
-                if (reconnecting) "扫描或粘贴 Mac 上的新配对码，继续备份已选照片。"
-                else "扫描或粘贴 Mac 生成的配对码，自动识别接入渠道。",
+                if (reconnecting) "扫描或粘贴对方设备的新配对码，继续备份已选照片。"
+                else "扫描或粘贴对方设备生成的配对码，自动识别接入渠道。",
                 color = Color.White,
             )
             Button(
@@ -173,4 +210,5 @@ internal val PairingChannel.title: String
         PairingChannel.LAN -> "局域网"
         PairingChannel.TAILSCALE -> "Tailscale"
         PairingChannel.RELAY -> "公网中继"
+        PairingChannel.BLUETOOTH -> "蓝牙"
     }

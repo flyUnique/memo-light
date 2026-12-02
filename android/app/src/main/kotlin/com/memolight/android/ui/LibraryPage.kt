@@ -52,7 +52,9 @@ private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
 internal fun LibraryPage(
     photos: List<LibraryPhoto>,
     loading: Boolean,
+    loadFailed: Boolean,
     message: String?,
+    retry: () -> Unit,
     preview: (LibraryPhoto) -> Unit,
     share: (LibraryPhoto) -> Unit,
     export: (LibraryPhoto) -> Unit,
@@ -69,12 +71,17 @@ internal fun LibraryPage(
                 Text(
                     when {
                         loading && photos.isEmpty() -> "正在读取备份库…"
+                        loadFailed && photos.isEmpty() -> "无法读取备份库"
                         photos.isEmpty() -> "还没有备份的照片"
                         else -> "已备份 ${photos.size} 张照片"
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
-                if (!loading && photos.isEmpty()) Text("收到的照片会在这里显示。")
+                if (!loading && !loadFailed && photos.isEmpty()) Text("收到的照片会在这里显示。")
+                if (loadFailed) {
+                    if (photos.isNotEmpty()) Text("无法更新备份库。")
+                    TextButton(onClick = retry) { Text("重试") }
+                }
                 if (message != null) Text(message)
             }
         }

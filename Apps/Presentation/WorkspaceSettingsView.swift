@@ -163,4 +163,61 @@ struct WorkspaceSettingsView: View {
         .backupPanel()
     }
 }
+#else
+import SwiftUI
+
+struct MobileConnectionSettings: View {
+    @Bindable var model: BackupModel
+    let channel: PairingChannel
+
+    var body: some View {
+        let changed = model.hasSettingsChanges(for: channel)
+        let validation = model.settingsValidationMessage(for: channel)
+        VStack(alignment: .leading, spacing: 12) {
+            if channel == .tailscale {
+                Text("此设备的 Tailscale 地址")
+                TextField("100.x.x.x 或 device.example.ts.net", text: $model.settingsDraft.tailscaleHost)
+                    .accessibilityLabel("此设备的 Tailscale 地址")
+                    .keyboardType(.URL)
+            } else {
+                Text("中继服务器")
+                TextField("relay.example.com", text: $model.settingsDraft.relayHost)
+                    .accessibilityLabel("中继服务器")
+                    .keyboardType(.URL)
+                Text("TLS 端口")
+                TextField("443", text: $model.settingsDraft.relayPort)
+                    .accessibilityLabel("TLS 端口")
+                    .keyboardType(.numberPad)
+                Text("中继访问密钥")
+                SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
+                    .accessibilityLabel("中继访问密钥")
+                if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
+                    Text("无法读取已保存的中继访问密钥，请重新输入。")
+                        .foregroundStyle(BackupPalette.warning)
+                }
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { actions(changed: changed, valid: validation == nil) }
+                VStack(alignment: .leading, spacing: 8) { actions(changed: changed, valid: validation == nil) }
+            }
+            if let message = validation ?? model.settingsFeedback(for: channel) {
+                Text(message).foregroundStyle(validation == nil ? BackupPalette.ink : BackupPalette.warning)
+            }
+        }
+        .font(.callout)
+        .textFieldStyle(.roundedBorder)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+    }
+
+    @ViewBuilder private func actions(changed: Bool, valid: Bool) -> some View {
+        Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { model.saveSettings(for: channel) }
+            .backupPrimaryAction()
+            .disabled(!changed || !valid)
+        Button("放弃修改") { model.discardSettings(for: channel) }
+            .buttonStyle(.bordered)
+            .disabled(!changed)
+    }
+}
 #endif

@@ -44,6 +44,24 @@ struct BackupReplayTests {
         try await verifyRoundTrip(sessions: connection.connect())
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_BONJOUR"] == "1"))
+    func eitherDeviceCanSendThroughAdvertisedBonjour() async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: true)
+        async let accepting = host.accept()
+        let joining = try await LANSession.connect(invitation: host.invitation)
+        try await verifyRoundTrip(sessions: (accepting, joining))
+    }
+
+    @Test func nearbySessionRetainsDualApprovalAndBidirectionalReplay() async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        await host.allowNearby()
+        let peer = try await LANSession.connect(nearby: host.nearbyOffer(psm: 129), loopback: host.loopbackEndpoint)
+        let mac = try await host.accept()
+        #expect(mac.nearbyVerificationCode != nil)
+        #expect(mac.nearbyVerificationCode == peer.nearbyVerificationCode)
+        try await verifyRoundTrip(sessions: (mac, peer))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_BENCHMARK_PHOTO"] != nil))
     func benchmarkLargePhotoOverLoopback() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["MEMOLIGHT_BENCHMARK_PHOTO"])

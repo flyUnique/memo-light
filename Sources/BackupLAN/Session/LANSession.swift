@@ -24,6 +24,7 @@ public actor LANSession: BackupReceiver {
         let response = AsyncStream<LANMessage>.makeStream(bufferingPolicy: .bufferingOldest(1))
     }
 
+    public nonisolated let nearbyVerificationCode: String?
     private let wire: LANWire
     private let tunnel: RelayTunnel?
     private var approvalReader: Task<PeerApproval, any Error>?
@@ -38,7 +39,8 @@ public actor LANSession: BackupReceiver {
     private var pendingRequest: PendingRequest?
     private var disconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    private init(wire: LANWire, tunnel: RelayTunnel?) {
+    private init(wire: LANWire, tunnel: RelayTunnel?, nearbyCode: String?) {
+        nearbyVerificationCode = nearbyCode
         self.tunnel = tunnel
         self.wire = wire
     }
@@ -51,8 +53,8 @@ public actor LANSession: BackupReceiver {
         reviewTask?.cancel()
     }
 
-    static func make(wire: LANWire, tunnel: RelayTunnel? = nil) async -> LANSession {
-        let session = LANSession(wire: wire, tunnel: tunnel)
+    static func make(wire: LANWire, tunnel: RelayTunnel? = nil, nearbyCode: String? = nil) async -> LANSession {
+        let session = LANSession(wire: wire, tunnel: tunnel, nearbyCode: nearbyCode)
         await session.readApproval()
         return session
     }

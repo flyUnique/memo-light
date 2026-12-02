@@ -1,4 +1,3 @@
-#if os(macOS)
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
@@ -54,4 +53,3 @@ struct PairingCodeImage: View {
         return Rendered(payload: code, image: image)
     }
 }
-#endif

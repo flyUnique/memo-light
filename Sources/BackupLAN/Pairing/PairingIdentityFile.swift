@@ -1,4 +1,3 @@
-#if os(macOS)
 import Darwin
 import Foundation
 
@@ -13,7 +12,11 @@ enum PairingIdentityFile {
                                                          in: .userDomainMask, appropriateFor: nil, create: true) else {
             throw unavailable
         }
+        #if os(iOS)
+        let root = support.appendingPathComponent("MemolightPairing", isDirectory: true)
+        #else
         let root = support.appendingPathComponent("Memolight", isDirectory: true)
+        #endif
         try withPrivateDirectory(root) { _ in }
         return root.appendingPathComponent("Identity", isDirectory: true)
     }
@@ -89,4 +92,3 @@ enum PairingIdentityFile {
         try url.setResourceValues(attributes)
     }
 }
-#endif

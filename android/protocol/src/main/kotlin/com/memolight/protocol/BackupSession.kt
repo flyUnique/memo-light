@@ -324,9 +324,9 @@ private class IncomingBody(private val wire: Wire, private val id: String, priva
         while (!ended) {
             when (val frame = wire.read(IO_TIMEOUT_MS)) {
                 is Frame.Bytes -> {
-                    if (frame.data.size > total - received) throw ProtocolException()
-                    received += frame.data.size
-                    try { out?.write(frame.data) } catch (_: IOException) { throw PhotoException(PhotoFailure.STORAGE) }
+                    if (frame.length > total - received) throw ProtocolException()
+                    received += frame.length
+                    try { out?.write(frame.data, 0, frame.length) } catch (_: IOException) { throw PhotoException(PhotoFailure.STORAGE) }
                     progress(received)
                 }
                 is Frame.Message -> {

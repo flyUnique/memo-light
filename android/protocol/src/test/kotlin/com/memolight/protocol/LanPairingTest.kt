@@ -1,5 +1,7 @@
 package com.memolight.protocol
 
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -16,14 +18,18 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 
 class LanPairingTest {
     @Test
-    fun tlsPinAndBothReadyMessagesAreRequired() = certificate { context, fingerprint ->
+    fun tlsPinAndBothReadyMessagesAreRequired() = withTestIdentity { context, fingerprint ->
         withPeer(context, { wire ->
             val hello = wire.control()
             assertEquals("hello", hello.name)
@@ -41,7 +47,7 @@ class LanPairingTest {
     }
 
     @Test
-    fun aCertificateMismatchPreventsSendingTheCredential() = certificate { context, _ ->
+    fun aCertificateMismatchPreventsSendingTheCredential() = withTestIdentity { context, _ ->
         withPeer(context, { wire ->
             assertFailsWith<java.io.IOException> { wire.control() }
         }) { endpoint ->
@@ -55,7 +61,7 @@ class LanPairingTest {
     }
 
     @Test
-    fun crossedOffersRemainRecoverableOnTheSameConnection() = certificate { context, fingerprint ->
+    fun crossedOffersRemainRecoverableOnTheSameConnection() = withTestIdentity { context, fingerprint ->
         withPeer(context, { wire ->
             assertEquals("hello", wire.control().name)
             wire.send(Control.decode("""{"accepted":{"version":3}}"""))
@@ -91,6 +97,74 @@ class LanPairingTest {
         }
     }
 
+    @Test
+    fun abortedPhotoLeavesTheNextBatchAligned() = withTestIdentity { context, fingerprint ->
+        val full = ByteArray(PHOTO_CHUNK_SIZE) { it.toByte() }
+        val tail = byteArrayOf(5, 6, 7)
+        val photo = BackupPhoto("a".repeat(64), (full.size + tail.size).toLong(), "photo.jpg")
+        withPeer(context, { wire ->
+            assertEquals("hello", wire.control().name)
+            wire.send(Control.decode("""{"accepted":{"version":3}}"""))
+            assertEquals("ready", wire.control().name)
+            wire.send(Control.decode("""{"ready":{"requiresBatch":true}}"""))
+
+            for (abort in listOf(true, false)) {
+                val offer = UUID.randomUUID().toString()
+                wire.send(Control.of("offerBatch", "id" to JsonPrimitive(offer), "total" to JsonPrimitive(1)))
+                val decision = wire.control()
+                decision.check("batchDecision", offer)
+                assertTrue(decision.boolean("accepted"))
+
+                val item = UUID.randomUUID().toString()
+                wire.send(Control.of("commit", "id" to JsonPrimitive(item), "photo" to photo.json()))
+                wire.send(full, full.size)
+                if (abort) {
+                    wire.send(Control.of("abortBody", "id" to JsonPrimitive(item)))
+                    val result = wire.control()
+                    result.check("itemError", item)
+                    assertEquals(PhotoFailure.SOURCE, PhotoFailure.fromReply(result))
+                } else {
+                    wire.send(tail, tail.size)
+                    wire.send(Control.of("endBody", "id" to JsonPrimitive(item)))
+                    val result = wire.control()
+                    result.check("committed", item)
+                    assertEquals("stored", result.string("result"))
+                }
+
+                val finish = UUID.randomUUID().toString()
+                wire.send(Control.of("finishBatch", "id" to JsonPrimitive(finish), "failed" to JsonPrimitive(if (abort) 1 else 0)))
+                wire.control().check("batchFinished", finish)
+            }
+        }) { endpoint ->
+            runBlocking {
+                LanConnection().use { connection ->
+                    connection.join(invitation(fingerprint), endpoint)
+                    connection.approve()
+                    val received = CompletableDeferred<ByteArray>()
+                    val finished = CompletableDeferred<BatchProgress>()
+                    val memory = object : BackupLibrary {
+                        override fun contains(photo: BackupPhoto): Boolean = error("Unexpected lookup")
+                        override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean {
+                            val output = ByteArrayOutputStream()
+                            body(output)
+                            received.complete(output.toByteArray())
+                            return true
+                        }
+                    }
+                    BackupSession(connection, this, memory, { true }, { progress, done ->
+                        if (done && progress.stored == 1) finished.complete(progress)
+                    }, {}).use { session ->
+                        session.start()
+                        withTimeout(5_000) {
+                            assertEquals(0, finished.await().failed)
+                            assertContentEquals(full + tail, received.await())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun invitation(fingerprint: ByteArray): LanInvitation {
         val encoder = Base64.getEncoder()
         return LanInvitation.parse(
@@ -119,30 +193,31 @@ class LanPairingTest {
         }
     }
 
-    private fun certificate(test: (SSLContext, ByteArray) -> Unit) {
-        val path = Files.createTempDirectory("memolight-cert")
+}
+
+internal fun withTestIdentity(test: (SSLContext, ByteArray) -> Unit) {
+    val path = Files.createTempDirectory("memolight-cert")
+    try {
+        val file = path.resolve("fixture.p12")
+        val password = "test-fixture".toCharArray()
+        val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
+        val process = ProcessBuilder(
+            keytool, "-genkeypair", "-alias", "fixture", "-dname", "CN=Test", "-keyalg", "EC",
+            "-storetype", "PKCS12", "-keystore", file.toString(), "-storepass", String(password),
+        ).redirectErrorStream(true).start()
         try {
-            val file = path.resolve("fixture.p12")
-            val password = "test-fixture".toCharArray()
-            val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
-            val process = ProcessBuilder(
-                keytool, "-genkeypair", "-alias", "fixture", "-dname", "CN=Test", "-keyalg", "EC",
-                "-storetype", "PKCS12", "-keystore", file.toString(), "-storepass", String(password),
-            ).redirectErrorStream(true).start()
-            try {
-                assertTrue(process.waitFor(15, TimeUnit.SECONDS))
-                assertEquals(0, process.exitValue())
-            } finally {
-                if (process.isAlive) process.destroyForcibly()
-            }
-            val store = KeyStore.getInstance("PKCS12").apply {
-                Files.newInputStream(file).use { load(it, password) }
-            }
-            val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, password) }
-            val context = SSLContext.getInstance("TLSv1.3").apply { init(keys.keyManagers, null, null) }
-            test(context, MessageDigest.getInstance("SHA-256").digest(store.getCertificate("fixture").encoded))
+            assertTrue(process.waitFor(15, TimeUnit.SECONDS))
+            assertEquals(0, process.exitValue())
         } finally {
-            path.toFile().deleteRecursively()
+            if (process.isAlive) process.destroyForcibly()
         }
+        val store = KeyStore.getInstance("PKCS12").apply {
+            Files.newInputStream(file).use { load(it, password) }
+        }
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, password) }
+        val context = SSLContext.getInstance("TLSv1.3").apply { init(keys.keyManagers, null, null) }
+        test(context, MessageDigest.getInstance("SHA-256").digest(store.getCertificate("fixture").encoded))
+    } finally {
+        path.toFile().deleteRecursively()
     }
 }

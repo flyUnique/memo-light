@@ -1,4 +1,3 @@
-#if os(macOS)
 import BackupCore
 import Foundation
 import Network
@@ -7,11 +6,13 @@ public actor LANHost {
     public nonisolated let invitation: LANInvitation
     private let listener: PairingListener
     private let port: UInt16
+    private let supportsNearby: Bool
 
-    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16) {
+    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16, supportsNearby: Bool) {
         self.invitation = invitation
         self.listener = listener
         self.port = port
+        self.supportsNearby = supportsNearby
     }
 
     /// Opens one expiring invitation on the selected channel. Only a relay uses the operator access key.
@@ -40,11 +41,51 @@ public actor LANHost {
             bindAddress = tailscaleLoopbackTest ? "127.0.0.1" : NWEndpoint.Host(address)
         case .relay: bindAddress = "127.0.0.1"
         }
-        return try await start(identity: identity, route: route, bindAddress: bindAddress,
-                               relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
+        do {
+            return try await start(identity: identity, route: route, bindAddress: bindAddress,
+                                   relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
+        } catch {
+            if case .tailscale = route, (error as? NWError) == .posix(.EADDRNOTAVAIL) {
+                #if os(iOS)
+                // Userspace Tailnet transport can forward incoming TCP to IPv4 loopback.
+                if bindAddress != "127.0.0.1" {
+                    return try await start(identity: identity, route: route, bindAddress: "127.0.0.1",
+                                           relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
+                }
+                #endif
+                throw LANError.tailscaleUnavailable
+            }
+            throw error
+        }
     }
 
-    // Compatibility for local protocol tests that bind an isolated loopback listener.
+    /// Creates a device TLS endpoint only accessible through the app's local Bluetooth bridge.
+    public static func startBluetooth() async throws -> LANHost {
+        try await startBluetooth(identity: TLSIdentity.installation())
+    }
+
+    static func startBluetooth(identity: TLSIdentity) async throws -> LANHost {
+        try await start(identity: identity, route: .localNetwork, bindAddress: "127.0.0.1", relayAccessKey: "",
+                        relayTrustAnchor: nil, bluetoothOnly: true)
+    }
+
+    public nonisolated func nearbyOffer(psm: UInt16) -> NearbyOffer {
+        NearbyOffer(invitation: invitation, psm: psm)
+    }
+
+    /// Accepts the nearby hello variant only for this temporary, explicitly opened invitation.
+    public func allowNearby() async {
+        if supportsNearby { await listener.allowNearby() }
+    }
+
+    public var bluetoothEndpoint: NWEndpoint { loopbackEndpoint }
+
+    /// Authorizes the exact loopback source opened by the current L2CAP bridge.
+    public func authorizeBluetoothBridge(from source: NWEndpoint) async -> Bool {
+        await listener.authorizeBluetoothBridge(from: source)
+    }
+
+    // The Bluetooth bridge and isolated tests use the loopback-only variant.
     static func start(identity: TLSIdentity, advertise: Bool) async throws -> LANHost {
         try await start(identity: identity, route: .localNetwork,
                         bindAddress: advertise ? nil : "127.0.0.1", relayAccessKey: "", relayTrustAnchor: nil)
@@ -52,20 +93,22 @@ public actor LANHost {
 
     private static func start(
         identity: TLSIdentity, route: BackupAccessRoute, bindAddress: NWEndpoint.Host?,
-        relayAccessKey: String, relayTrustAnchor: Data?
+        relayAccessKey: String, relayTrustAnchor: Data?, bluetoothOnly: Bool = false
     ) async throws -> LANHost {
         let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
-        let parameters = try LANWire.serverParameters(identity: identity.identity)
+        let advertisesBonjour = bindAddress == nil
+        let parameters = try LANWire.serverParameters(identity: identity.identity, advertisesBonjour: advertisesBonjour)
         if let bindAddress {
             parameters.requiredLocalEndpoint = .hostPort(host: bindAddress, port: .any)
         }
+        if bluetoothOnly { parameters.requiredInterfaceType = .loopback }
         let socket = try NWListener(using: parameters)
-        if bindAddress == nil {
+        if advertisesBonjour {
             socket.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
         }
-        let listener = PairingListener(invitation: invitation, listener: socket)
+        let listener = PairingListener(invitation: invitation, listener: socket, bluetoothOnly: bluetoothOnly)
         do {
-            let port = try await listener.listen(advertise: bindAddress == nil)
+            let port = try await listener.listen(advertise: advertisesBonjour)
             let destination: LANInvitation.Destination
             switch route {
             case .localNetwork:
@@ -80,7 +123,8 @@ public actor LANHost {
                                                  localEndpoint: localEndpoint, trustAnchor: relayTrustAnchor)
                 destination = .relay(host: host, port: relayPort, ticket: ticket)
             }
-            return LANHost(invitation: invitation.addressed(to: destination), listener: listener, port: port)
+            return LANHost(invitation: invitation.addressed(to: destination), listener: listener, port: port,
+                           supportsNearby: route == .localNetwork)
         } catch {
             await listener.cancel()
             if case .tailscale = route, let error = error as? LANError, error == .networkUnavailable {
@@ -97,4 +141,3 @@ public actor LANHost {
     public func accept() async throws -> LANSession { try await listener.accept() }
     public func cancel() async { await listener.cancel() }
 }
-#endif

@@ -112,9 +112,9 @@ internal fun PairingScanner(onResult: (String) -> Unit, onClose: () -> Unit, onM
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("扫描配对码", style = MaterialTheme.typography.titleLarge)
                 if (unavailable) {
-                    Text("相机当前不可用。可以粘贴 Mac 上的配对码继续连接。")
+                    Text("相机当前不可用。可以粘贴对方设备的配对码继续连接。")
                 } else {
-                    Text("将 Mac 工作台上的二维码放进取景框。")
+                    Text("将对方设备上的二维码放进取景框。")
                     AndroidView(
                         factory = { view },
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)),

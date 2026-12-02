@@ -206,6 +206,121 @@ struct BackupModelTests {
     }
 
     @Test
+    func nearbyBroadcastLossWithdrawsOnlyItsOwnInvitationAndAllowsRetry() async throws {
+        let model = settings.makeModel { _, _ in
+            try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        }
+        defer { model.closeWindow() }
+        var broadcastLost: (@MainActor (String) -> Void)?
+        var waitingHost: LANHost?
+        var released = 0
+        let nearby = BackupModel.NearbyPublication(
+            start: { host, _, lost in
+                waitingHost = host
+                broadcastLost = lost
+            },
+            accepted: {},
+            cancel: { released += 1 }
+        )
+        model.startPairing(nearby: nearby)
+        try await waitUntil { model.invitation != nil }
+        let first = try #require(model.invitation)
+        let stale = try #require(broadcastLost)
+        #expect(model.invitationStatus == "等待附近设备")
+        #expect(first.nearbyDisplayID.count == 6)
+        stale("请打开蓝牙后重试。")
+        #expect(model.invitation == nil && model.invitationStatus == nil)
+        #expect(model.notice == "请打开蓝牙后重试。" && !model.isBusy && released == 1)
+        model.startPairing(nearby: nearby)
+        try await waitUntil { model.invitation != nil }
+        let second = try #require(model.invitation)
+        #expect(second != first)
+        stale("旧邀请停止")
+        #expect(model.invitation == second && model.notice == nil)
+        let pendingHost = try #require(waitingHost)
+        let secondLoss = try #require(broadcastLost)
+        let phone = try await LANSession.connect(nearby: pendingHost.nearbyOffer(psm: 129),
+                                                 loopback: pendingHost.loopbackEndpoint)
+        try await waitUntil { model.hasSession }
+        secondLoss("已停止发布")
+        #expect(model.hasSession && model.notice == nil)
+        model.disconnect()
+        await phone.disconnect()
+        #expect(model.invitation == nil && released == 2)
+    }
+
+    @Test
+    func backgroundingKeepsOnlyAnAlreadyPublishedRemoteInvitation() async throws {
+        let model = settings.makeModel { route, _ in
+            let identity = try TLSIdentity.generate()
+            if route == .localNetwork { return try await LANHost.start(identity: identity, advertise: false) }
+            return try await LANHost.start(identity: identity, route: route, tailscaleLoopbackTest: true)
+        }
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.tailscaleHost = "100.70.21.8"
+        model.saveSettings(for: .tailscale)
+        model.selectChannel(.tailscale)
+        try #require(model.pairingGuidance == nil)
+        model.startPairing()
+        model.appDidEnterBackground()
+        #expect(model.invitation == nil && !model.isBusy)
+
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        let remote = try #require(model.invitation)
+        model.appDidEnterBackground()
+        #expect(model.invitation == remote)
+        model.cancelHostingInvitation()
+        #expect(model.invitation == nil)
+
+        model.selectChannel(.localNetwork)
+        model.startPairing()
+        try await waitUntil { model.invitation != nil }
+        model.appDidEnterBackground()
+        #expect(model.invitation == nil && !model.isBusy)
+    }
+
+    @Test
+    func nearbyExpirationUsesTheNearbyRecoveryAction() async throws {
+        let model = settings.makeModel { _, _ in throw LANError.invitationExpired }
+        defer { model.closeWindow() }
+        model.startPairing(nearby: .init(start: { _, _, _ in }, accepted: {}, cancel: {}))
+        try await waitUntil { !model.isBusy }
+        #expect(model.notice == "附近配对已过期，请重新开启附近配对。")
+    }
+
+    @Test
+    func leavingTheForegroundWithdrawsOnlyAnUnacceptedHostedInvitation() async throws {
+        var localHost: LANHost?
+        let model = settings.makeModel { _, _ in
+            try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        }
+        defer { model.closeWindow() }
+        let nearby = BackupModel.NearbyPublication(
+            start: { host, _, _ in localHost = host },
+            accepted: {},
+            cancel: {}
+        )
+
+        model.startPairing(nearby: nearby)
+        try await waitUntil { model.invitation != nil }
+        let old = try #require(model.invitation)
+        model.cancelHostingInvitation()
+        #expect(model.invitation == nil && !model.isBusy)
+
+        model.startPairing(nearby: nearby)
+        try await waitUntil { model.invitation != nil }
+        #expect(model.invitation != old)
+        let host = try #require(localHost)
+        let peer = try await LANSession.connect(nearby: host.nearbyOffer(psm: 129), loopback: host.loopbackEndpoint)
+        try await waitUntil { model.hasSession }
+        model.cancelHostingInvitation()
+        #expect(model.hasSession)
+        await peer.disconnect()
+    }
+
+    @Test
     func selectingAnotherChannelWithdrawsTheInvitationAndCreatesOneForTheNewRoute() async throws {
         let model = settings.makeModel { route, key in
             let identity = try TLSIdentity.generate()

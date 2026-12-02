@@ -8,6 +8,39 @@ extension LANSession {
         try await connect(invitation: invitation, relayTrustAnchor: nil)
     }
 
+    /// Joins a public nearby offer. Both devices must display and validate the session's code before approval.
+    public static func connect(nearby offer: NearbyOffer, loopback: NWEndpoint? = nil) async throws -> LANSession {
+        let endpoint: NWEndpoint
+        if offer.bluetoothPSM != nil {
+            guard let loopback, case .hostPort(let host, let port) = loopback,
+                  host == "127.0.0.1", port != .any else { throw LANError.invalidInvitation }
+            endpoint = loopback
+        } else {
+            endpoint = .service(name: offer.serviceName, type: LANInvitation.serviceType, domain: "local.", interface: nil)
+        }
+        return try await connect(nearby: offer, endpoint: endpoint)
+    }
+
+    static func connect(nearby offer: NearbyOffer, endpoint: NWEndpoint) async throws -> LANSession {
+        try offer.checkExpiry()
+        let nonce = try LANInvitation.randomKey()
+        let verificationCode = try offer.verificationCode(nonce: nonce)
+        let parameters = LANWire.clientParameters(fingerprint: offer.fingerprint, endpoint: endpoint)
+        let wire = LANWire(NWConnection(to: endpoint, using: parameters))
+        do {
+            try await before(LANWire.pairingTimeout) {
+                try await wire.start()
+                try offer.checkExpiry()
+                try await wire.send(.nearbyHello(version: LANWire.version, nonce: nonce))
+                try await wire.receiveControl().checkPairingAcceptance()
+            }
+            return await make(wire: wire, nearbyCode: verificationCode)
+        } catch {
+            wire.cancel()
+            throw error
+        }
+    }
+
     static func connect(
         invitation: LANInvitation, relayTrustAnchor: Data?,
         tailscaleLoopbackTest: Bool = false
@@ -40,7 +73,8 @@ extension LANSession {
         invitation: LANInvitation, endpoint: NWEndpoint, version: Int = LANWire.version, tunnel: RelayTunnel? = nil
     ) async throws -> LANSession {
         try invitation.checkExpiry()
-        let wire = LANWire(NWConnection(to: endpoint, using: LANWire.clientParameters(fingerprint: invitation.fingerprint)))
+        let parameters = LANWire.clientParameters(fingerprint: invitation.fingerprint, endpoint: endpoint)
+        let wire = LANWire(NWConnection(to: endpoint, using: parameters))
         do {
             try await before(LANWire.pairingTimeout) {
                 try await wire.start()

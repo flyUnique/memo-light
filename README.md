@@ -1,6 +1,6 @@
 # 光影拾记
 
-在 iPhone 与 Mac 之间手动备份照片，可通过局域网、Tailscale 或自建公网中继连接。配对一次，任一端都能选片发送，对方逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 Mac 与手机之间，或两部 iPhone、Android 手机之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙。配对一次，任一端都能选片发送，对方逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
 第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以点 iPhone 底部的「使用指南」。正文和配图都能在应用内离线查看。[在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
@@ -10,22 +10,29 @@
 
 Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏提供「备份库」「设置」和「使用指南」。iPhone 底部提供「备份」「备份库」和「使用指南」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型](docs/previews/iphone-prototype.png)
 
-在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
+在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备或点「手机互传」演示两部手机。支持演示生成配对码、附近发现、NFC 标签入口、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
+
+## 两部手机互传
+
+在一部 iPhone 或 Android 手机的「备份」页点「创建配对邀请」，按本次需要选择渠道。另一部手机可扫码、粘贴配对码或查找附近设备。两端确认后均可发起备份。使用 Tailscale 时填写创建端自己的地址，使用公网中继时在创建端保存服务器和访问密钥。NFC 标签打开附近发现列表。[手机互传图文步骤](docs/user-guide.md#两部手机互传)
 
 ## 从源码运行 Mac 和 iPhone App
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
 2. Mac 选择本机作为运行目标。调试 iPhone 时，用数据线连接并解锁手机，给 iOS 目标选择签名团队，再在 Xcode 工具栏选中设备。按 **⌘R** 安装并运行。若手机提示信任 Mac 或开启开发者模式，按系统提示操作。[Apple 真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
-3. 在 Mac「工作台」选择接入渠道，再点击「生成配对码」。局域网可以直接用。首次使用远程渠道时，先在 Mac 侧栏「设置」中填写该渠道的参数，点「保存 Tailscale」或「保存公网中继」。工作台只使用已保存的参数，缺参时「生成配对码」置灰。iPhone 扫描或粘贴完整配对码，两端点击「确认配对」。
+3. 在 Mac「工作台」选择接入渠道，再点击「生成配对码」。局域网可以直接用。首次使用远程渠道时，先在 Mac 侧栏「设置」中填写该渠道的参数，点「保存 Tailscale」或「保存公网中继」。工作台只使用已保存的参数，缺参时「生成配对码」置灰。手机扫描或粘贴完整配对码，两端点击「确认配对」。使用附近配对时，在手机上找到此 Mac，再到两端核对校验码。
 4. 在 Mac 或 iPhone 上选择照片并发送，在另一端确认接收。Mac 首次接收时可以当场选择保存目录。本批结束后，任一端都可以继续发送。传输期间请保持两端应用打开。断线后重新配对即可重试。
 
 | 接入渠道 | 使用条件 | Mac 上填写 |
 | --- | --- | --- |
-| 局域网 | 两台设备在同一局域网，允许 Bonjour 发现 | 默认选项，直接生成配对码 |
+| 局域网 | 同一 Wi-Fi 或 Apple 点对点 Wi-Fi。Android 可创建本地热点供 Mac 加入 | 默认选项，可生成配对码或开启附近配对 |
 | Tailscale | 两端已登录可互访的 Tailscale 网络，访问策略允许 iPhone 连接 Mac 的监听端口 | 此 Mac 的 Tailscale IPv4、IPv6 或以 `.ts.net` 结尾的完整 MagicDNS 名称 |
 | 公网中继 | 两端可访问已部署的光影拾记中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
+| 蓝牙 | 两端开启蓝牙并靠近，手机可在 Wi-Fi 关闭时收发照片 | 开始蓝牙配对，在手机查找附近设备，再在两端核对校验码 |
 
-三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。每个新窗口默认选择局域网，之前保存的远程参数可以直接复用。等待扫码时改选渠道会撤销旧码，可以再生成新码。设备已经连接时，改选的渠道用于下一次配对，本批传输继续使用当前连接。双向会话使用协议 v3，Mac 和 iPhone 都需要更新到支持 v3 的版本。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
+手机也可读取光影拾记 NFC 标签打开设备列表。支持 NFC 的手机可以在应用内写入已格式化、空白且可写的 NDEF 标签。
+
+各渠道都需要两台设备保持可连接，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。每个新窗口默认选择局域网，之前保存的远程参数可以直接复用。等待扫码时改选渠道会撤销旧码，可以再生成新码。设备已经连接时，改选的渠道用于下一次配对，本批传输继续使用当前连接。双向会话使用协议 v3，Mac 和 iPhone 都需要更新到支持 v3 的版本。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
 
 在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `光影拾记.app`。未配对时，Mac 工作台中可见「接入渠道」「Mac 接收位置」和「生成配对码」。
 
@@ -51,7 +58,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 ```
 
 - **macOS**。默认输出在 `dist/macos/`，解压 `光影拾记-macOS.zip` 后即可打开 `光影拾记.app`。默认临时签名适用于本地验证。`MEMOLIGHT_MAC_SIGN_IDENTITY` 可指定钥匙串中的 Developer ID Application 身份。向其他用户分发时，另行完成 Apple 公证。 [Apple 的 Mac 打包说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
-- **iOS**。默认输出在 `dist/ios/`。未签名归档用于检查构建，真机安装需要签名。签名导出默认是 `debugging`，可用 `MEMOLIGHT_IOS_EXPORT_METHOD` 选择 `release-testing` 或 `app-store-connect`。需要由 Xcode 更新签名资源时，可在登录开发者账号后设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。所有 IPA 导出都保存在本地。 [Apple 的设备分发说明](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
+- **iOS**。默认输出在 `dist/ios/`。未签名归档用于检查构建，真机安装需要签名。签名导出默认是 `debugging`，可用 `MEMOLIGHT_IOS_EXPORT_METHOD` 选择 `release-testing` 或 `app-store-connect`。启用 NFC 读写的 iOS 真机包需要支持 NFC Tag Reading 能力的签名描述文件。需要由 Xcode 更新签名资源时，可在登录开发者账号后设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。所有 IPA 导出都保存在本地。 [Apple 的设备分发说明](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
 
 ## 代码结构
 
@@ -83,4 +90,4 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 
 ## Android 构建
 
-配置 Android SDK 35 和 JDK 17 或 21 后，从仓库根目录运行 `scripts/package-android.sh debug`。应用从 Mac 的二维码或配对码识别局域网、Tailscale 与公网中继。[Android 开发规范](docs/android-development.md)
+配置 Android SDK 35 和 JDK 17 或 21 后，从仓库根目录运行 `scripts/package-android.sh debug`。应用可扫描或粘贴 Mac 的配对码，也可通过蓝牙或 NFC 标签进入附近配对。[Android 开发规范](docs/android-development.md)

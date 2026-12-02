@@ -3,7 +3,7 @@ import BackupStorage
 import Foundation
 
 enum PairingChannel: String, CaseIterable, Sendable {
-    case localNetwork, tailscale, relay
+    case localNetwork, tailscale, relay, bluetooth
 
     init(_ route: BackupAccessRoute) {
         switch route {
@@ -15,7 +15,7 @@ enum PairingChannel: String, CaseIterable, Sendable {
 
     var storedProfile: SavedConnectionSettings.Profile? {
         switch self {
-        case .localNetwork: nil
+        case .localNetwork, .bluetooth: nil
         case .tailscale: .tailscale
         case .relay: .relay
         }
@@ -26,19 +26,20 @@ enum PairingChannel: String, CaseIterable, Sendable {
         case .localNetwork: "局域网"
         case .tailscale: "Tailscale"
         case .relay: "公网中继"
+        case .bluetooth: "蓝牙"
         }
     }
 
     var connectionHelp: String {
         switch self {
         case .localNetwork: "请检查两台设备是否连接同一局域网，并允许「光影拾记」访问本地网络。"
-        case .tailscale: "请确认两台设备已连接同一 Tailscale 网络，并允许手机访问此 Mac。"
+        case .tailscale: "请确认两台设备已连接同一 Tailscale 网络，并允许连接本次配对端口。"
         case .relay: "请检查网络、中继服务器地址和 TLS 端口，再重新配对。"
+        case .bluetooth: "请让设备靠近，确认两端蓝牙已开启并允许光影拾记使用蓝牙，然后重试。"
         }
     }
 }
 
-#if os(macOS)
 struct PairingChannelForm: Equatable {
     var tailscaleHost = ""
     var relayHost = "" {
@@ -102,10 +103,12 @@ struct PairingChannelForm: Equatable {
         return result
     }
 
-    func route(for profile: PairingChannel) throws -> BackupAccessRoute {
+    func route(for profile: PairingChannel) throws -> BackupAccessRoute? {
         switch profile {
         case .localNetwork:
             return .localNetwork
+        case .bluetooth:
+            return nil
         case .tailscale:
             return try BackupAccessRoute.tailscale(host: tailscaleHost).validated()
         case .relay:
@@ -129,4 +132,3 @@ struct PairingChannelForm: Equatable {
         }
     }
 }
-#endif
