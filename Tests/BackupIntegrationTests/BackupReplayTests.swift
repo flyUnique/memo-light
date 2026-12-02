@@ -57,14 +57,44 @@ struct BackupReplayTests {
         let phoneLibrary = try FileBackupRepository(root: root.appendingPathComponent("iPhone"))
         let (mac, phone) = try await Connection.local.connect()
         do {
-            async let macApproval: Void = mac.approve(receiver: macLibrary, onBatchOffer: { $0 == 1 })
-            try await phone.approve(receiver: phoneLibrary, onBatchOffer: { $0 == 1 })
+            let macEvents = PhotoEvents()
+            let phoneEvents = PhotoEvents()
+            async let macApproval: Void = mac.approve(
+                receiver: macLibrary, onBatchOffer: { $0 == 1 }, onPhotoProgress: { await macEvents.append($0) }
+            )
+            try await phone.approve(
+                receiver: phoneLibrary, onBatchOffer: { $0 == 1 }, onPhotoProgress: { await phoneEvents.append($0) }
+            )
             try await macApproval
             for (phase, sender, expectedStored) in [("forward", mac, 1), ("reverse", phone, 1), ("replay", mac, 0)] {
+                let outgoing = PhotoEvents()
+                let incoming = sender === mac ? phoneEvents : macEvents
                 let duration = try await ContinuousClock().measure {
-                    let progress = try await transfer(files: [file], from: sender)
+                    let progress = try await transfer(files: [file], from: sender, onPhotoProgress: { await outgoing.append($0) })
                     try #require(!progress.interrupted && progress.failures.isEmpty && progress.pending == 0)
                     try #require(progress.stored == expectedStored && progress.skipped == 1 - expectedStored)
+                }
+                let sent = await outgoing.take()
+                let received = await incoming.take()
+                #expect(Array(sent.prefix(3)) == [.preparing, .hashing, .checkingExisting])
+                #expect(received.first == .checkingExisting)
+                #expect(sent.last == .some(nil) && received.last == .some(nil))
+                if expectedStored == 1 {
+                    #expect(received.contains(.waitingForOriginal))
+                    for events in [sent, received] {
+                        let bytes = events.compactMap { event -> Int64? in
+                            guard case .transferring(let count, let total) = event else { return nil }
+                            #expect(total == Int64(size))
+                            return count
+                        }
+                        #expect(bytes.first == 0 && bytes.last == Int64(size))
+                        #expect(bytes.count >= (size > photoChunkSize ? 3 : 2))
+                        #expect(zip(bytes, bytes.dropFirst()).allSatisfy { $0 < $1 })
+                        #expect(events.dropLast().last == .finalizing(totalBytes: Int64(size)))
+                    }
+                } else {
+                    #expect(sent == [.preparing, .hashing, .checkingExisting, nil])
+                    #expect(received == [.checkingExisting, nil])
                 }
                 var usage = rusage()
                 try #require(getrusage(RUSAGE_SELF, &usage) == 0)
@@ -203,10 +233,14 @@ struct BackupReplayTests {
         }
     }
 
-    private func transfer(files: [URL], from sender: LANSession) async throws -> BackupProgress {
+    private func transfer(
+        files: [URL], from sender: LANSession, onPhotoProgress: PhotoProgressObserver? = nil
+    ) async throws -> BackupProgress {
         try #require(try await sender.beginBatch(count: files.count))
         let source = FilePhotoSource(files: files)
-        let progress = await BackupRunner().run(items: source.itemIDs, source: source, receiver: sender)
+        let progress = await BackupRunner().run(
+            items: source.itemIDs, source: source, receiver: sender, onPhotoProgress: onPhotoProgress
+        )
         if !progress.interrupted { try await sender.finishBatch(failed: progress.failures.count) }
         return progress
     }
@@ -252,6 +286,17 @@ struct BackupReplayTests {
 
     private func secondImage() throws -> Data {
         try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII="))
+    }
+}
+
+private actor PhotoEvents {
+    private var events: [PhotoTransferProgress?] = []
+
+    func append(_ event: PhotoTransferProgress?) { events.append(event) }
+
+    func take() -> [PhotoTransferProgress?] {
+        defer { events.removeAll() }
+        return events
     }
 }
 #endif

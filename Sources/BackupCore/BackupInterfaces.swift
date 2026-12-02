@@ -17,6 +17,16 @@ public protocol BackupReceiver: Sendable {
     /// Validates the full body before reporting success and publishes at most one copy per digest.
     /// Borrows the body for this call. The caller remains responsible for closing it.
     func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit
+
+    /// Reports local transfer progress when the transport supports it.
+    /// The caller clears the photo after observing the result.
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody, onPhotoProgress: PhotoProgressObserver?) async throws -> PhotoCommit
+}
+
+public extension BackupReceiver {
+    func commit(_ photo: PhotoDescriptor, body: any PhotoBody, onPhotoProgress: PhotoProgressObserver?) async throws -> PhotoCommit {
+        try await commit(photo, body: body)
+    }
 }
 
 /// An item identifier meaningful only to the source that provided it.

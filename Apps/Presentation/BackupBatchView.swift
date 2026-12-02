@@ -1,3 +1,4 @@
+import BackupCore
 import SwiftUI
 
 struct BackupBatchView: View {
@@ -138,8 +139,65 @@ struct BackupBatchView: View {
         let icon = running ? "arrow.left.arrow.right" : (failed > 0 ? "exclamationmark.triangle" : "checkmark.circle")
         let detail = !running && total > 0 && skipped == total ? "接收端已有这批照片的完整副本。" : (receiving ? "来自 \(peerName)" : "发送给 \(peerName)")
         BackupStageTitle(title, icon: icon, detail: detail)
-        if running { BackupProgressBar(completed: total - pending, total: total) }
+        if running {
+            CurrentPhotoProgress(
+                progress: receiving ? model.incomingPhotoProgress : model.outgoingPhotoProgress,
+                receiving: receiving, batchHasPendingPhotos: pending > 0
+            )
+            BackupProgressBar(completed: total - pending, total: total)
+        }
         BackupCounters(stored: stored, skipped: skipped, pending: pending, failed: failed)
+    }
+}
+
+struct CurrentPhotoProgress: View {
+    let progress: PhotoTransferProgress?
+    let receiving: Bool
+    let batchHasPendingPhotos: Bool
+
+    private var stage: String {
+        switch progress {
+        case .preparing: "正在准备原件"
+        case .hashing: "正在校验原件"
+        case .checkingExisting: "正在检查已有备份"
+        case .waitingForOriginal: "等待发送端传送原件"
+        case .transferring: receiving ? "正在接收原件" : "正在发送原件"
+        case .finalizing: receiving ? "正在校验并保存" : "等待接收端保存"
+        case nil:
+            if !batchHasPendingPhotos { "等待批次完成" }
+            else { receiving ? "等待发送端传送原件" : "正在准备原件" }
+        }
+    }
+
+    private var byteCounts: (transferred: Int64, total: Int64)? {
+        switch progress {
+        case let .transferring(bytes, total): (bytes, total)
+        case let .finalizing(total): (total, total)
+        default: nil
+        }
+    }
+
+    var body: some View {
+        let counts = byteCounts
+        let bytes = counts.map {
+            "\($0.transferred.formatted(.byteCount(style: .file))) / \($0.total.formatted(.byteCount(style: .file)))"
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(stage).font(.subheadline.weight(.semibold))
+            Text(bytes ?? " ")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(BackupPalette.muted)
+            ProgressView(value: Double(counts?.transferred ?? 0), total: Double(counts?.total ?? 1))
+                .tint(BackupPalette.accent)
+                .opacity(bytes == nil ? 0 : 1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(BackupPalette.canvas, in: RoundedRectangle(cornerRadius: 11))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("当前照片：\(stage)")
+        .accessibilityValue(bytes ?? "")
+        .accessibilityIdentifier("currentPhotoProgress")
     }
 }
 

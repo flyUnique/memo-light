@@ -90,10 +90,21 @@ public actor LANSession: BackupReceiver {
         onBatchOffer: @escaping @Sendable (Int) async -> Bool,
         onBatchUpdate: @escaping @Sendable (LANBatchUpdate) async -> Void = { _ in }
     ) async throws {
+        try await approve(receiver: receiver, onBatchOffer: onBatchOffer, onPhotoProgress: nil, onBatchUpdate: onBatchUpdate)
+    }
+
+    /// Also reports the receiving photo's local stages, clearing them when its result is known.
+    public func approve(
+        receiver: any BackupReceiver,
+        onBatchOffer: @escaping @Sendable (Int) async -> Bool,
+        onPhotoProgress: PhotoProgressObserver?,
+        onBatchUpdate: @escaping @Sendable (LANBatchUpdate) async -> Void = { _ in }
+    ) async throws {
         guard !disconnected else { throw BackupError.disconnected }
         guard !active, !approving, let approvalReader else { throw LANError.sessionBusy }
         let receiving = LANReceivingSession(
-            wire: wire, receiver: receiver, onBatchOffer: onBatchOffer, onBatchUpdate: onBatchUpdate
+            wire: wire, receiver: receiver, onBatchOffer: onBatchOffer,
+            onPhotoProgress: onPhotoProgress, onBatchUpdate: onBatchUpdate
         )
         approving = true
         do {
@@ -199,6 +210,11 @@ public actor LANSession: BackupReceiver {
                 batch = .receiving(update)
                 await receiving.onBatchUpdate(update)
             }
+            if case .presence(_, .missing) = outcome {
+                await receiving.onPhotoProgress?(.waitingForOriginal)
+            } else {
+                await receiving.onPhotoProgress?(nil)
+            }
             try await wire.send(outcome)
 
         default:
@@ -303,10 +319,17 @@ public actor LANSession: BackupReceiver {
     }
 
     public func commit(_ photo: PhotoDescriptor, body: any PhotoBody) async throws -> PhotoCommit {
+        try await commit(photo, body: body, onPhotoProgress: nil)
+    }
+
+    public func commit(
+        _ photo: PhotoDescriptor, body: any PhotoBody, onPhotoProgress: PhotoProgressObserver?
+    ) async throws -> PhotoCommit {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
         return try await request(.commit) { id in
             try await wire.send(.commit(id: id, photo: photo))
-            if let sourceFailure = try await sendBody(body, length: photo.byteCount) {
+            await onPhotoProgress?(.transferring(bytes: 0, totalBytes: photo.byteCount))
+            if let sourceFailure = try await sendBody(body, length: photo.byteCount, onPhotoProgress: onPhotoProgress) {
                 try await wire.send(.abortBody(id: id))
                 guard case .itemError(let reply, _) = try await reply(), reply == id else {
                     throw LANError.invalidMessage
@@ -314,6 +337,7 @@ public actor LANSession: BackupReceiver {
                 throw sourceFailure
             }
             try await wire.send(.endBody(id: id))
+            await onPhotoProgress?(.finalizing(totalBytes: photo.byteCount))
             switch try await reply() {
             case .committed(let reply, let result) where reply == id: return result
             case .itemError(let reply, let failure) where reply == id: throw failure.error
@@ -322,8 +346,9 @@ public actor LANSession: BackupReceiver {
         }
     }
 
-    private func sendBody(_ body: any PhotoBody, length: Int64) async throws -> BackupError? {
+    private func sendBody(_ body: any PhotoBody, length: Int64, onPhotoProgress: PhotoProgressObserver?) async throws -> BackupError? {
         var remaining = length
+        var progress = PhotoByteProgress()
         while true {
             let chunk: Data?
             do {
@@ -341,6 +366,9 @@ public actor LANSession: BackupReceiver {
             }
             remaining -= Int64(chunk.count)
             try await wire.send(bytes: chunk)
+            if let onPhotoProgress, let update = progress.report(bytes: length - remaining, totalBytes: length) {
+                await onPhotoProgress(update)
+            }
         }
     }
 

@@ -163,6 +163,9 @@
     .empty .icon { width: 36px; height: 36px; color: var(--accent); margin-bottom: 2px; }
     .empty strong { color: var(--ink); font-size: 18px; }
     .progress-top { margin: 18px 0 6px; font-size: 14px; }
+    .current-photo { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--canvas); font-size: 14px; }
+    .current-photo [data-photo-bytes] { color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.5; min-height: 1.5em; }
+    .current-photo progress[aria-hidden="true"] { visibility: hidden; }
     progress { width: 100%; height: 9px; border-radius: 9px; display: block; overflow: hidden; border: 0; appearance: none; background: var(--accent-soft); }
     progress::-webkit-progress-bar { background: var(--accent-soft); }
     progress::-webkit-progress-value { background: var(--accent); border-radius: 9px; }
@@ -625,6 +628,43 @@
       return primary + action('拒绝本批', 'decline', side, 'secondary');
     }
 
+    const demoPhotoDuration = 2400;
+    const demoDuplicateDuration = 680;
+
+    function currentPhoto(side) {
+      const job = state.job;
+      const sending = job.sender === side;
+      const elapsed = performance.now() - job.photoStartedAt;
+      const waiting = '等待发送端传送原件';
+      if (elapsed < 240) return { stage: sending ? '正在准备原件' : waiting };
+      if (elapsed < 480) return { stage: sending ? '正在校验原件' : waiting };
+      if (job.photoIsDuplicate || elapsed < 680) return { stage: '正在检查已有备份' };
+      const fraction = Math.min(1, (elapsed - 680) / 1280);
+      const size = photos[job.ids[job.index]].size;
+      const stage = fraction === 1 ? (sending ? '等待接收端保存' : '正在校验并保存')
+        : sending ? '正在发送原件' : '正在接收原件';
+      return { stage, fraction, bytes: `${(size * fraction).toFixed(1)} MB / ${size.toFixed(1)} MB` };
+    }
+
+    function renderPhotoProgress(side) {
+      const { stage, fraction, bytes } = currentPhoto(side);
+      return `<div class="current-photo" data-photo-progress="${side}">
+        <strong data-photo-stage>${stage}</strong><span data-photo-bytes>${bytes ?? ''}</span>
+        <progress aria-label="当前照片传输进度" aria-hidden="${bytes === undefined}" value="${fraction ?? 0}" max="1"></progress>
+      </div>`;
+    }
+
+    function updatePhotoProgress() {
+      for (const panel of document.querySelectorAll('[data-photo-progress]')) {
+        const { stage, fraction, bytes } = currentPhoto(panel.dataset.photoProgress);
+        panel.querySelector('[data-photo-stage]').textContent = stage;
+        panel.querySelector('[data-photo-bytes]').textContent = bytes ?? '';
+        const bar = panel.querySelector('progress');
+        bar.value = fraction ?? 0;
+        bar.setAttribute('aria-hidden', String(bytes === undefined));
+      }
+    }
+
     function batchWorkspace(side) {
       const job = state.job;
       if (!job) return photoPicker(side);
@@ -646,7 +686,7 @@
         case 'running':
           return card(sending ? '正在发送照片' : '正在接收照片',
             `${sender} → ${target} · ${photos[job.ids[job.index]].name}`,
-            `<div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>
+            `${renderPhotoProgress(side)}<div class="progress-top">已处理<span>${job.index} / ${job.ids.length}</span></div><progress aria-label="备份进度" value="${job.index}" max="${job.ids.length}"></progress>
             ${resultStats()}<div class="action-row">${action('模拟断网', 'interrupt', '', 'secondary', 'wifi')}${action('模拟确认丢失', 'interrupt', 'ack', 'text-button')}</div>`);
         case 'done': {
           const actions = sending
@@ -797,6 +837,7 @@
     function advance() {
       const job = state.job;
       if (!working()) return;
+      clearInterval(jobTimer);
       const hadProgressFocus = document.activeElement?.matches('[data-action="interrupt"]');
       const id = job.ids[job.index];
       if (library[receiver()].has(id)) job.skipped++;
@@ -818,13 +859,20 @@
     }
 
     function schedule() {
-      const id = state.job.ids[state.job.index];
-      jobTimer = setTimeout(advance, library[receiver()].has(id) ? 370 : 2100);
+      const job = state.job;
+      job.photoStartedAt = performance.now();
+      job.photoIsDuplicate = library[receiver()].has(job.ids[job.index]);
+      const duration = job.photoIsDuplicate ? demoDuplicateDuration : demoPhotoDuration;
+      jobTimer = setInterval(() => {
+        if (!working()) { clearInterval(jobTimer); return; }
+        if (performance.now() - job.photoStartedAt >= duration) advance();
+        else updatePhotoProgress();
+      }, 100);
     }
 
     function interrupt(lostAck) {
       if (!working()) return;
-      clearTimeout(jobTimer);
+      clearInterval(jobTimer);
       const job = state.job;
       if (lostAck) savePhoto(job.ids[job.index]);
       job.phase = 'interrupted';

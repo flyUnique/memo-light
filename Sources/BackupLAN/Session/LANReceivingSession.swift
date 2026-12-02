@@ -5,6 +5,7 @@ struct LANReceivingSession: Sendable {
     let wire: LANWire
     let receiver: any BackupReceiver
     let onBatchOffer: @Sendable (Int) async -> Bool
+    let onPhotoProgress: PhotoProgressObserver?
     let onBatchUpdate: @Sendable (LANBatchUpdate) async -> Void
 
     func receiveItem(_ message: LANMessage) async throws -> LANMessage {
@@ -18,6 +19,7 @@ struct LANReceivingSession: Sendable {
     private func receiveProbe(id: UUID, photo: PhotoDescriptor) async throws -> LANMessage {
         do {
             guard photo.isValid else { throw BackupError.invalidDescriptor }
+            await onPhotoProgress?(.checkingExisting)
             return .presence(id: id, result: try await receiver.probe(photo))
         } catch is CancellationError {
             throw CancellationError()
@@ -29,10 +31,11 @@ struct LANReceivingSession: Sendable {
     private func receiveCommit(id: UUID, photo: PhotoDescriptor) async throws -> LANMessage {
         // An invalid length cannot establish a trustworthy frame boundary.
         guard photo.byteCount > 0 else { throw LANError.invalidMessage }
-        let body = IncomingLANBody(wire: wire, id: id, length: photo.byteCount)
+        let body = IncomingLANBody(wire: wire, id: id, length: photo.byteCount, onPhotoProgress: onPhotoProgress)
         var outcome: LANMessage
         do {
             guard photo.isValid else { throw BackupError.invalidDescriptor }
+            await onPhotoProgress?(.transferring(bytes: 0, totalBytes: photo.byteCount))
             let result = try await receiver.commit(photo, body: body)
             guard await body.completed else { throw BackupError.integrity }
             outcome = .committed(id: id, result: result)

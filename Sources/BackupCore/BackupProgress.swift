@@ -1,3 +1,16 @@
+/// The local stage of the current photo. A full byte count still awaits a commit.
+public enum PhotoTransferProgress: Equatable, Sendable {
+    case preparing
+    case hashing
+    case checkingExisting
+    case waitingForOriginal
+    case transferring(bytes: Int64, totalBytes: Int64)
+    case finalizing(totalBytes: Int64)
+}
+
+/// Receives ordered local updates. A nil update clears the finished or failed photo.
+public typealias PhotoProgressObserver = @Sendable (PhotoTransferProgress?) async -> Void
+
 /// The current counts for a single run. Interrupted items remain pending.
 public struct BackupProgress: Equatable, Sendable {
     public let total: Int

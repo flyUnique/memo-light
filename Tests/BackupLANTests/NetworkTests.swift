@@ -199,7 +199,11 @@ struct NetworkTests {
         let sender = try await LANSession.connect(invitation: host.invitation, endpoint: host.loopbackEndpoint)
         let recipient = try await accepting
         let receiver = ReceivingLibrary()
-        async let approval: Void = recipient.approve(receiver: receiver, onBatchOffer: { _ in true })
+        let receivedStages = PhotoStages()
+        async let approval: Void = recipient.approve(
+            receiver: receiver, onBatchOffer: { _ in true },
+            onPhotoProgress: { await receivedStages.append($0) }
+        )
         try await sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
         try await approval
         try #require(try await sender.beginBatch(count: 2))
@@ -209,6 +213,12 @@ struct NetworkTests {
         await #expect(throws: BackupError.sourceUnavailable) {
             _ = try await sender.commit(photo, body: OutgoingBody(contents, failsAfterFirstRead: true))
         }
+        let total = Int64(contents.count)
+        #expect(await receivedStages.values == [
+            .transferring(bytes: 0, totalBytes: total),
+            .transferring(bytes: Int64(photoChunkSize), totalBytes: total),
+            nil
+        ])
         #expect(await receiver.bytes == nil)
         #expect(try await sender.commit(photo, body: OutgoingBody(contents)) == .stored)
         #expect(await receiver.bytes == contents)
@@ -575,6 +585,11 @@ private actor BatchUpdates {
             _ = await reader.next()
         }
     }
+}
+
+private actor PhotoStages {
+    private(set) var values: [PhotoTransferProgress?] = []
+    func append(_ update: PhotoTransferProgress?) { values.append(update) }
 }
 
 private actor OutgoingBody: PhotoBody {

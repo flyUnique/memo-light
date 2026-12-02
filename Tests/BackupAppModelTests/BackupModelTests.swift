@@ -345,6 +345,7 @@ struct BackupModelTests {
         model.select(items: [SourceItemID("one")], source: source)
         model.send()
         try await waitUntil { await source.isWaiting }
+        #expect(model.outgoingPhotoProgress == .preparing && model.progress?.pending == 1)
         model.disconnect()
         #expect(!model.isRunning)
         try await before(.seconds(5)) { await peer.waitForDisconnect() }
@@ -357,6 +358,7 @@ struct BackupModelTests {
         #expect(await source.isWaiting)
         #expect(model.sendPhase == .awaitingAcceptance)
         #expect(model.progress?.total == 2)
+        #expect(model.outgoingPhotoProgress == nil)
         await source.finish()
         await review.decline()
         try await waitUntil { !model.isRunning }

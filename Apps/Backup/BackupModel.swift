@@ -11,6 +11,8 @@ final class BackupModel {
 
     private(set) var progress: BackupProgress?
     private(set) var incomingProgress: LANBatchUpdate?
+    private(set) var outgoingPhotoProgress: PhotoTransferProgress?
+    private(set) var incomingPhotoProgress: PhotoTransferProgress?
     private(set) var incomingCount: Int?
     private(set) var sendPhase = SendPhase.selecting
     var isAwaitingAcceptance: Bool { sendPhase == .awaitingAcceptance }
@@ -343,6 +345,8 @@ final class BackupModel {
         activeChannel = channel
         isReady = false
         incomingProgress = nil
+        incomingPhotoProgress = nil
+        outgoingPhotoProgress = nil
         if sendPhase != .interrupted {
             progress = nil
             sendPhase = .selecting
@@ -371,6 +375,10 @@ final class BackupModel {
                     onBatchOffer: { [weak self, weak connection] count in
                         guard let connection else { return false }
                         return await self?.confirmIncoming(count, on: connection) ?? false
+                    },
+                    onPhotoProgress: { [weak self, weak connection] update in
+                        guard let connection else { return }
+                        await self?.updateIncomingPhoto(update, on: connection)
                     },
                     onBatchUpdate: { [weak self, weak connection] update in
                         guard let connection else { return }
@@ -424,10 +432,16 @@ final class BackupModel {
         guard session === connection else { return }
         incomingProgress = update
         if update.isFinished {
+            incomingPhotoProgress = nil
             isReceivingBatch = false
             batchReceiver?.library = nil
             if update.stored > 0 { startInventoryRefresh(afterWrite: true) }
         }
+    }
+
+    private func updateIncomingPhoto(_ update: PhotoTransferProgress?, on connection: LANSession) {
+        guard session === connection, isReceivingBatch else { return }
+        incomingPhotoProgress = update
     }
 
     func send() {
@@ -437,9 +451,10 @@ final class BackupModel {
         latestBatchID = id
         incomingProgress = nil
         progress = BackupProgress(total: items.count)
+        outgoingPhotoProgress = nil
         sendPhase = .awaitingAcceptance
         notice = nil
-        task = Task {
+        task = Task { [self] in
             do {
                 let accepted = try await connection.beginBatch(count: items.count)
                 guard session === connection else { return }
@@ -450,7 +465,11 @@ final class BackupModel {
                     return
                 }
                 sendPhase = .sending
-                let result = await BackupRunner().run(items: items, source: source, receiver: connection) { [weak self] update in
+                let result = await BackupRunner().run(
+                    items: items, source: source, receiver: connection, onPhotoProgress: { [weak self] update in
+                        await self?.updateOutgoingPhoto(update, on: connection, batchID: id)
+                    }
+                ) { [weak self] update in
                     await self?.setProgress(update, on: connection)
                 }
                 guard session === connection else { return }
@@ -484,6 +503,11 @@ final class BackupModel {
         if session === connection { progress = update }
     }
 
+    private func updateOutgoingPhoto(_ update: PhotoTransferProgress?, on connection: LANSession, batchID: UUID) {
+        guard session === connection, latestBatchID == batchID, sendPhase == .sending else { return }
+        outgoingPhotoProgress = update
+    }
+
     func disconnect() {
         let receivingLibrary = isReceivingBatch ? library : nil
         operation = UUID()
@@ -503,6 +527,8 @@ final class BackupModel {
         isReady = false
         isBusy = false
         isReceivingBatch = false
+        incomingPhotoProgress = nil
+        outgoingPhotoProgress = nil
         latestBatchID = nil
         batchReceiver?.library = nil
         batchReceiver = nil
