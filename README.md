@@ -2,13 +2,13 @@
 
 在 iPhone 与 Mac 之间手动备份照片，可通过局域网、Tailscale 或自建公网中继连接。配对一次，任一端都能选片发送，对方逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
-第一次使用，可以跟着配图完成局域网配对、双向备份和重复备份验证。[打开图文使用指南](docs/user-guide.md)
+第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以点 iPhone 底部的「使用指南」。正文和配图都能在应用内离线查看。[在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
 ## 界面与交互原型
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型](docs/previews/iphone-prototype.png)
+Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏提供「备份库」「设置」和「使用指南」。iPhone 底部提供「备份」「备份库」和「使用指南」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型](docs/previews/iphone-prototype.png)
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 

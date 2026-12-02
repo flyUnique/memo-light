@@ -4,9 +4,35 @@
 	classes = {};
 	objectVersion = 77;
 	objects = {
+		000000000000000000000300 = { isa = PBXGroup; children = (000000000000000000000301, 000000000000000000000302, 000000000000000000000303, 000000000000000000000304, 000000000000000000000305, 000000000000000000000306, 000000000000000000000307, ); name = "User Guide"; path = docs; sourceTree = "<group>"; };
+		000000000000000000000301 = { isa = PBXFileReference; lastKnownFileType = text.html; path = "user-guide.html"; sourceTree = "<group>"; };
+		000000000000000000000302 = { isa = PBXFileReference; lastKnownFileType = text.html; path = "relay-guide.html"; sourceTree = "<group>"; };
+		000000000000000000000303 = { isa = PBXFileReference; lastKnownFileType = text.css; path = "user-guide.css"; sourceTree = "<group>"; };
+		000000000000000000000304 = { isa = PBXFileReference; lastKnownFileType = folder; path = "guide-images"; sourceTree = "<group>"; };
+		000000000000000000000305 = { isa = PBXFileReference; lastKnownFileType = image.png; path = "previews/macos-workspace.png"; sourceTree = "<group>"; };
+		000000000000000000000306 = { isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "previews/macos-library.jpg"; sourceTree = "<group>"; };
+		000000000000000000000307 = { isa = PBXFileReference; lastKnownFileType = image.png; path = "previews/macos-settings.png"; sourceTree = "<group>"; };
+		000000000000000000000310 = { isa = PBXBuildFile; fileRef = 000000000000000000000301; };
+		000000000000000000000311 = { isa = PBXBuildFile; fileRef = 000000000000000000000302; };
+		000000000000000000000312 = { isa = PBXBuildFile; fileRef = 000000000000000000000303; };
+		000000000000000000000313 = { isa = PBXBuildFile; fileRef = 000000000000000000000304; };
+		000000000000000000000314 = { isa = PBXBuildFile; fileRef = 000000000000000000000305; };
+		000000000000000000000315 = { isa = PBXBuildFile; fileRef = 000000000000000000000306; };
+		000000000000000000000316 = { isa = PBXBuildFile; fileRef = 000000000000000000000307; };
+		000000000000000000000318 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "UserGuide"; dstSubfolderSpec = 7; files = (000000000000000000000310, 000000000000000000000311, 000000000000000000000312, 000000000000000000000313, ); name = "Copy UserGuide"; runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000319 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "UserGuide/previews"; dstSubfolderSpec = 7; files = (000000000000000000000314, 000000000000000000000315, 000000000000000000000316, ); name = "Copy UserGuide/previews"; runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000320 = { isa = PBXBuildFile; fileRef = 000000000000000000000301; };
+		000000000000000000000321 = { isa = PBXBuildFile; fileRef = 000000000000000000000302; };
+		000000000000000000000322 = { isa = PBXBuildFile; fileRef = 000000000000000000000303; };
+		000000000000000000000323 = { isa = PBXBuildFile; fileRef = 000000000000000000000304; };
+		000000000000000000000324 = { isa = PBXBuildFile; fileRef = 000000000000000000000305; };
+		000000000000000000000325 = { isa = PBXBuildFile; fileRef = 000000000000000000000306; };
+		000000000000000000000326 = { isa = PBXBuildFile; fileRef = 000000000000000000000307; };
+		000000000000000000000328 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "UserGuide"; dstSubfolderSpec = 7; files = (000000000000000000000320, 000000000000000000000321, 000000000000000000000322, 000000000000000000000323, ); name = "Copy UserGuide"; runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000329 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "UserGuide/previews"; dstSubfolderSpec = 7; files = (000000000000000000000324, 000000000000000000000325, 000000000000000000000326, ); name = "Copy UserGuide/previews"; runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000002 = {
 			isa = PBXGroup;
-			children = (000000000000000000000003, 000000000000000000000210, 000000000000000000000004,);
+			children = (000000000000000000000003, 000000000000000000000300, 000000000000000000000210, 000000000000000000000004,);
 			sourceTree = "<group>";
 		};
 		000000000000000000000003 = {
@@ -122,7 +148,7 @@
 		000000000000000000000028 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 000000000000000000000038;
-			buildPhases = (00000000000000000000002A, 00000000000000000000002B, 000000000000000000000203,);
+			buildPhases = (00000000000000000000002A, 00000000000000000000002B, 000000000000000000000203, 000000000000000000000318, 000000000000000000000319,);
 			buildRules = ();
 			fileSystemSynchronizedGroups = (000000000000000000000003,);
 			dependencies = ();
@@ -203,7 +229,7 @@
 		00000000000000000000003C = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 00000000000000000000004C;
-			buildPhases = (00000000000000000000003E, 00000000000000000000003F, 000000000000000000000204,);
+			buildPhases = (00000000000000000000003E, 00000000000000000000003F, 000000000000000000000204, 000000000000000000000328, 000000000000000000000329,);
 			buildRules = ();
 			fileSystemSynchronizedGroups = (000000000000000000000003,);
 			dependencies = ();

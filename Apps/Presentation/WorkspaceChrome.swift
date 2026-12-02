@@ -5,6 +5,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
     #if os(macOS)
     case settings
     #endif
+    case guide
 
     var id: Self { self }
 
@@ -17,6 +18,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         case .work: "备份"
         #endif
         case .library: "备份库"
+        case .guide: "使用指南"
         }
     }
 
@@ -24,6 +26,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         switch self {
         case .work: "workspace"
         case .library: "library"
+        case .guide: "userGuide"
         #if os(macOS)
         case .settings: "settings"
         #endif
@@ -34,11 +37,22 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         switch self {
         case .work: "rectangle.grid.2x2"
         case .library: "photo.on.rectangle.angled"
+        case .guide: "book"
         #if os(macOS)
         case .settings: "gearshape"
         #endif
         }
     }
+
+    #if os(macOS)
+    var sidebarShortcut: KeyboardShortcut? {
+        switch self {
+        case .work: KeyboardShortcut("1", modifiers: .command)
+        case .library: KeyboardShortcut("2", modifiers: .command)
+        case .settings, .guide: nil
+        }
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -131,7 +145,7 @@ struct WorkspaceSidebar: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 ? destination : nil }
-        .keyboardShortcut(destination == .settings ? nil : KeyboardShortcut(destination == .work ? "1" : "2", modifiers: .command))
+        .keyboardShortcut(destination.sidebarShortcut)
         .help(destination.title)
         .accessibilityLabel(destination.title)
         .accessibilityAddTraits(selected ? .isSelected : [])

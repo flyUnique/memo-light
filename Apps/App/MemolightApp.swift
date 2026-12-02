@@ -10,7 +10,7 @@ struct MemolightApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 720)
         .windowResizability(.contentMinSize)
-        .commands { WorkspaceSettingsCommands() }
+        .commands { WorkspaceCommands() }
         #endif
     }
 }
@@ -28,13 +28,18 @@ extension FocusedValues {
     }
 }
 
-private struct WorkspaceSettingsCommands: Commands {
+private struct WorkspaceCommands: Commands {
     @FocusedValue(\.workspaceDestination) private var destination
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { destination?.wrappedValue = .settings }
                 .keyboardShortcut(",", modifiers: .command)
+                .disabled(destination == nil)
+        }
+        CommandGroup(replacing: .help) {
+            Button(WorkspaceSection.guide.title) { destination?.wrappedValue = .guide }
+                .keyboardShortcut("?", modifiers: .command)
                 .disabled(destination == nil)
         }
     }

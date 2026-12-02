@@ -10,6 +10,7 @@ import QuickLook
 struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
+    @State private var guideSession = UserGuideSession()
     #if os(macOS)
     @Environment(\.controlActiveState) private var windowActivity
     @State private var selectedFiles: [URL] = []
@@ -125,29 +126,54 @@ struct BackupView: View {
         #endif
     }
 
+    @ViewBuilder
     private func page(_ destination: WorkspaceSection, compact: Bool) -> some View {
+        switch destination {
+        case .guide:
+            VStack(spacing: 0) {
+                #if os(macOS)
+                if model.incomingCount != nil {
+                    incomingRequestButton
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding()
+                }
+                #endif
+                UserGuideView(session: guideSession)
+            }
+            .accessibilityIdentifier(destination.identifier)
+        case .work:
+            scrollingPage(destination, compact: compact) {
+                #if os(macOS)
+                WorkspaceSummary(model: model)
+                #endif
+                workspace
+                #if os(macOS)
+                if model.hasSession { notice }
+                #else
+                notice
+                #endif
+            }
+        case .library:
+            scrollingPage(destination, compact: compact) {
+                library
+                notice
+            }
+        #if os(macOS)
+        case .settings:
+            scrollingPage(destination, compact: compact) {
+                WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
+            }
+        #endif
+        }
+    }
+
+    private func scrollingPage<Content: View>(
+        _ destination: WorkspaceSection, compact: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 pageHeader(destination)
-                switch destination {
-                case .work:
-                    #if os(macOS)
-                    WorkspaceSummary(model: model)
-                    #endif
-                    workspace
-                    #if os(macOS)
-                    if model.hasSession { notice }
-                    #else
-                    notice
-                    #endif
-                case .library:
-                    library
-                    notice
-                #if os(macOS)
-                case .settings:
-                    WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
-                #endif
-                }
+                content()
             }
             .frame(maxWidth: 960)
             #if os(macOS)
@@ -192,7 +218,7 @@ struct BackupView: View {
     private func headerAccessory(_ destination: WorkspaceSection) -> some View {
         #if os(macOS)
         if destination != .work, model.incomingCount != nil {
-            Button("查看接收请求") { section = .work }.backupPrimaryAction()
+            incomingRequestButton
         } else if destination != .settings {
             connectionStatus
         }
@@ -200,6 +226,12 @@ struct BackupView: View {
         connectionStatus
         #endif
     }
+
+    #if os(macOS)
+    private var incomingRequestButton: some View {
+        Button("查看接收请求") { section = .work }.backupPrimaryAction()
+    }
+    #endif
 
     private func pageTitle(_ destination: WorkspaceSection) -> some View {
         Text(destination.title)

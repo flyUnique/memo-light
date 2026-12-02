@@ -51,6 +51,19 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 
 可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核同一次连接来回传输，以及两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
 
+## 维护应用内使用指南
+
+Mac 和 iPhone 的 WKWebView 从安装包中的 `UserGuide` 目录读取 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md) 或 [中继部署说明](../Relay/README.md)，再从项目根目录生成两个阅读页面。常规 Xcode 构建直接复制这些已生成的文件。
+
+```sh
+python3 -m venv .build/guide-tools
+.build/guide-tools/bin/python -m pip install 'markdown-it-py==3.0.0'
+.build/guide-tools/bin/python scripts/render-user-guide.py
+.build/guide-tools/bin/python scripts/render-user-guide.py --check
+```
+
+将 Markdown、对应 HTML 和新增配图一起提交。新指南截图放在 `docs/guide-images/`，两个应用目标都复制整个目录。共用预览图放在 `docs/previews/`，新增引用时也要加入两个目标的 `Copy UserGuide/previews` 阶段。验收发行包时，可把包内的 `UserGuide` 目录作为 `--check` 的参数，逐项核对生成页面、样式和全部配图。
+
 ## 原生实测的崩溃处置
 
 1. **启动前记下测试边界。** 记录开始时间、目标设备或模拟器、应用和辅助程序标识。对新工具先验证最小操作，例如让 PhotoKit 辅助 App 在目标 iOS 版本上完成启动并读出一份已知样片。断线恢复用例提前注明要主动终止的进程、时机和预期落盘状态。
