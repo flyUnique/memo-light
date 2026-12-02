@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct MemolightApp: App {
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("光影拾记") {
             BackupView()
         }
         #if os(macOS)

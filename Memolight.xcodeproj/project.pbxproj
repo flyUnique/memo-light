@@ -55,7 +55,7 @@
 			isa = PBXFileReference;
 			explicitFileType = wrapper.application;
 			includeInIndex = 0;
-			path = Memolight.app;
+			path = "光影拾记.app";
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
 		000000000000000000000203 = {
@@ -106,12 +106,12 @@
 		000000000000000000000036 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
-			buildSettings = { PRODUCT_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.mac; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; CODE_SIGN_ENTITLEMENTS = Apps/MemolightMac.entitlements; CODE_SIGN_IDENTITY = "-"; };
+			buildSettings = { PRODUCT_NAME = "光影拾记"; EXECUTABLE_NAME = Memolight; PRODUCT_MODULE_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.mac; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; CODE_SIGN_ENTITLEMENTS = Apps/MemolightMac.entitlements; CODE_SIGN_IDENTITY = "-"; };
 		};
 		000000000000000000000037 = {
 			isa = XCBuildConfiguration;
 			name = Release;
-			buildSettings = { PRODUCT_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.mac; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; CODE_SIGN_ENTITLEMENTS = Apps/MemolightMac.entitlements; CODE_SIGN_IDENTITY = "-"; };
+			buildSettings = { PRODUCT_NAME = "光影拾记"; EXECUTABLE_NAME = Memolight; PRODUCT_MODULE_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.mac; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; CODE_SIGN_ENTITLEMENTS = Apps/MemolightMac.entitlements; CODE_SIGN_IDENTITY = "-"; };
 		};
 		000000000000000000000038 = {
 			isa = XCConfigurationList;
@@ -128,7 +128,7 @@
 			dependencies = ();
 			name = "Memolight Mac";
 			packageProductDependencies = (000000000000000000000033, 000000000000000000000034, 000000000000000000000035, 000000000000000000000128,);
-			productName = Memolight;
+			productName = "光影拾记";
 			productReference = 000000000000000000000029;
 			productType = "com.apple.product-type.application";
 		};
@@ -136,7 +136,7 @@
 			isa = PBXFileReference;
 			explicitFileType = wrapper.application;
 			includeInIndex = 0;
-			path = Memolight.app;
+			path = "光影拾记.app";
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
 		000000000000000000000204 = {
@@ -187,12 +187,12 @@
 		00000000000000000000004A = {
 			isa = XCBuildConfiguration;
 			name = Debug;
-			buildSettings = { ENABLE_TESTABILITY = YES; PRODUCT_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.ios; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; };
+			buildSettings = { ENABLE_TESTABILITY = YES; PRODUCT_NAME = "光影拾记"; EXECUTABLE_NAME = Memolight; PRODUCT_MODULE_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.ios; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; };
 		};
 		00000000000000000000004B = {
 			isa = XCBuildConfiguration;
 			name = Release;
-			buildSettings = { PRODUCT_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.ios; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; };
+			buildSettings = { PRODUCT_NAME = "光影拾记"; EXECUTABLE_NAME = Memolight; PRODUCT_MODULE_NAME = Memolight; INFOPLIST_FILE = Apps/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.prototype.ios; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; };
 		};
 		00000000000000000000004C = {
 			isa = XCConfigurationList;
@@ -209,7 +209,7 @@
 			dependencies = ();
 			name = "Memolight iOS";
 			packageProductDependencies = (000000000000000000000047, 000000000000000000000048, 000000000000000000000049, 000000000000000000000138,);
-			productName = Memolight;
+			productName = "光影拾记";
 			productReference = 00000000000000000000003D;
 			productType = "com.apple.product-type.application";
 		};
@@ -270,12 +270,12 @@
 		000000000000000000000214 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
-			buildSettings = { PRODUCT_NAME = PhotoSelectionTests; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.tests.photo-selection; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Memolight.app/Memolight"; BUNDLE_LOADER = "$(TEST_HOST)"; };
+			buildSettings = { PRODUCT_NAME = PhotoSelectionTests; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.tests.photo-selection; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/光影拾记.app/Memolight"; BUNDLE_LOADER = "$(TEST_HOST)"; };
 		};
 		000000000000000000000215 = {
 			isa = XCBuildConfiguration;
 			name = Release;
-			buildSettings = { PRODUCT_NAME = PhotoSelectionTests; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.tests.photo-selection; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Memolight.app/Memolight"; BUNDLE_LOADER = "$(TEST_HOST)"; };
+			buildSettings = { PRODUCT_NAME = PhotoSelectionTests; PRODUCT_BUNDLE_IDENTIFIER = com.memolight.tests.photo-selection; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/光影拾记.app/Memolight"; BUNDLE_LOADER = "$(TEST_HOST)"; };
 		};
 		000000000000000000000216 = {
 			isa = XCConfigurationList;

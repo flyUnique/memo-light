@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1d2139">
-  <title>光影拾记 · Memolight 局域网照片备份</title>
+  <title>光影拾记 · 在 Mac 与 iPhone 之间备份照片</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -36,9 +36,7 @@
     }
     .identity { display: flex; align-items: center; gap: 11px; margin: 0 8px 46px; line-height: 1.2; }
     .brand-mark { flex: none; width: 41px; height: 41px; }
-    .brand-type { display: grid; gap: 4px; }
-    .wordmark { font-size: 20px; font-weight: 700; letter-spacing: -.055em; }
-    .brand-name { color: var(--sidebar-muted); font-size: 12px; letter-spacing: .12em; }
+    .wordmark { font-size: 20px; font-weight: 700; }
     .sidebar nav { display: grid; gap: 6px; }
     .device-nav button, .device-switch button, .help, .shelf-link, .text-button { background: transparent; border: 0; }
     .device-nav button { min-height: 46px; display: flex; align-items: center; gap: 13px; border-radius: 11px; text-align: left; padding: 9px 14px; color: var(--sidebar-muted); font-size: 15px; font-weight: 550; }
@@ -197,8 +195,7 @@
     @media (max-width:640px) {
       .shell { display: flex; flex-direction: column; min-height: 100svh; }
       .sidebar { position: static; width: 100%; height: auto; min-height: 0; display: block; padding: 14px 18px 0; background: var(--canvas); color: var(--ink); }
-      .identity { margin: 0; } .brand-type { display: flex; align-items: baseline; gap: 8px; }
-      .brand-name { font-size: 11px; color: var(--muted); } .brand-mark { width: 30px; height: 30px; }
+      .identity { margin: 0; } .brand-mark { width: 30px; height: 30px; }
       .local-device { display: none; }
       .sidebar nav:not([hidden]) { position: fixed; z-index: 3; inset: auto 0 0; display: flex; background: var(--surface); border-top: 1px solid var(--line); padding: 5px 12px max(5px,env(safe-area-inset-bottom)); gap: 6px; }
       .device-nav button { color: var(--muted); flex: 1; justify-content: center; min-height: 44px; padding: 6px; gap: 6px; font-size: 13px; }
@@ -233,7 +230,7 @@
     }
     @media (min-width:641px) and (max-width:799px) {
       .shell[data-device="mac"] { grid-template-columns: 68px minmax(0,1fr); }
-      .shell[data-device="mac"] .brand-type,.shell[data-device="mac"] .local-device > div:last-child,
+      .shell[data-device="mac"] .wordmark,.shell[data-device="mac"] .local-device > div:last-child,
       .shell[data-device="mac"] .device-nav button span { display: none; }
       .shell[data-device="mac"] .identity,.shell[data-device="mac"] .device-nav button { justify-content: center; }
     }
@@ -244,7 +241,7 @@
       .shell[data-device="mac"] .sidebar nav:not([hidden]) { position: static; display: grid; padding: 0; border: 0; background: transparent; }
       .shell[data-device="mac"] .device-nav button { color: var(--sidebar-muted); }
       .shell[data-device="mac"] .device-nav button[aria-pressed="true"] { color: white; background: #67608a50; }
-      .shell[data-device="mac"] .brand-type,.shell[data-device="mac"] .device-nav button span { display: none; }
+      .shell[data-device="mac"] .wordmark,.shell[data-device="mac"] .device-nav button span { display: none; }
       .shell[data-device="mac"] .main { padding: 16px 12px 28px; }
       .shell[data-device="mac"] .topline { flex-wrap: wrap; align-items: start; }
       .shell[data-device="mac"] .help { position: static; height: 32px; width: 32px; }
@@ -277,8 +274,8 @@
   <div class="shell">
     <aside class="sidebar" aria-label="设备导航">
       <div class="identity">
-        <img class="brand-mark" src="../Apps/Assets.xcassets/AppIcon.appiconset/mac-128.png" alt="" width="41" height="41">
-        <div class="brand-type"><span class="wordmark">Memolight</span><span class="brand-name">光影拾记</span></div>
+        <img class="brand-mark" src="../Apps/Assets.xcassets/AppIcon.appiconset/mac-128.png" alt="光影拾记" width="41" height="41">
+        <span class="wordmark" aria-hidden="true">光影拾记</span>
       </div>
       <nav id="mac-nav" class="device-nav" aria-label="Mac 导航" data-side="mac"></nav>
       <nav id="phone-nav" class="device-nav" aria-label="iPhone 导航" data-side="phone" hidden></nav>

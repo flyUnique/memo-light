@@ -1,6 +1,6 @@
-# Memolight（光影拾记）设计规范
+# 光影拾记设计规范
 
-Memolight 用于在 Mac 与 iPhone 之间手动备份照片，支持局域网和远程连接。配对后任一端都可以选择照片并发起备份，对方确认本批后开始传输。源照片和完成的副本始终保留。同一接收库按文件内容去重，重试时已有副本计入「已备份」。
+光影拾记用于在 Mac 与 iPhone 之间手动备份照片，支持局域网和远程连接。配对后任一端都可以选择照片并发起备份，对方确认本批后开始传输。源照片和完成的副本始终保留。同一接收库按文件内容去重，重试时已有副本计入「已备份」。
 
 尺寸和颜色表描述现有实现，验收表描述维护目标。 [SwiftUI 界面](../Apps/Presentation/BackupView.swift) · [原生照片选择](../Apps/Presentation/PhotoSelectionView.swift) · [扫码](../Apps/Platform/PairingScanner.swift) · [浏览器原型](../Prototype/index.html) · [语言规范](language-guidelines.md)
 
@@ -10,11 +10,11 @@ Mac 侧栏提供「工作台」「备份库」与「设置」。工作台标题�
 
 通过 Mac 侧栏「设置」或 ⌘, 调整连接参数和接收位置。每个工作台窗口初始选择局域网。Tailscale 和公网中继各占一张设置卡。每张卡提供本渠道的保存、放弃修改和反馈。用户可以先保存填好的渠道，另一个渠道的草稿继续保留。中继的访问密钥使用遮蔽输入，更改服务器或端口需重新输入。Mac 接收文件夹通过系统选择器授权，确认后单独保存。工作台选到缺少参数的渠道时，配对卡说明缺少的参数，「生成配对码」留在原位并置灰。配置入口只属于设置导航。等待扫码时改选渠道会撤销旧码，用户可按新选择生成邀请。设备已连接时，状态栏显示实际渠道，选择器标为「下次配对渠道」。iPhone 扫描或粘贴邀请后在确认页显示渠道名称，连接期间可查看当前渠道。远程邀请支持异地粘贴，等待时显示「等待 iPhone 连接」。
 
-参考 CleanMyMac 对导航与阶段性任务的处理，以及 Apple 对侧栏、窄窗口和标签栏的建议。摄影素材和界面标记使用 Memolight 的视觉语言。 [MacPaw 的改版介绍](https://macpaw.com/news/introducing-new-cleanmymac) · [Apple 侧栏指南](https://developer.apple.com/design/human-interface-guidelines/sidebars)
+参考 CleanMyMac 对导航与阶段性任务的处理，以及 Apple 对侧栏、窄窗口和标签栏的建议。摄影素材和界面标记沿用光影拾记的幻灯片造型。 [MacPaw 的改版介绍](https://macpaw.com/news/introducing-new-cleanmymac) · [Apple 侧栏指南](https://developer.apple.com/design/human-interface-guidelines/sidebars)
 
 ## 品牌与视觉
 
-- **Memolight（光影拾记）** 的标记是两张叠放的幻灯片，前景包含山脊和日光。Mac、iPhone 的应用图标与侧栏标记使用同一造型。 [原生标记](../Apps/Presentation/MemolightIdentity.swift)
+- 光影拾记的标记是两张叠放的幻灯片，前景包含山脊和日光。Mac、iPhone 的应用图标与侧栏标记使用同一造型。 [原生标记](../Apps/Presentation/MemolightIdentity.swift)
 - 配对主视觉以深靛色环境和湖光幻灯片呈现。它只表达「将照片从一台设备保存到另一台」，不会进入备份计数或用户图库。原型与原生应用引用同一张本地图片。 [主视觉资源](../Apps/Assets.xcassets/MemolightLandscape.imageset/hero.jpg)
 - 页面标题、任务标题、说明采用系统无衬线字体，计数使用等宽数字。主要操作和说明在摄影画面内使用固定明暗对比；工作台、图库、选片页的其他元素使用语义色。
 
@@ -81,9 +81,9 @@ Mac 侧栏提供「工作台」「备份库」与「设置」。工作台标题�
 
 原生 Mac 工作台在 1040 × 720 pt 浅色窗口和 640 × 610 pt 深色窗口完成渲染检查，并在窄窗用侧栏进入备份库。图库另以七张样片核验实际文件的缩略图、文件名和容量。[当前 Mac 工作台](previews/macos-workspace.png) · [Mac 设置页](previews/macos-settings.png) · [Mac 深色备份库](previews/macos-library.jpg)
 
-浏览器原型在 Chrome 核验了 1200、640、390 和 320 CSS px 布局，覆盖双向备份、接收端拒绝、两类模拟中断、重复备份、两份演示备份库，以及刷新后保留记录。[iPhone 原型截图](previews/iphone-prototype.png)
+浏览器原型在 Chrome 核验了 1200、640、390 和 320 CSS px 布局，覆盖双向备份、接收端拒绝、两类模拟中断、重复备份、两份演示备份库，以及刷新后保留记录。[iPhone 交互原型](previews/iphone-prototype.png)
 
-iOS 原生应用在 iPhone 17 模拟器上核验了备份页、图库预览，以及深色模式与最大辅助字号下的导航和操作。iPhone 17e 模拟器核验了拒绝相机权限后的手工输入入口。实体相机扫码、实体设备间的 Wi-Fi 传输和 VoiceOver 朗读仍待验收。[iPhone 原生备份页](previews/iphone-workspace.png) · [本地实测记录](audits/2026-12-01-local-acceptance.md)
+更名前，iOS 原生应用在 iPhone 17 模拟器上核验了备份页、图库预览，以及深色模式与最大辅助字号下的导航和操作。iPhone 17e 模拟器核验了拒绝相机权限后的手工输入入口。实体相机扫码、实体设备间的 Wi-Fi 传输和 VoiceOver 朗读仍待验收。[iPhone 原生备份页（更名前实测）](previews/iphone-workspace.png) · [本地实测记录](audits/2026-12-01-local-acceptance.md)
 
 ## 演示与原生数据
 

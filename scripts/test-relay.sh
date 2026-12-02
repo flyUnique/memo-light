@@ -49,7 +49,7 @@ python3 -B Relay/server.py --cert "$fixture/server.pem" --key "$fixture/server.k
 relay_pid=$!
 for ((attempt=0; attempt<100; attempt++)); do
     if ! kill -0 "$relay_pid" 2>/dev/null; then cat "$fixture/relay.log" >&2; exit 1; fi
-    MEMOLIGHT_TEST_RELAY_PORT=$(awk '/^Memolight relay listening on TCP port [0-9]+$/{print $NF; exit}' "$fixture/relay.log")
+    MEMOLIGHT_TEST_RELAY_PORT=$(awk '/^光影拾记中继正在监听 TCP 端口 [0-9]+$/{print $NF; exit}' "$fixture/relay.log")
     if [[ -n "$MEMOLIGHT_TEST_RELAY_PORT" ]]; then break; fi
     sleep 0.1
 done

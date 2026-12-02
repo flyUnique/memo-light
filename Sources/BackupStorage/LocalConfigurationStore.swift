@@ -239,7 +239,7 @@ public struct LocalConfigurationStore: Sendable {
                 PRAGMA user_version = 2;
                 """, in: db)
         default:
-            throw BackupError.storage("此版本无法读取本机配置，请更新 Memolight 后重试。")
+            throw BackupError.storage("此版本无法读取本机配置，请更新「光影拾记」后重试。")
         }
     }
 

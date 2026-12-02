@@ -2,12 +2,12 @@
 
 Mac 和 iPhone 共用备份核心。文件来源、接收库和多渠道传输分别封装在独立模块，应用负责连接系统选择器和本机界面。
 
-| 参考 | 观察 | Memolight 的选择 |
+| 参考 | 观察 | 光影拾记的选择 |
 | --- | --- | --- |
 | Apple 本地包与 Food Truck | Apple 建议将可独立维护的代码放入同仓库 Swift Package。Food Truck 源码有 `App` 和 `FoodTruckKit` 目录，展示多平台 App 与共享实现的拆分。 [Xcode 本地包](https://developer.apple.com/documentation/xcode/organizing-your-code-with-local-packages) · [Food Truck 源码](https://github.com/apple/sample-food-truck) | Mac 和 iPhone 各自保留打包目标，避免在共享代码里混入相机、相册和保存目录权限。Swift Package 内增加 `BackupSources`，实现文件来源与快照生命周期。 |
 | Immich | 架构文档把技术实现放在 repositories 内，接口使用自身领域类型。其多客户端架构通过服务端和数据库协调数据。 [Immich 架构](https://github.com/immich-app/immich/blob/main/docs/docs/developer/architecture.mdx) | 照片描述、读取与提交契约归 `BackupCore`。目录布局与文件格式检查归 `BackupStorage`。LAN 只看到 `BackupReceiver`，单台接收设备仍以本地备份库为准。 |
 | Point-Free Composable Architecture | 示例用可替换依赖验证业务行为，并通过测试存储观察状态变化。 [Point-Free 示例](https://github.com/pointfreeco/swift-composable-architecture/blob/main/README.md) | 通过 `BackupRunner` 的参数注入来源和接收端，使用纯内存测试观察进度和重试。界面继续用 SwiftUI Observation，依赖由 App 组装。 |
-| Syncthing | 设备间加密贯穿中继，运营者可观察连接和流量大小。 [Syncthing 中继](https://docs.syncthing.net/users/relaying.html) | Memolight 由用户选择接入渠道。公网中继通过独立票据匹配设备，端侧复用配对证书校验和接收授权。 |
+| Syncthing | 设备间加密贯穿中继，运营者可观察连接和流量大小。 [Syncthing 中继](https://docs.syncthing.net/users/relaying.html) | 光影拾记由用户选择接入渠道。公网中继通过独立票据匹配设备，端侧复用配对证书校验和接收授权。 |
 
 ## 落地结构
 

@@ -1,4 +1,4 @@
-# Memolight 光影拾记
+# 光影拾记
 
 在 iPhone 与 Mac 之间手动备份照片，可通过局域网、Tailscale 或自建公网中继连接。配对一次，任一端都能选片发送，对方逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
@@ -6,7 +6,7 @@
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 原生备份页](docs/previews/iphone-workspace.png)
+Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏可打开「备份库」或「设置」。iPhone 用底部标签栏切换「备份」和「备份库」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型](docs/previews/iphone-prototype.png)
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
@@ -21,11 +21,11 @@ Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任�
 | --- | --- | --- |
 | 局域网 | 两台设备在同一局域网，允许 Bonjour 发现 | 默认选项，直接生成配对码 |
 | Tailscale | 两端已登录可互访的 Tailscale 网络，访问策略允许 iPhone 连接 Mac 的监听端口 | 此 Mac 的 Tailscale IPv4、IPv6 或以 `.ts.net` 结尾的完整 MagicDNS 名称 |
-| 公网中继 | 两端可访问已部署的 Memolight 中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
+| 公网中继 | 两端可访问已部署的光影拾记中继，系统信任其 TLS 证书 | 管理员提供的服务器地址、TCP 端口和创建会话的访问密钥 |
 
 三条渠道都需要两台设备在线，Mac 保持唤醒，接收端逐批确认。中继只在连接期间转发密文。每个新窗口默认选择局域网，之前保存的远程参数可以直接复用。等待扫码时改选渠道会撤销旧码，可以再生成新码。设备已经连接时，改选的渠道用于下一次配对，本批传输继续使用当前连接。双向会话使用协议 v3，Mac 和 iPhone 都需要更新到支持 v3 的版本。 [中继部署与运行](Relay/README.md) · [Tailscale 地址](https://tailscale.com/docs/concepts/ip-and-dns-addresses) · [MagicDNS](https://tailscale.com/docs/features/magicdns)
 
-在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `Memolight.app`。未配对时，Mac 工作台中可见「接入渠道」「Mac 接收位置」和「生成配对码」。
+在本机体验发行版时，打开打包输出的 ZIP，启动其中的 `光影拾记.app`。未配对时，Mac 工作台中可见「接入渠道」「Mac 接收位置」和「生成配对码」。
 
 Mac 会记住接收目录授权、Tailscale 地址，以及中继服务器、端口和访问密钥。中继访问密钥在本机 SQLite 中加密保存，使用同一服务器时无需重复输入。升级后沿用已有目录授权和渠道配置，旧的方向选项自动停用。旧版只在窗口内输入过的远程配置首次升级时需保存一次。
 
@@ -35,7 +35,7 @@ Mac 会记住接收目录授权、Tailscale 地址，以及中继服务器、端
 
 ## 打包
 
-在装有 Xcode 的 Mac 上运行。两个脚本都支持可选的输出目录参数，每次运行创建独立的产物目录。
+在装有 Xcode 的 Mac 上运行。两个脚本都可指定输出目录，每次运行都会新建一个以 `光影拾记-macOS` 或 `光影拾记-iOS` 开头的子目录，保存本次的 `光影拾记.xcarchive` 和分发产物。
 
 ```bash
 # macOS 通用版归档与 ZIP
@@ -48,8 +48,8 @@ Mac 会记住接收目录授权、Tailscale 地址，以及中继服务器、端
 MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 ```
 
-- **macOS**。输出在 `dist/macos/`。默认临时签名适用于本地验证。`MEMOLIGHT_MAC_SIGN_IDENTITY` 可指定钥匙串中的 Developer ID Application 身份。向其他用户分发时，另行完成 Apple 公证。 [Apple 的 Mac 打包说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
-- **iOS**。输出在 `dist/ios/`。未签名归档用于检查构建，真机安装需要签名。签名导出默认是 `debugging`，可用 `MEMOLIGHT_IOS_EXPORT_METHOD` 选择 `release-testing` 或 `app-store-connect`。需要由 Xcode 更新签名资源时，可在登录开发者账号后设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。所有 IPA 导出都保存在本地。 [Apple 的设备分发说明](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
+- **macOS**。默认输出在 `dist/macos/`，解压 `光影拾记-macOS.zip` 后即可打开 `光影拾记.app`。默认临时签名适用于本地验证。`MEMOLIGHT_MAC_SIGN_IDENTITY` 可指定钥匙串中的 Developer ID Application 身份。向其他用户分发时，另行完成 Apple 公证。 [Apple 的 Mac 打包说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+- **iOS**。默认输出在 `dist/ios/`。未签名归档用于检查构建，真机安装需要签名。签名导出默认是 `debugging`，可用 `MEMOLIGHT_IOS_EXPORT_METHOD` 选择 `release-testing` 或 `app-store-connect`。需要由 Xcode 更新签名资源时，可在登录开发者账号后设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。所有 IPA 导出都保存在本地。 [Apple 的设备分发说明](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
 
 ## 代码结构
 
@@ -66,10 +66,10 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | 文档 | 内容 |
 | --- | --- |
 | [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
-| [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与 Memolight 的落地取舍 |
+| [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与光影拾记的设计取舍 |
 | [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |
 | [设计规范](docs/design-guidelines.md) | 双端界面、交互状态、视觉样式和验收 |
-| [语言规范](docs/language-guidelines.md) | Swift、浏览器原型和中文界面文案 |
+| [语言规范](docs/language-guidelines.md) | Swift、浏览器原型、中文界面文案和 App Store 名称与副标题 |
 | [工程约束](AGENTS.md) | 产品边界、模块约束和每次改动的验证要求 |
 | [语言审计](docs/audits/2026-12-01-language-audit.md) | 当前实现差异、证据位置与验证结果 |
 | [代码与架构审查](docs/audits/2026-12-01-code-architecture-audit.md) | 本轮发现、已修复的边界问题及跨模块重试验证 |

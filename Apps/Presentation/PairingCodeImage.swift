@@ -20,7 +20,7 @@ struct PairingCodeImage: View {
                         .resizable()
                         .frame(width: side, height: side)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Memolight 配对二维码")
+                        .accessibilityLabel("光影拾记配对二维码")
                 } else {
                     Text("二维码无法显示，请复制配对码。")
                         .font(.callout)

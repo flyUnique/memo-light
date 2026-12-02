@@ -45,8 +45,8 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 output_dir="${1:-$repo_root/dist/ios}"
 mkdir -p -- "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd -P)"
-run_dir="$(mktemp -d "$output_dir/Memolight-iOS.XXXXXX")"
-archive="$run_dir/Memolight.xcarchive"
+run_dir="$(mktemp -d "$output_dir/光影拾记-iOS.XXXXXX")"
+archive="$run_dir/光影拾记.xcarchive"
 
 archive_args=(
     -project "$repo_root/Memolight.xcodeproj"
@@ -65,8 +65,8 @@ else
 fi
 xcodebuild "${archive_args[@]}" archive
 
-if [[ ! -f "$archive/Info.plist" || ! -f "$archive/Products/Applications/Memolight.app/Memolight" ]]; then
-    printf '%s\n' 'iOS 归档中缺少 Memolight.app。' >&2
+if [[ ! -f "$archive/Info.plist" || ! -f "$archive/Products/Applications/光影拾记.app/Memolight" ]]; then
+    printf '%s\n' 'iOS 归档中缺少 光影拾记.app。' >&2
     exit 1
 fi
 printf '\n归档：%s\n' "$archive"

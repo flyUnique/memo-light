@@ -5,7 +5,7 @@ usage() {
     cat <<'USAGE'
 用法：scripts/package-macos.sh [输出目录]
 
-生成 Release 通用版 .xcarchive 和包含 Memolight.app 的 ZIP。
+生成 Release 通用版 .xcarchive 和包含 光影拾记.app 的 ZIP。
 默认输出到仓库的 dist/macos/。
 如需使用 Developer ID 签名，设置 MEMOLIGHT_MAC_SIGN_IDENTITY。
 USAGE
@@ -24,9 +24,9 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 output_dir="${1:-$repo_root/dist/macos}"
 mkdir -p -- "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd -P)"
-run_dir="$(mktemp -d "$output_dir/Memolight-macOS.XXXXXX")"
-archive="$run_dir/Memolight.xcarchive"
-zip="$run_dir/Memolight-macOS.zip"
+run_dir="$(mktemp -d "$output_dir/光影拾记-macOS.XXXXXX")"
+archive="$run_dir/光影拾记.xcarchive"
+zip="$run_dir/光影拾记-macOS.zip"
 
 signing_args=(CODE_SIGN_IDENTITY=-)
 if [[ -n "${MEMOLIGHT_MAC_SIGN_IDENTITY:-}" ]]; then
@@ -44,9 +44,9 @@ xcodebuild -project "$repo_root/Memolight.xcodeproj" \
     -disableAutomaticPackageResolution \
     'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO "${signing_args[@]}" archive
 
-app="$archive/Products/Applications/Memolight.app"
+app="$archive/Products/Applications/光影拾记.app"
 if [[ ! -f "$archive/Info.plist" || ! -f "$app/Contents/MacOS/Memolight" ]]; then
-    printf '%s\n' 'Mac 归档中缺少 Memolight.app。' >&2
+    printf '%s\n' 'Mac 归档中缺少 光影拾记.app。' >&2
     exit 1
 fi
 

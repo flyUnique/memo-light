@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Memolight's ephemeral TLS rendezvous service. No photo storage or device keys."""
+"""光影拾记的临时 TLS 中继服务，仅在两端之间转发加密数据。"""
 import argparse
 import asyncio
 import contextlib
@@ -160,7 +160,7 @@ async def serve(args, access_key):
         ssl_handshake_timeout=5, limit=512, backlog=64,
     )
     async with service:
-        print("Memolight relay listening on TCP port", service.sockets[0].getsockname()[1], flush=True)
+        print("光影拾记中继正在监听 TCP 端口", service.sockets[0].getsockname()[1], flush=True)
         await service.serve_forever()
 
 

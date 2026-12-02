@@ -109,7 +109,7 @@ struct BackupLibraryView: View {
 
     private var emptyDetail: String {
         #if os(macOS)
-        return model.folder == nil ? "选定文件夹后，Mac 会将收到的原件保存在其中的 Memolight 目录。"
+        return model.folder == nil ? "选定文件夹后，Mac 会在其中创建备份库，保存收到的照片原件。"
             : "从 iPhone 收到的照片会出现在这里。"
         #else
         return model.folder == nil ? "请检查设备存储空间，再试一次。" : "从 Mac 收到的照片会出现在这里，可预览或通过系统分享导出。"

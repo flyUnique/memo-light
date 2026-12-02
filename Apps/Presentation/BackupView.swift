@@ -170,7 +170,7 @@ struct BackupView: View {
             #if os(iOS)
             HStack(spacing: 7) {
                 MemolightMark(size: 22).accessibilityHidden(true)
-                Text("Memolight").font(.subheadline.weight(.semibold))
+                Text("光影拾记").font(.subheadline.weight(.semibold))
             }
             .accessibilityElement(children: .combine)
             #endif
@@ -316,7 +316,7 @@ struct BackupView: View {
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             guard model.canSend else { return }
             guard authorization == .authorized || authorization == .limited else {
-                model.showNotice("请在设置中允许 Memolight 读取照片。")
+                model.showNotice("请在设置中允许「光影拾记」读取照片。")
                 return
             }
             if !resumePhotoDraft { photoDraft.removeAll() }

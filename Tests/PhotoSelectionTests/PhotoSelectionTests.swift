@@ -4,7 +4,7 @@ import XCTest
 @testable import Memolight
 
 final class PhotoSelectionTests: XCTestCase {
-    // Run on a simulator with Photos access granted to Memolight and a plain JPEG or PNG imported.
+    // Run on a simulator with Photos access granted to the app and a plain JPEG or PNG imported.
     func testPickerListsEveryAuthorizedStillIncludingPhotosWithNoSubtype() throws {
         try XCTSkipUnless(PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
                           "Grant Photos access to the app on the test simulator.")

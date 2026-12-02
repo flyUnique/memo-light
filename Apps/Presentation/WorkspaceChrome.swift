@@ -53,15 +53,12 @@ struct WorkspaceSidebar: View {
             HStack(spacing: 10) {
                 MemolightMark(size: 36)
                 if !compact {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Memolight")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text("光影拾记").font(.caption).foregroundStyle(.white.opacity(0.72))
-                    }
+                    Text("光影拾记")
+                        .font(.system(size: 18, weight: .semibold))
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Memolight 光影拾记")
+            .accessibilityLabel("光影拾记")
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .padding(.horizontal, compact ? 0 : 19)
             .padding(.top, 25)
