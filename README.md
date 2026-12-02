@@ -12,10 +12,10 @@ Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任�
 
 在仓库中用浏览器打开 [交互原型](Prototype/index.html)，可切换设备，体验生成配对码、逐批确认、断线重试和查看接收端图库。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。
 
-## 运行原生 App
+## 从源码运行 Mac 和 iPhone App
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
-2. Mac 运行目标为本机。iPhone 真机调试时，在 Xcode 为 iOS target 选择自己的签名团队，并选择设备。
+2. Mac 选择本机作为运行目标。调试 iPhone 时，用数据线连接并解锁手机，给 iOS 目标选择签名团队，再在 Xcode 工具栏选中设备。按 **⌘R** 安装并运行。若手机提示信任 Mac 或开启开发者模式，按系统提示操作。[Apple 真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 3. 在 Mac「工作台」选择接入渠道，再点击「生成配对码」。局域网可以直接用。首次使用远程渠道时，先在 Mac 侧栏「设置」中填写该渠道的参数，点「保存 Tailscale」或「保存公网中继」。工作台只使用已保存的参数，缺参时「生成配对码」置灰。iPhone 扫描或粘贴完整配对码，两端点击「确认配对」。
 4. 在 Mac 或 iPhone 上选择照片并发送，在另一端确认接收。Mac 首次接收时可以当场选择保存目录。本批结束后，任一端都可以继续发送。传输期间请保持两端应用打开。断线后重新配对即可重试。
 

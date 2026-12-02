@@ -53,7 +53,7 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 
 ## 维护应用内使用指南
 
-Mac 和 iPhone 的 WKWebView 从安装包中的 `UserGuide` 目录读取 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md) 或 [中继部署说明](../Relay/README.md)，再从项目根目录生成两个阅读页面。常规 Xcode 构建直接复制这些已生成的文件。
+Mac 和 iPhone 的 WKWebView 从安装包中的 `UserGuide` 目录读取 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md)，再从项目根目录生成阅读页面。常规 Xcode 构建直接复制该页面和资源。中继部署步骤供管理员在仓库查阅。[中继部署说明](../Relay/README.md)
 
 ```sh
 python3 -m venv .build/guide-tools
