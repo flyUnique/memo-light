@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Network
 
-/// Selects how the iPhone reaches the Mac for one manually approved backup session.
+/// Selects how the joining device reaches the host for one manually approved backup session.
 public enum BackupAccessRoute: Equatable, Sendable {
     case localNetwork
     case tailscale(host: String)

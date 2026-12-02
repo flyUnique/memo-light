@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1d2139">
-  <title>光影拾记 · 在 Mac 与 iPhone 之间备份照片</title>
+  <title>光影拾记 · 在 Mac 与手机之间备份照片</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -301,7 +301,7 @@
         <span class="wordmark" aria-hidden="true">光影拾记</span>
       </div>
       <nav id="mac-nav" class="device-nav" aria-label="Mac 导航" data-side="mac"></nav>
-      <nav id="phone-nav" class="device-nav" aria-label="iPhone 导航" data-side="phone" hidden></nav>
+      <nav id="phone-nav" class="device-nav" aria-label="手机导航" data-side="phone" hidden></nav>
       <div class="local-device"><span class="local-icon" id="local-icon" aria-hidden="true"></span><div><strong id="local-device-name"></strong></div></div>
     </aside>
     <main class="main">
@@ -311,13 +311,13 @@
         <div class="preview-tools"><span class="switch-label">演示设备</span>
           <div class="device-switch" role="group" aria-label="切换演示设备">
             <button type="button" data-action="device" data-value="mac" aria-pressed="true" aria-label="切换到 Mac 演示"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg>Mac</button>
-            <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 iPhone 演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>iPhone</button>
+            <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 手机演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>手机</button>
           </div>
           <button class="help" type="button" data-action="help" title="演示说明" aria-label="演示说明"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
         </div>
       </header>
       <section class="device" id="mac-content" data-side="mac" aria-label="Mac 工作区"></section>
-      <section class="device" id="phone-body" data-side="phone" aria-label="iPhone 工作区" hidden></section>
+      <section class="device" id="phone-body" data-side="phone" aria-label="手机工作区" hidden></section>
       <iframe id="guide-reader" title="图文使用指南" hidden></iframe>
     </main>
   </div>
@@ -343,7 +343,7 @@
     };
     const devices = {
       mac: { label: 'Mac', assets: ['lake', 'magnolia', 'hills'] },
-      phone: { label: 'iPhone', assets: ['coast', 'teahouse', 'lane'] }
+      phone: { label: '手机', assets: ['coast', 'teahouse', 'lane'] }
     };
     const storageKey = 'memolight-demo-library-v1';
     const byId = (id) => document.getElementById(id);
@@ -401,6 +401,7 @@
     let jobTimer;
     let copyFeedbackTimer;
     const peer = (side) => side === 'phone' ? 'mac' : 'phone';
+    const deviceLabel = (side, viewer) => side === 'phone' && viewer === 'mac' ? '手机' : devices[side].label;
     const receiver = () => peer(state.job.sender);
     const paired = () => state.pairing === 'paired';
     const working = () => state.job?.phase === 'running';
@@ -507,10 +508,10 @@
 
     function macPairing() {
       const retry = state.job?.phase === 'interrupted';
-      const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
+      const heading = retry ? '重新连接手机' : '连接手机';
       const guidance = settingsIssue(state.selectedChannel, savedSettings);
       const detail = guidance ? (state.selectedChannel === 'tailscale' ? '尚未配置 Tailscale 地址。' : '尚未配置公网中继参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
-        : { lan: '让两台设备连接同一局域网，然后用 iPhone 扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。' }[state.selectedChannel]);
+        : { lan: '让两台设备连接同一局域网，然后用手机扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在手机上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在手机上扫描或粘贴配对码。' }[state.selectedChannel]);
       const panels = {
         offline: hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr', Boolean(guidance))),
         code: macPairingTicket(false),
@@ -525,10 +526,10 @@
 
     function macPairingTicket(scanned) {
       const confirmed = state.approvals.has('mac');
-      const heading = scanned ? (confirmed ? '等待 iPhone 确认' : '确认配对') : (state.activeChannel === 'lan' ? '等待 iPhone 扫码' : '等待 iPhone 连接');
-      const description = scanned ? `通过${channels[state.activeChannel]}连接 iPhone。两端确认后，都可以选择照片发送。`
-        : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">iPhone 演示</button> 中模拟扫码，然后在两端确认配对。';
-      const buttons = scanned ? (confirmed ? action('前往 iPhone 确认', 'jump', 'phone-pair', 'primary', 'arrow')
+      const heading = scanned ? (confirmed ? '等待手机确认' : '确认配对') : (state.activeChannel === 'lan' ? '等待手机扫码' : '等待手机连接');
+      const description = scanned ? `通过${channels[state.activeChannel]}连接手机。两端确认后，都可以选择照片发送。`
+        : '在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">手机演示</button> 中模拟扫码，然后在两端确认配对。';
+      const buttons = scanned ? (confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'primary', 'arrow')
         : action('确认配对', 'pair', 'mac', 'primary', 'check'))
         : action('复制配对码', 'copy-code', '', 'pair-copy', 'copy') + action('取消配对', 'cancel-code', '', 'secondary');
       const refresh = scanned ? '' : `<button type="button" class="ticket-refresh" data-action="make-code" aria-label="刷新配对码" title="刷新配对码">${icon('refresh')}</button>`;
@@ -538,7 +539,7 @@
     }
 
     function samplePreview() {
-      return `<div class="samples"><p>iPhone 演示样张</p><div class="sample-grid">${devices.phone.assets.map((id) => `
+      return `<div class="samples"><p>手机演示样张</p><div class="sample-grid">${devices.phone.assets.map((id) => `
         <button data-action="preview" data-value="${id}" type="button" aria-label="预览${photos[id].title}">${image(id)}</button>
       `).join('')}</div></div>`;
     }
@@ -578,12 +579,12 @@
 
     function photoPicker(side) {
       const selected = state.selected[side];
-      const recipient = devices[peer(side)].label;
+      const recipient = deviceLabel(peer(side), side);
       const heading = selected.size ? `已选 ${selected.size} 张照片` : '选择要备份的照片';
       const detail = selected.size ? `发送后，请在 ${recipient} 确认接收。` : `可以发送给 ${recipient}，也可以接收对方发送的照片。`;
       const choose = action(selected.size ? '重新选择' : '选择照片', 'choose-photos', '',
         selected.size ? 'secondary' : 'primary', 'photos');
-      const send = selected.size ? action(`发送到 ${recipient}`, 'review', '', 'primary', 'arrow') : '';
+      const send = selected.size ? action(side === 'mac' ? '发送到手机' : '发送到 Mac', 'review', '', 'primary', 'arrow') : '';
       return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>${detail}</p>
         ${selected.size ? photoCards([...selected]) : ''}<div class="action-row">${send}${choose}</div></div>`;
     }
@@ -599,7 +600,7 @@
       const selectAll = action(pickerDraft.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
       const empty = !pickerDraft.size;
       const confirmTitle = side === 'phone' ? (empty ? '请先选择照片' : `选好 ${pickerDraft.size} 张`) : '完成';
-      byId('modal-content').innerHTML = `<div class="photo-heading"><p>${side === 'mac' ? 'Finder 演示样张' : 'iPhone 演示相册'}</p>${selectAll}</div>
+      byId('modal-content').innerHTML = `<div class="photo-heading"><p>${side === 'mac' ? 'Finder 演示样张' : '手机演示相册'}</p>${selectAll}</div>
         ${photoCards(ids, pickerDraft)}<div class="action-row">${action(confirmTitle, 'apply-selection', '', 'primary', '', side === 'phone' && empty)}
         ${action('取消', 'dismiss-picker', '', 'secondary')}<span role="status" class="hint">已选 ${pickerDraft.size} 张照片</span></div>`;
     }
@@ -611,8 +612,8 @@
       const emptyAction = missingFolder && canChooseFolder() ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder') : '';
       const warning = libraryStorageError ? `<div class="stage" role="status"><p>${libraryStorageError === 'read' ? '无法读取演示备份库，请检查浏览器本地存储。' : '浏览器暂时无法保存本次演示记录。'}</p>${action(libraryStorageError === 'read' ? '重新读取' : '重新保存', 'retry-library', '', 'secondary')}</div>` : '';
       const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids)}`
-        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从${side === 'mac' ? ' iPhone ' : ' Mac '}收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
-      const storage = side === 'mac' ? folderLabel() : 'iPhone 应用内备份库';
+        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从${side === 'mac' ? '手机' : ' Mac '}收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
+      const storage = side === 'mac' ? folderLabel() : '手机应用内备份库';
       return `<div class="library-view">${warning}${photos}<div class="shelf-link">
         <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
     }
@@ -668,8 +669,8 @@
     function batchWorkspace(side) {
       const job = state.job;
       if (!job) return photoPicker(side);
-      const sender = devices[job.sender].label;
-      const target = devices[receiver()].label;
+      const sender = deviceLabel(job.sender, side);
+      const target = deviceLabel(receiver(), side);
       const sending = job.sender === side;
       const card = (heading, detail, body) => `<section class="stage batch-card"><h3>${heading}</h3><p>${detail}</p>${body}</section>`;
       let summary;
@@ -732,7 +733,7 @@
       byId('connection-label').textContent = { offline: '设备未配对', code: state.activeChannel === 'lan' ? '等待扫码' : '等待连接', scanned: '等待确认配对 · ' + channels[state.activeChannel], paired: '设备已配对 · ' + channels[state.activeChannel] }[state.pairing];
       const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
       byId('local-icon').innerHTML = icon(side);
-      byId('local-device-name').textContent = onMac ? '此 Mac' : '此 iPhone';
+      byId('local-device-name').textContent = onMac ? '此 Mac' : '此手机';
       for (const button of document.querySelectorAll('[data-action="device"]')) {
         button.setAttribute('aria-pressed', String(button.dataset.value === side));
       }
@@ -789,7 +790,7 @@
       state.pairing = 'code';
       state.approvals.clear();
       state.tabs.phone = 'work';
-      announce('配对码已生成，可以在 iPhone 模拟扫码。');
+      announce('配对码已生成，可以切到 手机演示进行扫码。');
     }
 
     async function copyCode(button) {
@@ -816,7 +817,7 @@
     function openReview(side, ids) {
       state.job = { sender: side, ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
       state.tabs.phone = 'work';
-      announce(`请在 ${devices[receiver()].label} 确认接收。`);
+      announce(`请在 ${deviceLabel(receiver(), side)} 确认接收。`);
     }
 
     function persistLibrary() {
@@ -922,7 +923,7 @@
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>此页同时模拟 Mac 和 iPhone。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 工作台选择接入渠道并生成配对码，在 iPhone 模拟扫码，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
+          showModal('使用演示', '<p>此页同时模拟 Mac 和手机。照片、二维码与网络故障均为示例，浏览器中的两份备份库可独立查看。</p><ol><li>在 Mac 工作台选择接入渠道并生成配对码，在手机模拟扫码，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol><p>同一时间处理一批照片，两台设备各自保留选片。</p>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -1029,7 +1030,7 @@
           state.approvals.add(value);
           if (state.approvals.size < 2) {
             const other = peer(value);
-            announce(`请在 ${devices[other].label} 确认配对。`);
+            announce(`请在 ${deviceLabel(other, value)} 确认配对。`);
             focus = `[data-action="pair"][data-value="${other}"]`;
             break;
           }

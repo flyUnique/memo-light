@@ -65,14 +65,14 @@ struct BackupPairingView: View {
             instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
         } else {
             instructions = switch model.selectedChannel {
-            case .localNetwork: "让两台设备连接同一局域网，然后用 iPhone 扫描配对码。"
-            case .tailscale: "两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。"
-            case .relay: "通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。"
+            case .localNetwork: "让两台设备连接同一局域网，然后用手机扫描配对码。"
+            case .tailscale: "两台设备连接同一 Tailscale 网络后，在手机上扫描或粘贴配对码。"
+            case .relay: "通过中继服务器连接两台设备。在手机上扫描或粘贴配对码。"
             }
         }
         return PairingCardLayout {
             MemolightHero(
-                title: reconnecting ? "重新连接 iPhone" : "连接你的 iPhone",
+                title: reconnecting ? "重新连接手机" : "连接手机",
                 detail: model.pairingGuidance ?? model.notice ?? instructions,
                 fillsAvailableHeight: true
             ) {
@@ -120,9 +120,9 @@ struct BackupPairingView: View {
 
     private var invitationControls: some View {
         BackupStageTitle(
-            (model.activeChannel ?? model.selectedChannel) == .localNetwork ? "等待 iPhone 扫码" : "等待 iPhone 连接",
+            (model.activeChannel ?? model.selectedChannel) == .localNetwork ? "等待手机扫码" : "等待手机连接",
             icon: "qrcode.viewfinder",
-            detail: "用 iPhone 扫描或粘贴配对码，然后在两台设备上确认配对。"
+            detail: "用手机扫描或粘贴配对码，然后在两台设备上确认配对。"
         ) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { invitationActions }
@@ -141,7 +141,7 @@ struct BackupPairingView: View {
 
     private var invitationFeedback: String? {
         guard model.invitation != nil else { return nil }
-        return copyFailed ? "复制失败，请重试或用 iPhone 扫码。" : model.notice
+        return copyFailed ? "复制失败，请重试或用手机扫码。" : model.notice
     }
 
     @ViewBuilder private var invitationActions: some View {
@@ -161,7 +161,7 @@ struct BackupPairingView: View {
         .tint(BackupPalette.actionFill)
         .accessibilityIdentifier("copyPairingCode")
         .accessibilityLabel(copiedAt == nil ? "复制配对码" : "已复制")
-        .help("复制后，可在 iPhone 上展开「使用配对码连接」并粘贴。")
+        .help("复制后，可在手机上展开「使用配对码连接」并粘贴。")
 
         Button { model.disconnect() } label: {
             Text("取消配对")
@@ -183,7 +183,7 @@ struct BackupPairingView: View {
         copyFailed = !pasteboard.setString(invitation.qrPayload, forType: .string)
         copiedAt = copyFailed ? nil : Date()
         if copyFailed {
-            AccessibilityNotification.Announcement("复制失败，请重试或用 iPhone 扫码。").post()
+            AccessibilityNotification.Announcement("复制失败，请重试或用手机扫码。").post()
         } else {
             AccessibilityNotification.Announcement("已复制配对码").post()
         }

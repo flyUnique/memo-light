@@ -32,7 +32,7 @@ enum PairingChannel: String, CaseIterable, Sendable {
     var connectionHelp: String {
         switch self {
         case .localNetwork: "请检查两台设备是否连接同一局域网，并允许「光影拾记」访问本地网络。"
-        case .tailscale: "请确认两台设备已连接同一 Tailscale 网络，并允许 iPhone 访问此 Mac。"
+        case .tailscale: "请确认两台设备已连接同一 Tailscale 网络，并允许手机访问此 Mac。"
         case .relay: "请检查网络、中继服务器地址和 TLS 端口，再重新配对。"
         }
     }

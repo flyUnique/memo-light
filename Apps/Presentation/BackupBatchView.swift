@@ -31,9 +31,11 @@ struct BackupBatchView: View {
     }
 
     #if os(macOS)
-    private let peerName = "iPhone"
+    private let peerName = "手机"
+    private let sendTitle = "发送到手机"
     #else
     private let peerName = "Mac"
+    private let sendTitle = "发送到 Mac"
     #endif
 
     @ViewBuilder private var sending: some View {
@@ -73,7 +75,7 @@ struct BackupBatchView: View {
                 Button(action: choosePhotos) { Label("选择照片", systemImage: "plus") }
                     .backupPrimaryAction()
             } else {
-                BatchActions(primary: model.sendPhase == .interrupted ? "重试这一批" : "发送到 \(peerName)",
+                BatchActions(primary: model.sendPhase == .interrupted ? "重试这一批" : sendTitle,
                              action: model.send, secondary: "重新选择", alternative: choosePhotos)
             }
         }

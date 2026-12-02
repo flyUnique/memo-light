@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 extension LANSession {
-    /// Verifies the invitation's TLS pin and pairs with its advertised Mac.
+    /// Verifies the invitation's TLS pin and pairs with the advertised host.
     /// Once both peers are ready, either can offer a batch.
     public static func connect(invitation: LANInvitation) async throws -> LANSession {
         try await connect(invitation: invitation, relayTrustAnchor: nil)
