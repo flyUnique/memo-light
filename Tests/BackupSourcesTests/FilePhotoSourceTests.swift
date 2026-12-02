@@ -16,6 +16,27 @@ struct FilePhotoSourceTests {
     }
 
     @Test
+    func fileSelectionPreservesOrderAndResolvesOnlyIssuedIDs() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = ["last.png", "first.png"]
+        let files = names.map { folder.appendingPathComponent($0) }
+        for file in files { try Data([1]).write(to: file) }
+        let source = FilePhotoSource(files: files)
+        for (id, name) in zip(source.itemIDs, names) {
+            let photo = try await source.prepare(id)
+            defer { photo.discard() }
+            #expect(photo.displayName == name)
+        }
+        for invalid in ["-1", "2", "00", "+0", "some-id"] {
+            await #expect(throws: BackupError.sourceUnavailable) {
+                try await source.prepare(SourceItemID(invalid))
+            }
+        }
+    }
+
+    @Test
     func stableSnapshotSurvivesSourceChangesAndOwnsOnlyItsCopy() async throws {
         let original = Data("photo-original".utf8)
         let changed = Data("photo-changed".utf8)

@@ -370,20 +370,24 @@
       }
     }
     const draft = { ...savedSettings };
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey));
-      const records = (ids) => new Set(Array.isArray(ids) ? ids.filter(id => Object.hasOwn(photos, id)) : []);
-      if (saved && Object.hasOwn(folders, saved.folder)) folder = saved.folder;
-      if (!folder && saved?.mac?.length) folder = 'standard';
-      for (const key of Object.keys(folders)) {
-        folderLibraries[key] = records(saved?.folders?.[key] ?? (key === folder ? saved?.mac : []));
+    let libraryStorageError;
+    function readLibrary() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        const records = (ids) => new Set(Array.isArray(ids) ? ids.filter(id => Object.hasOwn(photos, id)) : []);
+        folder = saved && Object.hasOwn(folders, saved.folder) ? saved.folder : null;
+        if (!folder && saved?.mac?.length) folder = 'standard';
+        for (const key of Object.keys(folders)) {
+          folderLibraries[key] = records(saved?.folders?.[key] ?? (key === folder ? saved?.mac : []));
+        }
+        library.mac = folder ? folderLibraries[folder] : new Set();
+        library.phone = records(saved?.phone);
+        libraryStorageError = null;
+      } catch {
+        libraryStorageError = 'read';
       }
-      library.phone = records(saved?.phone);
-    } catch {
-      // Browsers may disable local storage for files. The demo still works for this visit.
     }
-
-    if (folder) library.mac = folderLibraries[folder];
+    readLibrary();
     const state = {
       pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set() }, job: null,
       selectedChannel: 'lan', activeChannel: null,
@@ -590,17 +594,23 @@
     function renderPicker(side) {
       const ids = devices[side].assets;
       const selectAll = action(pickerDraft.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
+      const empty = !pickerDraft.size;
+      const confirmTitle = side === 'phone' ? (empty ? '请先选择照片' : `选好 ${pickerDraft.size} 张`) : '完成';
       byId('modal-content').innerHTML = `<div class="photo-heading"><p>${side === 'mac' ? 'Finder 演示样张' : 'iPhone 演示相册'}</p>${selectAll}</div>
-        ${photoCards(ids, pickerDraft)}<div class="action-row">${action('完成', 'apply-selection', '', 'primary')}
+        ${photoCards(ids, pickerDraft)}<div class="action-row">${action(confirmTitle, 'apply-selection', '', 'primary', '', side === 'phone' && empty)}
         ${action('取消', 'dismiss-picker', '', 'secondary')}<span role="status" class="hint">已选 ${pickerDraft.size} 张照片</span></div>`;
     }
 
     function libraryView(side) {
       const ids = [...library[side]];
+      const missingFolder = side === 'mac' && !folder;
+      const emptyTitle = missingFolder ? '先选一个保存位置' : '还没有备份的照片';
+      const emptyAction = missingFolder && canChooseFolder() ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder') : '';
+      const warning = libraryStorageError ? `<div class="stage" role="status"><p>${libraryStorageError === 'read' ? '无法读取演示备份库，请检查浏览器本地存储。' : '浏览器暂时无法保存本次演示记录。'}</p>${action(libraryStorageError === 'read' ? '重新读取' : '重新保存', 'retry-library', '', 'secondary')}</div>` : '';
       const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids)}`
-        : `<div class="empty"><div>${icon('photos')}<strong>备份库还是空的</strong><span>备份完成的照片会出现在这里。</span></div></div>`;
+        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从${side === 'mac' ? ' iPhone ' : ' Mac '}收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
       const storage = side === 'mac' ? folderLabel() : 'iPhone 应用内备份库';
-      return `<div class="library-view">${photos}<div class="shelf-link">
+      return `<div class="library-view">${warning}${photos}<div class="shelf-link">
         <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
     }
 
@@ -773,8 +783,9 @@
       try {
         const folders = Object.fromEntries(Object.entries(folderLibraries).map(([key, items]) => [key, [...items]]));
         localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone], folder, folders }));
+        libraryStorageError = null;
       } catch {
-        // Keep the in-memory copy when storage is unavailable.
+        libraryStorageError = 'write';
       }
     }
 
@@ -905,6 +916,11 @@
           focus = `[data-profile="${value}"] input`;
           break;
         }
+        case 'retry-library':
+          if (libraryStorageError === 'read') readLibrary();
+          else if (libraryStorageError === 'write') persistLibrary();
+          focus = `[data-action="tab"][data-value="${side}-library"]`;
+          break;
         case 'choose-folder':
           if (side !== 'mac' || !canChooseFolder()) return;
           showModal('选择演示文件夹', '<div class="folder-choices">' + Object.entries(folders).map(([key, title]) =>
@@ -917,7 +933,8 @@
           persistLibrary();
           modal.close();
           announce('已更改 Mac 接收文件夹。');
-          focus = state.tabs.mac === 'settings' ? '[data-action="choose-folder"]' : '#mac-content [data-action="accept"]';
+          focus = state.tabs.mac === 'library' ? '[data-action="tab"][data-value="mac-library"]'
+            : state.tabs.mac === 'settings' ? '[data-action="choose-folder"]' : '#mac-content [data-action="accept"]';
           break;
         case 'tab': {
           const [side, tab] = value.split('-');
@@ -996,7 +1013,10 @@
         case 'apply-selection':
           if (!pickerDraft || !modal.open) return;
           if (name === 'apply-selection') {
-            state.selected[side] = pickerDraft;
+            if (side === 'phone' && !pickerDraft.size) return;
+            state.selected[side] = side === 'phone'
+              ? new Set(devices[side].assets.filter(id => pickerDraft.has(id)))
+              : pickerDraft;
             if (state.job?.sender === side) state.job = null;
           }
           modal.close();

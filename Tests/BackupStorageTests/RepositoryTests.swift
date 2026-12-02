@@ -143,6 +143,67 @@ final class RepositoryTests: XCTestCase {
         XCTAssertEqual(inventory.unreadableCount, 1)
     }
 
+    func testCancelledInventoryStopsBeforeReadingRecords() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let scan = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await repository.list()
+        }
+        do {
+            _ = try await scan.value
+            XCTFail("a cancelled scan returned an inventory")
+        } catch is CancellationError {}
+    }
+
+    func testInventoryRejectsReplacedPhotoAndMetadataSymlinks() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let photo = descriptor()
+        _ = try await repository.commit(photo, body: TestBody(Self.png))
+        let directory = root.appendingPathComponent(photo.digest)
+        let first = try await repository.list()
+        XCTAssertEqual(first.records.map(\.id), [photo.digest])
+        for name in ["photo.png", "metadata.json"] {
+            let original = directory.appendingPathComponent(name)
+            let moved = root.appendingPathComponent(name)
+            try FileManager.default.moveItem(at: original, to: moved)
+            try FileManager.default.createSymbolicLink(at: original, withDestinationURL: moved)
+            let inventory = try await repository.list()
+            XCTAssertTrue(inventory.records.isEmpty)
+            XCTAssertEqual(inventory.unreadableCount, 1)
+            try FileManager.default.removeItem(at: original)
+            try FileManager.default.moveItem(at: moved, to: original)
+        }
+    }
+
+    func testRepeatedInventoryRereadsChangedMetadataAndReplacedOriginal() async throws {
+        let root = temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try FileBackupRepository(root: root)
+        let photo = descriptor(name: "first.png")
+        _ = try await repository.commit(photo, body: TestBody(Self.png))
+        let initial = try await repository.list()
+        let first = try XCTUnwrap(initial.records.first)
+        XCTAssertEqual(first.fileRevision, BackupFileRevision(readableFile: first.fileURL))
+        let metadata = first.fileURL.deletingLastPathComponent().appendingPathComponent("metadata.json")
+        let json = try String(contentsOf: metadata, encoding: .utf8)
+        try json.replacingOccurrences(of: "first.png", with: "other.png").write(to: metadata, atomically: true, encoding: .utf8)
+        try Self.png.write(to: first.fileURL, options: .atomic)
+        let refreshed = try await repository.list()
+        let second = try XCTUnwrap(refreshed.records.first)
+        XCTAssertEqual(second.photo.displayName, "other.png")
+        XCTAssertNotEqual(first.fileRevision, second.fileRevision)
+        XCTAssertEqual(second.fileRevision, BackupFileRevision(readableFile: first.fileURL))
+
+        try Data().write(to: first.fileURL)
+        let damaged = try await repository.list()
+        XCTAssertTrue(damaged.records.isEmpty)
+        XCTAssertEqual(damaged.unreadableCount, 1)
+    }
+
     func testReopeningClearsAbandonedStageButPreservesLockedStage() throws {
         let location = temporaryLibrary()
         defer { try? FileManager.default.removeItem(at: location) }

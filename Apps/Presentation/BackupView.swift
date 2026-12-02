@@ -18,8 +18,9 @@ struct BackupView: View {
     #else
     @State private var showScanner = false
     @State private var photoPicker: PhotoPickerRequest?
-    @State private var photoDraft: Set<String> = []
-    @State private var resumePhotoDraft = false
+    @State private var photoDraft = IndexSet()
+    @State private var interruptedPicker: PhotoPickerRequest?
+    @State private var isOpeningPicker = false
     @State private var preview: URL?
 
     private struct PhotoPickerRequest: Identifiable {
@@ -61,10 +62,11 @@ struct BackupView: View {
         #else
             .onChange(of: model.incomingCount) { _, count in
                 guard count != nil else { return }
-                if photoPicker != nil {
-                    resumePhotoDraft = !photoDraft.isEmpty
+                if let request = photoPicker {
+                    // Selection indexes belong to this exact Photos fetch result.
+                    interruptedPicker = photoDraft.isEmpty ? nil : request
                     photoPicker = nil
-                    if resumePhotoDraft { model.showNotice("已暂存选片，处理接收请求后可继续选择。") }
+                    if interruptedPicker != nil { model.showNotice("已暂存选片，处理接收请求后可继续选择。") }
                 }
                 preview = nil
                 section = .work
@@ -72,13 +74,14 @@ struct BackupView: View {
             .onChange(of: model.isReady) { _, ready in
                 if !ready {
                     photoPicker = nil
-                    resumePhotoDraft = false
+                    interruptedPicker = nil
                     photoDraft.removeAll()
                 }
             }
             .quickLookPreview($preview)
             .sheet(item: $photoPicker) { request in
                 PhotoSelectionView(assets: request.assets, selected: $photoDraft) {
+                    guard photoPicker?.id == request.id, model.canSend else { return }
                     model.select(items: $0, source: IOSPhotoSource())
                 }
             }
@@ -338,22 +341,31 @@ struct BackupView: View {
     private func choosePhotos() {
         #if os(macOS)
         presentPanel(choosingFolder: false) { files in
-            guard model.isReady, !model.isRunning else { return }
+            guard model.canSend else { return }
             selectedFiles = files
             let source = FilePhotoSource(files: files)
             model.select(items: source.itemIDs, source: source)
         }
         #else
+        guard !isOpeningPicker else { return }
+        isOpeningPicker = true
         Task {
+            defer { isOpeningPicker = false }
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             guard model.canSend else { return }
             guard authorization == .authorized || authorization == .limited else {
                 model.showNotice("请在设置中允许「光影拾记」读取照片。")
                 return
             }
-            if !resumePhotoDraft { photoDraft.removeAll() }
-            resumePhotoDraft = false
-            photoPicker = PhotoPickerRequest(assets: IOSPhotoSource.selectableAssets())
+            if let interruptedPicker {
+                photoPicker = interruptedPicker
+                self.interruptedPicker = nil
+            } else {
+                let assets = await IOSPhotoSource.selectableAssets()
+                guard model.canSend else { return }
+                photoDraft.removeAll()
+                photoPicker = PhotoPickerRequest(assets: assets)
+            }
         }
         #endif
     }

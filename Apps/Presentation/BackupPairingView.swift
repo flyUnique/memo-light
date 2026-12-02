@@ -34,6 +34,7 @@ struct BackupPairingView: View {
     #if os(macOS)
     @State private var copiedAt: Date?
     @State private var copyFailed = false
+    @State private var renderedCode: PairingCodeImage.Rendered?
     #else
     let openScanner: () -> Void
     @State private var showsManualEntry = false
@@ -110,6 +111,11 @@ struct BackupPairingView: View {
             copiedAt = nil
             copyFailed = false
         }
+        .task(id: model.invitation) {
+            guard let payload = model.invitation?.qrPayload else { renderedCode = nil; return }
+            let result = await PairingCodeImage.render(payload)
+            if !Task.isCancelled { renderedCode = result }
+        }
     }
 
     private var invitationControls: some View {
@@ -184,8 +190,10 @@ struct BackupPairingView: View {
     }
 
     private var ticket: some View {
-        VStack(spacing: 10) {
-            PairingCodeImage(payload: model.invitation?.qrPayload)
+        let payload = model.invitation?.qrPayload
+        return VStack(spacing: 10) {
+            PairingCodeImage(rendered: renderedCode?.payload == payload ? renderedCode : nil,
+                             isWaitingForImage: payload != nil)
             HStack(spacing: 5) {
                 Image(systemName: "timer").accessibilityHidden(true)
                 Text("有效期")

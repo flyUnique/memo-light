@@ -1,10 +1,53 @@
 import BackupCore
 import CryptoKit
+import Darwin
 import Foundation
+
+/// File identity and change time, used only to invalidate in-memory display data.
+public struct BackupFileRevision: Hashable, Sendable {
+    private let device: dev_t
+    private let inode: ino_t
+    private let seconds: Int
+    private let nanoseconds: Int
+    private let size: off_t
+    private let modifiedSeconds: Int
+    private let modifiedNanoseconds: Int
+
+    init(_ status: stat) {
+        device = status.st_dev
+        inode = status.st_ino
+        seconds = status.st_ctimespec.tv_sec
+        nanoseconds = status.st_ctimespec.tv_nsec
+        size = status.st_size
+        modifiedSeconds = status.st_mtimespec.tv_sec
+        modifiedNanoseconds = status.st_mtimespec.tv_nsec
+    }
+
+    /// Other volumes can expose coarse or synthesized file identities and timestamps.
+    public static func supportsCaching(at url: URL) -> Bool {
+        var volume = statfs()
+        guard statfs(url.path, &volume) == 0 else { return false }
+        return withUnsafeBytes(of: &volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }
+    }
+
+    public init?(readableFile url: URL) {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var status = stat()
+        guard fstat(fd, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        self.init(status)
+    }
+}
 
 public struct BackupRecord: Identifiable, Sendable {
     public let photo: PhotoDescriptor
     public let fileURL: URL
+    let metadataRevision: BackupFileRevision
+    /// Changes when the original is replaced or modified between inventories.
+    public let fileRevision: BackupFileRevision
+    /// Reused only while the volume can establish that the displayed file is unchanged.
+    public let thumbnailID: UUID
     public var id: String { photo.digest }
 }
 
@@ -16,6 +59,7 @@ public struct BackupInventory: Sendable {
 public actor FileBackupRepository: BackupReceiver {
     public nonisolated let root: URL
     private let layout: BackupLibraryLayout
+    private let inventory = InventoryReader()
 
     /// Opens or creates a version-one backup library within the caller's authorized folder.
     public init(root: URL) throws {
@@ -27,17 +71,18 @@ public actor FileBackupRepository: BackupReceiver {
     /// Verifies the committed original before reporting it as already backed up.
     public func probe(_ photo: PhotoDescriptor) async throws -> PhotoPresence {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
-        try layout.checkRoot()
-        let folder = layout.directory(for: photo.digest)
-        guard FileManager.default.fileExists(atPath: folder.path) else { return .missing }
-        let existing = try layout.record(in: folder)
+        let rootFD = try layout.openRoot()
+        defer { close(rootFD) }
+        var status = stat()
+        if fstatat(rootFD, photo.digest, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT { return .missing }
+        let existing = try layout.record(for: photo.digest, in: rootFD)
         guard existing.photo.byteCount == photo.byteCount else { throw BackupError.corruptBackup }
         let handle = try FileHandle(forReadingFrom: existing.fileURL)
         defer { try? handle.close() }
 
         var count: Int64 = 0
         var hash = SHA256()
-        while let chunk = try handle.read(upToCount: photoChunkSize), !chunk.isEmpty {
+        while let chunk = try handle.readBlock(upToCount: photoChunkSize), !chunk.isEmpty {
             try Task.checkCancellation()
             guard Int64(chunk.count) <= photo.byteCount - count else { throw BackupError.corruptBackup }
             count += Int64(chunk.count)
@@ -78,18 +123,8 @@ public actor FileBackupRepository: BackupReceiver {
     }
 
     /// Lists published photos and counts records that cannot be read.
-    public func list() throws -> BackupInventory {
-        var records: [BackupRecord] = []
-        var unreadable = 0
-        for folder in try layout.publishedDirectories() {
-            do { records.append(try layout.record(in: folder)) }
-            catch { unreadable += 1 }
-        }
-        records.sort {
-            let order = $0.photo.displayName.localizedStandardCompare($1.photo.displayName)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-        }
-        return BackupInventory(records: records, unreadableCount: unreadable)
+    public nonisolated func list() async throws -> BackupInventory {
+        try await inventory.read(layout)
     }
 
     private func writeValidated(_ photo: PhotoDescriptor, body: any PhotoBody, to destination: URL) async throws {
@@ -109,5 +144,36 @@ public actor FileBackupRepository: BackupReceiver {
             throw BackupError.integrity
         }
         try handle.synchronize()
+    }
+}
+
+// Scanning a large library must not occupy the actor that acknowledges incoming transfers.
+private actor InventoryReader {
+    private var previous: [String: BackupRecord] = [:]
+
+    func read(_ layout: BackupLibraryLayout) throws -> BackupInventory {
+        try Task.checkCancellation()
+        let rootFD = try layout.openRoot()
+        defer { close(rootFD) }
+        var current: [String: BackupRecord] = [:]
+        var unreadable = 0
+        for name in try layout.entryNames() {
+            try Task.checkCancellation()
+            guard PhotoDescriptor.isDigest(name) else { continue }
+            do {
+                current[name] = try autoreleasepool {
+                    try layout.record(for: name, in: rootFD, cached: previous[name])
+                }
+            } catch { unreadable += 1 }
+        }
+        try Task.checkCancellation()
+        try layout.checkRoot()
+        let records = current.values.sorted {
+            let order = $0.photo.displayName.localizedStandardCompare($1.photo.displayName)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        try Task.checkCancellation()
+        previous = current
+        return BackupInventory(records: records, unreadableCount: unreadable)
     }
 }

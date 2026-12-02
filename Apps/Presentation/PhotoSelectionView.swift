@@ -6,8 +6,9 @@ import SwiftUI
 struct PhotoSelectionView: View {
     @Environment(\.dismiss) private var dismiss
     let assets: PHFetchResult<PHAsset>
-    @Binding var selected: Set<String>
+    @Binding var selected: IndexSet
     let onSelect: ([SourceItemID]) -> Void
+    @State private var isConfirming = false
 
     var body: some View {
         NavigationStack {
@@ -27,18 +28,33 @@ struct PhotoSelectionView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        isConfirming = false
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(selected.count == assets.count && !selected.isEmpty ? "取消全选" : "全选") {
                         if selected.count == assets.count {
                             selected.removeAll()
                         } else {
-                            selected = Set((0..<assets.count).map { assets.object(at: $0).localIdentifier })
+                            selected = IndexSet(integersIn: 0..<assets.count)
                         }
                     }
-                    .disabled(assets.count == 0)
+                    .disabled(assets.count == 0 || isConfirming)
                 }
+            }
+        }
+        .task(id: isConfirming) {
+            guard isConfirming else { return }
+            do {
+                let items = try await IOSPhotoSource.itemIDs(in: assets, at: selected)
+                guard !Task.isCancelled, isConfirming else { return }
+                onSelect(items)
+                dismiss()
+            } catch {
+                // A cancelled sheet never replaces the previously confirmed selection.
+                if !Task.isCancelled { isConfirming = false }
             }
         }
     }
@@ -48,17 +64,17 @@ struct PhotoSelectionView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
                 ForEach(0..<assets.count, id: \.self) { index in
                     let asset = assets.object(at: index)
-                    let id = asset.localIdentifier
                     Button {
-                        if selected.remove(id) == nil { selected.insert(id) }
+                        if selected.remove(index) == nil { selected.insert(index) }
                     } label: {
-                        PhotoCell(asset: asset, selected: selected.contains(id))
+                        PhotoCell(asset: asset, selected: selected.contains(index))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("照片 \(index + 1)")
-                    .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+                    .accessibilityAddTraits(selected.contains(index) ? .isSelected : [])
                 }
             }
+            .disabled(isConfirming)
             .padding(8)
         }
     }
@@ -67,20 +83,24 @@ struct PhotoSelectionView: View {
         VStack(spacing: 0) {
             Divider()
             Button {
-                onSelect(selected.sorted().map(SourceItemID.init))
-                dismiss()
+                isConfirming = true
             } label: {
-                Text(selected.isEmpty ? "请先选择照片" : "选好 \(selected.count) 张")
+                Text(confirmationTitle)
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
             .controlSize(.large)
             .backupPrimaryAction()
-            .disabled(selected.isEmpty)
+            .disabled(selected.isEmpty || isConfirming)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
         }
         .background(.regularMaterial)
+    }
+
+    private var confirmationTitle: String {
+        if isConfirming { return "正在整理选片…" }
+        return selected.isEmpty ? "请先选择照片" : "选好 \(selected.count) 张"
     }
 }
 

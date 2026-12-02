@@ -5,7 +5,7 @@ import XCTest
 
 final class PhotoSelectionTests: XCTestCase {
     // Run on a simulator with Photos access granted to the app and a plain JPEG or PNG imported.
-    func testPickerListsEveryAuthorizedStillIncludingPhotosWithNoSubtype() throws {
+    func testPickerListsEveryAuthorizedStillIncludingPhotosWithNoSubtype() async throws {
         try XCTSkipUnless(PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
                           "Grant Photos access to the app on the test simulator.")
         let options = PHFetchOptions()
@@ -15,11 +15,24 @@ final class PhotoSelectionTests: XCTestCase {
             .filter { !$0.mediaSubtypes.contains(.photoLive) }
         XCTAssertTrue(stills.contains { $0.mediaSubtypes.isEmpty },
                       "Import a plain static photo on the test simulator to exercise the regression.")
-        let picker = IOSPhotoSource.selectableAssets()
+        let picker = await IOSPhotoSource.selectableAssets()
         let selected = (0..<picker.count).map { picker.object(at: $0).localIdentifier }
         XCTAssertEqual(Set(selected), Set(stills.map(\.localIdentifier)))
         let dates = (0..<picker.count).compactMap { picker.object(at: $0).creationDate }
         XCTAssertEqual(dates, dates.sorted(by: >))
+
+        var selection = IndexSet(integersIn: 0..<picker.count)
+        if picker.count > 1 { selection.remove(1) }
+        let confirmed = try await IOSPhotoSource.itemIDs(in: picker, at: selection)
+        XCTAssertEqual(confirmed.map(\.value), selection.map { selected[$0] })
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await IOSPhotoSource.itemIDs(in: picker, at: selection)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("A cancelled confirmation must not return a new batch.")
+        } catch is CancellationError {}
     }
 }
 #endif

@@ -41,13 +41,22 @@ public struct LocalConfigurationStore: Sendable {
     /// Returns committed settings, importing the old bookmark only if the database has none.
     /// The caller can retire its legacy value after this operation returns successfully.
     public func configuration(importingLegacyBookmark legacy: Data? = nil) throws -> LocalConfiguration {
-        try transaction { db in
-            let current = try readConfiguration(in: db)
-            guard current.folderBookmark == nil, let legacy else { return current }
-            try writeBookmark(legacy, in: db)
-            return LocalConfiguration(folderBookmark: legacy,
-                                      connectionSettings: current.connectionSettings, relayKeyUnavailable: current.relayKeyUnavailable,
-                                      sealedCredential: current.sealedCredential)
+        try withDatabase { db in
+            let snapshot: LocalConfiguration? = try transaction(in: db, writing: false) {
+                guard try schemaVersion(in: db) == 2 else { return nil }
+                let current = try readConfiguration(in: db)
+                return legacy != nil && current.folderBookmark == nil ? nil : current
+            }
+            if let snapshot { return snapshot }
+
+            // Another window may have migrated the schema or chosen a folder since the read.
+            return try transaction(in: db, writing: true) {
+                let current = try readConfiguration(in: db)
+                guard current.folderBookmark == nil, let legacy else { return current }
+                try writeBookmark(legacy, in: db)
+                return LocalConfiguration(folderBookmark: legacy, connectionSettings: current.connectionSettings,
+                                          relayKeyUnavailable: current.relayKeyUnavailable, sealedCredential: current.sealedCredential)
+            }
         }
     }
 
@@ -93,7 +102,7 @@ public struct LocalConfigurationStore: Sendable {
     public func setBackupPreferences(connectionSettings settings: SavedConnectionSettings,
                                      for profile: SavedConnectionSettings.Profile? = nil,
                                      replacing original: LocalConfiguration? = nil) throws {
-        try transaction { db in
+        try writeTransaction { db in
             let current = try readConfiguration(in: db)
             let old = current.connectionSettings
             for target in profile.map({ [$0] }) ?? SavedConnectionSettings.Profile.allCases {
@@ -151,7 +160,7 @@ public struct LocalConfigurationStore: Sendable {
 
     /// Replaces only the authorized folder bookmark. On failure the previous settings remain committed.
     public func setFolderBookmark(_ bookmark: Data) throws {
-        try transaction { db in
+        try writeTransaction { db in
             try writeBookmark(bookmark, in: db)
         }
     }
@@ -171,7 +180,7 @@ public struct LocalConfigurationStore: Sendable {
         }
     }
 
-    private func transaction<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
+    private func withDatabase<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
         guard databaseURL.isFileURL else { throw Self.unavailable }
         let directory = databaseURL.deletingLastPathComponent()
         do {
@@ -193,10 +202,18 @@ public struct LocalConfigurationStore: Sendable {
         guard status == SQLITE_OK, let db = handle,
               sqlite3_busy_timeout(db, 1000) == SQLITE_OK else { throw Self.unavailable }
 
-        try execute("BEGIN IMMEDIATE", in: db)
+        return try operation(db)
+    }
+
+    private func writeTransaction<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
+        try withDatabase { db in try transaction(in: db, writing: true) { try operation(db) } }
+    }
+
+    private func transaction<T>(in db: OpaquePointer, writing: Bool, _ operation: () throws -> T) throws -> T {
+        try execute(writing ? "BEGIN IMMEDIATE" : "BEGIN", in: db)
         do {
-            try prepareSchema(in: db)
-            let result = try operation(db)
+            if writing { try prepareSchema(in: db) }
+            let result = try operation()
             try execute("COMMIT", in: db)
             return result
         } catch {
@@ -205,12 +222,15 @@ public struct LocalConfigurationStore: Sendable {
         }
     }
 
-    private func prepareSchema(in db: OpaquePointer) throws {
-        let version = try withStatement("PRAGMA user_version", in: db) { statement in
+    private func schemaVersion(in db: OpaquePointer) throws -> Int32 {
+        try withStatement("PRAGMA user_version", in: db) { statement in
             guard sqlite3_step(statement) == SQLITE_ROW else { throw Self.unavailable }
             return sqlite3_column_int(statement, 0)
         }
-        switch version {
+    }
+
+    private func prepareSchema(in db: OpaquePointer) throws {
+        switch try schemaVersion(in: db) {
         case 2: return
         case 0:
             // Only initialize an empty database. An unversioned database may belong to another format.

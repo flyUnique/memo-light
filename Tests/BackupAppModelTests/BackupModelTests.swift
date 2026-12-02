@@ -57,6 +57,25 @@ struct BackupModelTests {
     }
 
     @Test
+    func libraryRefreshKeepsTheConnectionNoticeAndRecoversAfterRetry() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        model.useBackupFolder(settings.directory)
+        let folder = try #require(model.folder)
+        await model.refresh()
+        let corruptRecord = folder.appendingPathComponent(String(repeating: "a", count: 64))
+        try FileManager.default.createDirectory(at: corruptRecord, withIntermediateDirectories: false)
+        model.showNotice("连接已结束。可以重新配对后重试。")
+        await model.refresh()
+        #expect(model.libraryReadError?.contains("1 张照片无法读取") == true)
+        #expect(model.notice == "连接已结束。可以重新配对后重试。")
+        try FileManager.default.removeItem(at: corruptRecord)
+        await model.refresh()
+        #expect(model.libraryReadError == nil && !model.isLoadingLibrary)
+        #expect(model.notice == "连接已结束。可以重新配对后重试。")
+    }
+
+    @Test
     func savingDiscardingAndValidatingOnlyAffectsTheChosenProfile() async throws {
         let model = settings.makeModel()
         await model.load()
@@ -470,6 +489,7 @@ struct BackupModelTests {
         #expect(mac.folder == nil)
         mac.send()
         try await waitUntil { phone.incomingCount == 1 }
+        phone.select(items: [], source: source)
         #expect(phone.selectionCount == 1 && !phone.canSend)
         phone.decideIncoming(false)
         try await waitUntil { mac.canSend && phone.canSend }

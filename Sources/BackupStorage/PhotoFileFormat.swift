@@ -1,4 +1,5 @@
 import BackupCore
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -34,15 +35,18 @@ enum PhotoFileFormat: String {
         // in the main codestream counts; APP segments may contain entire thumbnails.
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let prefix = Data([0xff])
         var buffer = Data()
         var sawScan = false
-        while let chunk = try handle.read(upToCount: photoChunkSize), !chunk.isEmpty {
+        while let chunk = try handle.readBlock(upToCount: photoChunkSize), !chunk.isEmpty {
             try Task.checkCancellation()
-            buffer.append(chunk)
+            if buffer.isEmpty {
+                buffer = chunk
+            } else {
+                buffer.append(chunk)
+            }
             var cursor = buffer.startIndex
             markers: while cursor < buffer.endIndex {
-                guard let start = buffer.range(of: prefix, in: cursor..<buffer.endIndex)?.lowerBound else {
+                guard let start = jpegMarker(in: buffer, from: cursor) else {
                     cursor = buffer.endIndex
                     break
                 }
@@ -71,6 +75,18 @@ enum PhotoFileFormat: String {
         throw BackupError.unsupportedFormat
     }
 
+    // Entropy-coded data contains many escaped 0xff bytes. Search each span as raw
+    // bytes and keep marker offsets in the original Data for the bounds-checked parser.
+    private static func jpegMarker(in bytes: Data, from cursor: Int) -> Int? {
+        bytes.withUnsafeBytes { raw -> Int? in
+            guard let base = raw.baseAddress,
+                  let match = memchr(base + (cursor - bytes.startIndex), 0xff, bytes.endIndex - cursor) else {
+                return nil
+            }
+            return bytes.startIndex + base.distance(to: match)
+        }
+    }
+
     private static func checkPNGEnding(_ file: URL) throws {
         // ImageIO may report a complete image after reading only part of the PNG.
         let endMarker = Data([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])
@@ -90,7 +106,7 @@ enum PhotoFileFormat: String {
         while offset < length {
             try Task.checkCancellation()
             try handle.seek(toOffset: offset)
-            guard let header = try handle.read(upToCount: 8), header.count == 8 else {
+            guard let header = try handle.readBlock(upToCount: 8), header.count == 8 else {
                 throw BackupError.unsupportedFormat
             }
             var size = header.prefix(4).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
@@ -98,7 +114,7 @@ enum PhotoFileFormat: String {
             // ISO BMFF boxes can extend to EOF or carry an explicit 64-bit size.
             if size == 0 { return }
             if size == 1 {
-                guard let extended = try handle.read(upToCount: 8), extended.count == 8 else {
+                guard let extended = try handle.readBlock(upToCount: 8), extended.count == 8 else {
                     throw BackupError.unsupportedFormat
                 }
                 size = extended.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }

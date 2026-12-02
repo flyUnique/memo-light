@@ -26,6 +26,19 @@ struct LocalConfigurationStoreTests {
     }
 
     @Test
+    func readersSeeCommittedSettingsWhileAnotherWindowIsWriting() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try store.setBackupPreferences(connectionSettings: Self.tailnet)
+        var writer: OpaquePointer?
+        try #require(sqlite3_open(url.path, &writer) == SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE; UPDATE settings SET tailscale_host = 'pending.ts.net'",
+                                  nil, nil, nil) == SQLITE_OK)
+        defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
+        #expect(try store.configuration().connectionSettings == Self.tailnet)
+    }
+
+    @Test
     func migrationCanBeRetriedAndNeverOverwritesASelectedFolder() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let legacy = Data([10, 0, 11])

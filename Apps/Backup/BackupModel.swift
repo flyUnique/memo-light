@@ -16,6 +16,9 @@ final class BackupModel {
     var isAwaitingAcceptance: Bool { sendPhase == .awaitingAcceptance }
     var isRunning: Bool { isAwaitingAcceptance || sendPhase == .sending }
     private(set) var records: [BackupRecord] = []
+    private(set) var libraryReadError: String?
+    private var inventoryTask: Task<Void, Never>?
+    var isLoadingLibrary: Bool { inventoryTask != nil }
     private(set) var notice: String?
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
@@ -166,8 +169,7 @@ final class BackupModel {
                 try restoreFolder(bookmark)
                 folderSettingsError = nil
             } catch {
-                library = nil
-                records = []
+                replaceLibrary(with: nil)
                 currentBookmark = nil
                 report(error, fallback: "无法打开已保存的接收位置，请重新选择文件夹。")
                 folderSettingsError = notice
@@ -216,7 +218,6 @@ final class BackupModel {
         do {
             try setFolder(base)
             folderSettingsError = nil
-            Task { await refresh() }
         } catch {
             report(error, fallback: "无法打开选定的备份位置。请检查目录权限和剩余空间。")
             folderSettingsError = notice
@@ -240,13 +241,12 @@ final class BackupModel {
             currentBookmark = bookmark
         }
         #endif
-        library = opened
-        records = []
+        replaceLibrary(with: opened)
         notice = nil
     }
 
     func select(items: [SourceItemID], source: any PhotoSource) {
-        guard isReady, !isRunning else { return }
+        guard canSend else { return }
         if incomingProgress?.isFinished == true { incomingProgress = nil }
         self.source = source
         itemIDs = items
@@ -426,7 +426,7 @@ final class BackupModel {
         if update.isFinished {
             isReceivingBatch = false
             batchReceiver?.library = nil
-            Task { await refresh() }
+            if update.stored > 0 { startInventoryRefresh(afterWrite: true) }
         }
     }
 
@@ -485,6 +485,7 @@ final class BackupModel {
     }
 
     func disconnect() {
+        let receivingLibrary = isReceivingBatch ? library : nil
         operation = UUID()
         task?.cancel()
         task = nil
@@ -514,7 +515,9 @@ final class BackupModel {
             #endif
             if let previousSession {
                 await previousSession.disconnect()
-                await refresh()
+                if let receivingLibrary, library === receivingLibrary {
+                    startInventoryRefresh(afterWrite: true)
+                }
             }
         }
     }
@@ -529,24 +532,46 @@ final class BackupModel {
         settingsDraft = PairingChannelForm()
         savedParameters = PairingChannelForm()
         selectedChannel = .localNetwork
-        library = nil
-        records = []
+        replaceLibrary(with: nil)
     }
     #endif
 
+    private func replaceLibrary(with opened: BackupLibraryAccess?) {
+        inventoryTask?.cancel()
+        inventoryTask = nil
+        library = opened
+        records = []
+        libraryReadError = nil
+        startInventoryRefresh()
+    }
+
     func refresh() async {
-        guard let library else { return }
-        do {
-            let inventory = try await library.repository.list()
-            guard self.library === library else { return }
-            records = inventory.records
-            if inventory.unreadableCount > 0 {
-                notice = "备份库中有 \(inventory.unreadableCount) 张照片无法读取。其他照片仍可查看。"
-            }
-        } catch {
-            guard self.library === library else { return }
-            report(error, fallback: "无法读取备份库。请检查存储位置和访问权限。")
+        await startInventoryRefresh()?.value
+    }
+
+    @discardableResult
+    private func startInventoryRefresh(afterWrite: Bool = false) -> Task<Void, Never>? {
+        guard let library else { return nil }
+        if let inventoryTask {
+            if !afterWrite { return inventoryTask }
+            // The running scan may already have passed the newly committed files.
+            inventoryTask.cancel()
         }
+        let scan = Task { [weak self] in
+            do {
+                let inventory = try await library.repository.list()
+                guard !Task.isCancelled, let self, self.library === library else { return }
+                records = inventory.records
+                libraryReadError = inventory.unreadableCount > 0
+                    ? "备份库中有 \(inventory.unreadableCount) 张照片无法读取。请检查存储位置后重试。" : nil
+            } catch {
+                guard !Task.isCancelled, let self, self.library === library else { return }
+                libraryReadError = (error as? BackupError)?.errorDescription ?? "无法读取备份库。请检查存储位置和访问权限。"
+            }
+            self?.inventoryTask = nil
+        }
+        inventoryTask = scan
+        return scan
     }
 }
 

@@ -40,14 +40,15 @@ struct BackupRunnerTests {
         }
 
         let result = await BackupRunner().run(
-            items: [SourceItemID("photo")], source: source, receiver: receiver
+            items: [SourceItemID("first"), SourceItemID("second")], source: source, receiver: receiver
         ) { update in
             await progress.append(update)
         }
 
-        #expect(result.failures == ["无法备份此照片，请重试。"])
+        #expect(result.failures == Array(repeating: "无法备份此照片，请重试。", count: 2))
+        #expect(result.failureMessages == ["无法备份此照片，请重试。"])
         let updates = await progress.values
-        #expect(updates.map(\.completed) == [0, 1])
+        #expect(updates.map(\.completed) == [0, 1, 2])
         #expect(updates.last == result)
     }
 

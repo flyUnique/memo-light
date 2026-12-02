@@ -45,7 +45,7 @@ struct BackupBatchView: View {
                 running: model.isRunning, receiving: false, stored: result.stored, skipped: result.skipped,
                 failed: result.failures.count, pending: result.pending, total: result.total
             )
-            ForEach(Array(Set(result.failures)).sorted(), id: \.self) { message in
+            ForEach(result.failureMessages.sorted(), id: \.self) { message in
                 Label(message, systemImage: "exclamationmark.circle")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -131,7 +131,10 @@ struct BackupBatchView: View {
     @ViewBuilder private func resultSummary(
         running: Bool, receiving: Bool, stored: Int, skipped: Int, failed: Int, pending: Int, total: Int
     ) -> some View {
-        let title = running ? (receiving ? "正在接收照片" : "正在发送照片") : (failed > 0 ? "部分照片备份失败" : "备份完成")
+        let title = if running { receiving ? "正在接收照片" : "正在发送照片" }
+                    else if failed == total && total > 0 { "本批照片备份失败" }
+                    else if failed > 0 { "部分照片备份失败" }
+                    else { "备份完成" }
         let icon = running ? "arrow.left.arrow.right" : (failed > 0 ? "exclamationmark.triangle" : "checkmark.circle")
         let detail = !running && total > 0 && skipped == total ? "接收端已有这批照片的完整副本。" : (receiving ? "来自 \(peerName)" : "发送给 \(peerName)")
         BackupStageTitle(title, icon: icon, detail: detail)

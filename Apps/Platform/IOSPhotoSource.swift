@@ -6,13 +6,31 @@ import Photos
 import UniformTypeIdentifiers
 
 struct IOSPhotoSource: PhotoSource {
-    static func selectableAssets() -> PHFetchResult<PHAsset> {
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func selectableAssets() async -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         // Negate the Live Photo match so Photos also includes assets without any subtype.
         let live = PHAssetMediaSubtype.photoLive.rawValue
         options.predicate = NSPredicate(format: "NOT ((mediaSubtypes & %d) == %d)", live, live)
         return PHAsset.fetchAssets(with: .image, options: options)
+    }
+
+    // Materialize only confirmed indexes. PhotoKit can fetch each asset from disk on first access.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func itemIDs(in assets: PHFetchResult<PHAsset>, at selection: IndexSet) async throws -> [SourceItemID] {
+        var items: [SourceItemID] = []
+        items.reserveCapacity(selection.count)
+        for index in selection {
+            try Task.checkCancellation()
+            let identifier = autoreleasepool { assets.object(at: index).localIdentifier }
+            items.append(SourceItemID(identifier))
+        }
+        return items
     }
 
     func prepare(_ item: SourceItemID) async throws -> PreparedPhoto {

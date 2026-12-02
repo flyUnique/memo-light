@@ -1,4 +1,5 @@
 import BackupCore
+import BackupStorage
 import ImageIO
 import SwiftUI
 
@@ -135,6 +136,7 @@ struct BackupCounters: View {
 
 struct PhotoThumbnail: View {
     let file: URL
+    var expectedRevision: BackupFileRevision? = nil
     @State private var thumbnail: CGImage?
 
     var body: some View {
@@ -154,18 +156,52 @@ struct PhotoThumbnail: View {
             .clipped()
         }
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .task(id: file) {
-            let value = await Task.detached(priority: .utility) {
-                let accessed = file.startAccessingSecurityScopedResource()
-                defer { if accessed { file.stopAccessingSecurityScopedResource() } }
-                guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil as CGImage? }
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 480
-                ] as CFDictionary)
-            }.value
+        .task(id: file, priority: .utility) {
+            thumbnail = nil
+            let value = await FileThumbnailLoader.shared.image(for: file, expectedRevision: expectedRevision)
             if !Task.isCancelled { thumbnail = value }
+        }
+        .onDisappear { thumbnail = nil }
+    }
+}
+
+// Serialize decodes so a fast scroll cannot start an unbounded number of ImageIO jobs.
+actor FileThumbnailLoader {
+    static let shared = FileThumbnailLoader()
+    private let cache = NSCache<NSURL, Entry>()
+
+    init() {
+        cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    func image(for file: URL, expectedRevision: BackupFileRevision? = nil) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let accessed = file.startAccessingSecurityScopedResource()
+        defer { if accessed { file.stopAccessingSecurityScopedResource() } }
+        guard let revision = BackupFileRevision(readableFile: file),
+              expectedRevision == nil || expectedRevision == revision else { return nil }
+        let cacheable = BackupFileRevision.supportsCaching(at: file)
+        if cacheable, let entry = cache.object(forKey: file as NSURL), entry.revision == revision { return entry.image }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480
+              ] as CFDictionary),
+              !Task.isCancelled, BackupFileRevision(readableFile: file) == revision else { return nil }
+        if cacheable {
+            cache.setObject(Entry(revision, image), forKey: file as NSURL, cost: image.bytesPerRow * image.height)
+        }
+        return image
+    }
+
+    private final class Entry {
+        let revision: BackupFileRevision
+        let image: CGImage
+        init(_ revision: BackupFileRevision, _ image: CGImage) {
+            self.revision = revision
+            self.image = image
         }
     }
 }

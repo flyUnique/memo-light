@@ -3,17 +3,19 @@ import Foundation
 
 /// Stages regular files selected by the user under the source URLs' security scopes.
 public struct FilePhotoSource: PhotoSource {
-    private let files: [SourceItemID: URL]
+    private let files: [URL]
     public let itemIDs: [SourceItemID]
 
     public init(files: [URL]) {
-        let ids = files.indices.map { SourceItemID(String($0)) }
-        self.files = Dictionary(uniqueKeysWithValues: zip(ids, files))
-        itemIDs = ids
+        self.files = files
+        itemIDs = files.indices.map { SourceItemID(String($0)) }
     }
 
     public func prepare(_ item: SourceItemID) async throws -> PreparedPhoto {
-        guard let file = files[item] else { throw BackupError.sourceUnavailable }
+        guard let index = Int(item.value), files.indices.contains(index), itemIDs[index] == item else {
+            throw BackupError.sourceUnavailable
+        }
+        let file = files[index]
         try Task.checkCancellation()
         let accessed = file.startAccessingSecurityScopedResource()
         defer { if accessed { file.stopAccessingSecurityScopedResource() } }
@@ -66,7 +68,8 @@ private actor FilePhotoBody: PhotoBody {
         try Task.checkCancellation()
         guard !closed, maxBytes > 0 else { throw BackupError.sourceUnavailable }
         do {
-            return try handle.read(upToCount: maxBytes)
+            // A fast series of actor calls may share one autorelease scope while hashing.
+            return try autoreleasepool { try handle.read(upToCount: maxBytes) }
         } catch {
             throw BackupError.sourceUnavailable
         }

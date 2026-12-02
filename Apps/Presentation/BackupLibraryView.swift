@@ -15,9 +15,27 @@ struct BackupLibraryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            if model.folder == nil || model.records.isEmpty {
+            if let message = model.libraryReadError {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                    HStack(spacing: 8) {
+                        Button("重新读取") { Task { await model.refresh() } }
+                            .buttonStyle(.bordered)
+                            .disabled(model.isLoadingLibrary)
+                        if model.isLoadingLibrary {
+                            ProgressView().controlSize(.small).accessibilityLabel("正在读取备份库")
+                        }
+                    }
+                }
+                .backupPanel()
+            }
+            if model.records.isEmpty && model.folder != nil && model.isLoadingLibrary && model.libraryReadError == nil {
+                ProgressView("正在读取备份库…")
+                    .frame(maxWidth: .infinity, minHeight: 230)
+                    .backupPanel()
+            } else if model.records.isEmpty && model.libraryReadError == nil {
                 emptyLibrary
-            } else {
+            } else if !model.records.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("已备份的照片")
                         .font(.title3.weight(.semibold))
@@ -127,7 +145,10 @@ struct BackupLibraryView: View {
             } label: {
                 Rectangle().fill(Color.clear)
                     .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                    .overlay { PhotoThumbnail(file: record.fileURL) }
+                    .overlay {
+                        PhotoThumbnail(file: record.fileURL, expectedRevision: record.fileRevision)
+                            .id(record.thumbnailID)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .contentShape(Rectangle())
             }

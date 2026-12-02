@@ -6,6 +6,7 @@ struct BackupLibraryLayout: Sendable {
     let root: URL
     private let device: dev_t
     private let inode: ino_t
+    private let cacheableVolume: Bool
     private static let stagingPrefix = ".pending-"
     private static let metadataLimit = 16 * 1024
     private static let unavailableRoot = BackupError.storage("无法打开备份目录。请重新选择备份位置。")
@@ -17,6 +18,7 @@ struct BackupLibraryLayout: Sendable {
         guard lstat(root.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { throw Self.unavailableRoot }
         device = status.st_dev
         inode = status.st_ino
+        cacheableVolume = BackupFileRevision.supportsCaching(at: root)
     }
 
     func checkRoot() throws {
@@ -83,34 +85,59 @@ struct BackupLibraryLayout: Sendable {
         throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
     }
 
-    func publishedDirectories() throws -> [URL] {
+    func entryNames() throws -> [String] {
         try checkRoot()
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-            .filter { PhotoDescriptor.isDigest($0.lastPathComponent) }
+        return try FileManager.default.contentsOfDirectory(atPath: root.path)
     }
 
-    func record(in directory: URL) throws -> BackupRecord {
-        do {
-            let folder = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard folder.isDirectory == true, folder.isSymbolicLink != true else { throw BackupError.corruptBackup }
-            let metadata = directory.appendingPathComponent("metadata.json")
-            let attributes = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else { throw BackupError.corruptBackup }
-            let handle = try FileHandle(forReadingFrom: metadata)
-            defer { try? handle.close() }
-            guard let bytes = try handle.read(upToCount: Self.metadataLimit + 1),
-                  bytes.count <= Self.metadataLimit else { throw BackupError.corruptBackup }
+    func openRoot() throws -> Int32 {
+        let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Self.unavailableRoot }
+        var status = stat()
+        guard fstat(fd, &status) == 0, status.st_dev == device, status.st_ino == inode else {
+            close(fd)
+            throw Self.unavailableRoot
+        }
+        return fd
+    }
 
-            let entry = try JSONDecoder().decode(Metadata.self, from: bytes)
-            guard entry.photo.isValid, entry.photo.digest == directory.lastPathComponent,
-                  PhotoFileFormat(rawValue: entry.fileExtension) != nil else { throw BackupError.corruptBackup }
-            let file = directory.appendingPathComponent("photo.\(entry.fileExtension)")
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  let size = values.fileSize, Int64(size) == entry.photo.byteCount else {
+    func record(for digest: String, in rootFD: Int32, cached: BackupRecord? = nil) throws -> BackupRecord {
+        do {
+            let folder = openat(rootFD, digest, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard folder >= 0 else { throw BackupError.corruptBackup }
+            defer { close(folder) }
+            let fd = openat(folder, "metadata.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw BackupError.corruptBackup }
+            defer { close(fd) }
+            var metadata = stat()
+            guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+                  metadata.st_size <= Self.metadataLimit else { throw BackupError.corruptBackup }
+            let revision = BackupFileRevision(metadata)
+            let reusableMetadata = cacheableVolume && metadata.st_dev == device && revision == cached?.metadataRevision
+            let photo: PhotoDescriptor
+            let name: String
+            if let cached, reusableMetadata {
+                photo = cached.photo
+                name = cached.fileURL.lastPathComponent
+            } else {
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+                guard let bytes = try handle.read(upToCount: Self.metadataLimit + 1),
+                      bytes.count <= Self.metadataLimit else { throw BackupError.corruptBackup }
+                let entry = try JSONDecoder().decode(Metadata.self, from: bytes)
+                guard entry.photo.isValid, entry.photo.digest == digest,
+                      PhotoFileFormat(rawValue: entry.fileExtension) != nil else { throw BackupError.corruptBackup }
+                photo = entry.photo
+                name = "photo.\(entry.fileExtension)"
+            }
+            var file = stat()
+            guard fstatat(folder, name, &file, AT_SYMLINK_NOFOLLOW) == 0,
+                  file.st_mode & S_IFMT == S_IFREG, file.st_size == photo.byteCount else {
                 throw BackupError.corruptBackup
             }
-            return BackupRecord(photo: entry.photo, fileURL: file)
+            let fileRevision = BackupFileRevision(file)
+            if let cached, reusableMetadata, file.st_dev == device, fileRevision == cached.fileRevision { return cached }
+            return BackupRecord(photo: photo, fileURL: directory(for: digest).appendingPathComponent(name),
+                                metadataRevision: revision, fileRevision: fileRevision, thumbnailID: UUID())
         } catch {
             throw BackupError.corruptBackup
         }
@@ -128,15 +155,13 @@ struct BackupLibraryLayout: Sendable {
 
     private func removeAbandonedStages() {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey]
-        guard let folders = try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: Array(keys)
-        ) else { return }
+        guard let names = try? entryNames() else { return }
         let cutoff = Date(timeIntervalSinceNow: -60)
-        for folder in folders {
-            let name = folder.lastPathComponent
+        for name in names {
             guard name.hasPrefix(Self.stagingPrefix),
-                  UUID(uuidString: String(name.dropFirst(Self.stagingPrefix.count))) != nil,
-                  let attributes = try? folder.resourceValues(forKeys: keys),
+                  UUID(uuidString: String(name.dropFirst(Self.stagingPrefix.count))) != nil else { continue }
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            guard let attributes = try? folder.resourceValues(forKeys: keys),
                   let date = attributes.contentModificationDate, date < cutoff,
                   let lock = Self.lockStage(folder) else { continue }
             // Protect the short window between directory creation and taking the lock.

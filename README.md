@@ -76,4 +76,5 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | [工程约束](AGENTS.md) | 产品边界、模块约束和每次改动的验证要求 |
 | [语言审计](docs/audits/2026-12-01-language-audit.md) | 当前实现差异、证据位置与验证结果 |
 | [代码与架构审查](docs/audits/2026-12-01-code-architecture-audit.md) | 本轮发现、已修复的边界问题及跨模块重试验证 |
+| [性能与使用体验实测](docs/audits/2026-12-02-performance-and-ux.md) | 大照片收发峰值内存、重复备份、图库读取和双端选片体验 |
 | [本地实测记录](docs/audits/2026-12-01-local-acceptance.md) | 本机原生应用、双向传输、中断重试与接收文件的实际核对结果 |

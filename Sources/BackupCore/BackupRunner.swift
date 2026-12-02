@@ -30,7 +30,7 @@ public struct BackupRunner: Sendable {
                     break
                 }
                 let message = (error as? BackupError)?.errorDescription ?? "无法备份此照片，请重试。"
-                progress.failures.append(message)
+                progress.recordFailure(message)
             }
             await onProgress(progress)
         }

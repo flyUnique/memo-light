@@ -3,6 +3,7 @@ import BackupCore
 @testable import BackupLAN
 import BackupSources
 import BackupStorage
+import Darwin
 import Foundation
 import Testing
 
@@ -41,6 +42,44 @@ struct BackupReplayTests {
     @Test(arguments: Connection.allCases)
     func eitherDeviceCanSendOnTheSamePairing(connection: Connection) async throws {
         try await verifyRoundTrip(sessions: connection.connect())
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_BENCHMARK_PHOTO"] != nil))
+    func benchmarkLargePhotoOverLoopback() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["MEMOLIGHT_BENCHMARK_PHOTO"])
+        let file = URL(fileURLWithPath: path)
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            throw BackupError.sourceUnavailable
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let macLibrary = try FileBackupRepository(root: root.appendingPathComponent("Mac"))
+        let phoneLibrary = try FileBackupRepository(root: root.appendingPathComponent("iPhone"))
+        let (mac, phone) = try await Connection.local.connect()
+        do {
+            async let macApproval: Void = mac.approve(receiver: macLibrary, onBatchOffer: { $0 == 1 })
+            try await phone.approve(receiver: phoneLibrary, onBatchOffer: { $0 == 1 })
+            try await macApproval
+            for (phase, sender, expectedStored) in [("forward", mac, 1), ("reverse", phone, 1), ("replay", mac, 0)] {
+                let duration = try await ContinuousClock().measure {
+                    let progress = try await transfer(files: [file], from: sender)
+                    try #require(!progress.interrupted && progress.failures.isEmpty && progress.pending == 0)
+                    try #require(progress.stored == expectedStored && progress.skipped == 1 - expectedStored)
+                }
+                var usage = rusage()
+                try #require(getrusage(RUSAGE_SELF, &usage) == 0)
+                print("Loopback \(phase) bytes=\(size) elapsed=\(duration) processPeakRSSBytes=\(usage.ru_maxrss)")
+            }
+            let macInventory = try await macLibrary.list()
+            let phoneInventory = try await phoneLibrary.list()
+            #expect(macInventory.unreadableCount == 0 && phoneInventory.unreadableCount == 0)
+            #expect(macInventory.records.count == 1 && phoneInventory.records.count == 1)
+            #expect(macInventory.records.first?.photo == phoneInventory.records.first?.photo)
+        } catch {
+            await mac.disconnect()
+            throw error
+        }
+        await mac.disconnect()
     }
 
     private struct TestRelay {

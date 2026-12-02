@@ -3,14 +3,20 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct PairingCodeImage: View {
-    let payload: String?
+    struct Rendered: Sendable {
+        let payload: String
+        let image: CGImage?
+    }
+
+    let rendered: Rendered?
+    let isWaitingForImage: Bool
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let codeSide = 160
         return ZStack {
-            if let payload {
-                if let image = pairingImage(payload) {
+            if let rendered {
+                if let image = rendered.image {
                     // Keep each QR module aligned to physical pixels, including denser relay invitations.
                     let modules = CGFloat(image.width)
                     let pixelsPerModule = max(1, floor(CGFloat(codeSide) * displayScale / modules))
@@ -26,6 +32,8 @@ struct PairingCodeImage: View {
                         .font(.callout)
                         .foregroundStyle(.black)
                 }
+            } else if isWaitingForImage {
+                ProgressView().controlSize(.small).accessibilityLabel("正在生成二维码")
             }
         }
         .frame(width: CGFloat(codeSide), height: CGFloat(codeSide))
@@ -34,11 +42,16 @@ struct PairingCodeImage: View {
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.black.opacity(0.07)) }
     }
 
-    private func pairingImage(_ code: String) -> CGImage? {
+    private nonisolated static let context = CIContext()
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    nonisolated static func render(_ code: String) async -> Rendered {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(code.utf8)
-        guard let output = filter.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
+        let image = filter.outputImage.flatMap { context.createCGImage($0, from: $0.extent) }
+        return Rendered(payload: code, image: image)
     }
 }
 #endif
