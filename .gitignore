@@ -25,3 +25,17 @@ xcuserdata/
 /android/**/build/
 *.jks
 *.keystore
+
+# HarmonyOS tools, generated assets, build products and signing
+/harmonyos/.hvigor/
+/harmonyos/.idea/
+/harmonyos/.preview/
+/harmonyos/local.properties
+/harmonyos/**/.cxx/
+/harmonyos/**/oh_modules/
+/harmonyos/**/build/
+/harmonyos/entry/src/main/resources/rawfile/UserGuide/
+/harmonyos/entry/src/main/resources/base/media/app_icon.png
+*.hap
+*.hsp
+*.p7b

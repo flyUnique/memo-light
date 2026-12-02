@@ -1,0 +1,8 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "手机备份、备份库和图文指南",
+  "dependencies": {
+    "libmemolight_tls.so": "file:./src/main/cpp/types/libmemolight_tls"
+  }
+}

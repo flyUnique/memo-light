@@ -58,6 +58,10 @@
 
 Android 模块按 [Kotlin 开发规范](kotlin-guidelines.md)编写。
 
+## ArkTS
+
+原生鸿蒙以 API 12 的 ArkTS 编译器为准。ArkUI 的可变输入使用响应式属性。列表中的设备状态经可观察对象传入，重新配对时用新的连接标识。Kit 适配声明明确类型和资源所有权。共享协议使用可在 Node 中运行的 TypeScript，并维持相同的错误分类。 [鸿蒙开发说明](harmonyos-client.md)
+
 ## 浏览器原型
 
 - HTML `lang` 使用 `zh-CN`。HTML、CSS 和 JavaScript 用两空格缩进。JavaScript 用英语 `lowerCamelCase`，长状态判断命名后再复用。

@@ -1,0 +1,57 @@
+# 原生鸿蒙客户端
+
+工程位于 `harmonyos/`。使用 ArkTS、ArkUI 和 Stage 模型，最低兼容 HarmonyOS 5.0.0（API 12），目标设备为手机和平板。 [HarmonyOS 5.0 发布说明](https://developer.huawei.com/consumer/en/doc/harmonyos-releases-V5/overview-V5/) · [Stage 工程](https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V5/start-with-ets-stage-V5)
+
+## 功能与渠道
+
+两端确认配对后均可选片发送，每批由接收设备确认。在「已配对设备」中可以继续添加设备，选片一次并逐台查看进度、结果和重试。本地库可预览及使用系统文件选择器导出照片。
+
+| 能力 | HarmonyOS 5（最低 API 12） | HarmonyOS 6.0（API 20）及更新版本 |
+| --- | --- | --- |
+| 局域网 | 扫码、粘贴或 BLE 发现后加入。通过 mDNS 匹配本次服务，建立证书固定的 TLS 1.3 会话。 | 可创建和加入。创建端临时发布 mDNS，可选择用 BLE 广播附近局域网邀请。 |
+| Tailscale | 加入 v2 邀请，按其中的 Tailnet IPv4 或 IPv6 地址直接连接。 | 可创建和加入。创建端监听保存的本机虚拟地址。完整的 `.ts.net` 名称先解析并核对为 Tailnet 地址。两端均需已有可互访的路由。 |
+| 公网中继 | 可创建和加入。创建端在「设置」保存服务器、TLS 端口和中继访问密钥。 | 沿用相同方式。 |
+| 蓝牙传输 | BLE 用于发现附近局域网邀请。 | 两端支持 LE L2CAP 时可创建和加入蓝牙邀请。 |
+| 扫码与 NFC | 通过华为 Scan Kit 扫描二维码，保留完整配对码粘贴入口。具有 NFC 能力的设备可在应用前台读取标签进入附近发现，并向空白可写 NDEF 标签写入固定标记。 | 沿用相同入口。 |
+
+创建局域网和 Tailscale 邀请需要 API 20 的 TLS 服务端关闭接口，以便取消、过期或成功接入后释放临时监听。蓝牙传输检查 API 20 的 LE L2CAP 和 PSM 能力。系统或硬件不具备所选能力时，在当前配对卡提示可用方式。 [Network Kit API 变更](https://developer.huawei.com/consumer/en/doc/harmonyos-releases/js-apidiff-networkkit-6003/) · [蓝牙 Socket](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-bluetooth-socket/) · [Scan Kit 系统扫码](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/scan-scanbarcode-api/) · [NFC 前台读写](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/nfc-tag-access-guide/)
+
+## 模块与数据边界
+
+| 目录 | 职责 |
+| --- | --- |
+| `protocol/` | 纯 TypeScript 的邀请、帧边界、配对和批次状态。使用与 Swift、Kotlin 共用的测试夹具。 |
+| `network/` | ArkTS mDNS、本地设备身份、TLS 监听和通道适配。中继外层用系统 CA 校验证书链，再检查配置的域名或 IP 与叶证书 SAN。端到端会话仍固定设备证书 SHA-256 指纹，邀请凭证只进入通过设备校验的通道。 |
+| `cpp/` | OpenSSL 3.5 LTS 的 N-API 封装。内存 BIO 限制密文缓冲。加入端在握手中核对叶证书指纹，之后才开放应用数据读写。 [OpenSSL 官方发布](https://www.openssl-library.org/source/) |
+| `nearby/` | 临时 BLE 广播与 GATT 邀请、LE L2CAP 字节流和 NFC 前台读写。GATT 邀请只提供本次 UUID、指纹、到期时间和端口。NFC 标签固定写入 `memolight-nearby:1`，保留已有标签内容。 |
+| `storage/` | 系统相册授权、限长读取、SHA-256 和 JPEG／PNG／HEIC 校验。保存到沙盒备份库，用同卷的暂存目录发布原件与元数据。提交锁覆盖已存在检查与发布，任何旧文件异常均保留旧文件。 |
+| `backup/` 与 `pages/` | 组合配对渠道、工作台状态和设备批次。提供「备份」「备份库」「设置」「使用指南」。独立保存各设备结果，所有目标读完或退出后释放共享原件快照。 |
+
+鸿蒙的蓝牙和公网中继均使用原生 OpenSSL 内存 BIO。创建端和加入端直接在 LE L2CAP 或中继密文字节流上建立设备 TLS 1.3 会话。因此 HarmonyOS 5 可以通过公网中继创建和加入邀请。进入后台撤销尚待接入的局域网及蓝牙邀请并停止附近发现。远程邀请可在原有效期内短暂切换应用分享。配对和收发都在前台操作。
+
+通过「设置」独立保存各渠道参数。中继访问密钥存入应用的加密关系数据库，修改服务器或端口后须提供对应凭证。长期设备证书和私钥保留在应用沙盒的专用目录，已损坏的身份文件保留并报告错误。协议错误映射为稳定中文提示。配对码、沙盒路径及照片 URI 保留在各自边界内。图片按系统选片授权读取，本机库的 SHA-256 以正式提交的原件为准。 [PhotoViewPicker](https://developer.huawei.com/consumer/en/doc/harmonyos-references-V5/js-apis-photoaccesshelper-V5/) · [Socket](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-socket/)
+
+## 开发与验证
+
+- 原生界面和 Kit 适配用 `.ets`，共享协议和夹具用 TypeScript。明确类型和资源所有权。ArkUI 回调只更新状态，文件和网络通过异步接口处理。保留 API 12 基线，并单独检查 API 20 能力启用与取消时的资源释放。
+- 按创建、加入、两端确认、选片、收发、拒收、断线和重试逐项核对。系统扫码、权限、BLE 广播与发现、LE L2CAP、NFC 实物标签和 Picker 分别在受支持的原生设备上验证。互通测试覆盖真实 TLS、双向收发、拒绝和重发去重。构建产物与本地签名材料留在工作区。
+- 构建使用 DevEco Studio 或官方命令行工具中的 Hvigor、OHPM 和 Native SDK。原生库还需要完整 Perl 和 GNU Make。构建下载固定版本的 OpenSSL 3.5.10，校验归档的 SHA-256，再为 ARM64 和 x86_64 静态链接。可将已下载的同一归档通过环境变量 `MEMOLIGHT_OPENSSL_ARCHIVE` 传给构建。真机安装需要开放平台证书和设备调试描述文件。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/) · [Hvigor 构建](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-command-line-building-app/)
+
+```sh
+node --test harmonyos/tests/*.test.mjs
+harmonyos/tests/interop.sh swift
+harmonyos/tests/interop.sh android
+node harmonyos/tests/check-sdk.mjs "/path/to/sdk/12/ets" --without-scan-kit
+scripts/package-harmonyos.sh --prepare-assets
+scripts/package-harmonyos.sh debug
+```
+
+公开 OpenHarmony SDK 缺少华为 Scan Kit，命令中的 `--without-scan-kit` 仅用于公开 SDK 的检查。完整扫码构建使用华为 HarmonyOS SDK。
+
+### 验证记录
+
+- 自动化测试覆盖共用帧、证书固定、双向备份、同时发起、拒收、失败恢复、共享快照和独立去重。用 SQLite 验证配置重新打开后仍可读取、两个渠道分别保存和中继凭证对应原端点。该测试通过替代关系数据库接口运行，应用加密由设备上的 ArkData 管理。
+- 原生 OpenSSL 在 macOS 主机通过 TLS 1.3 双向传输、错误指纹拒绝和缓冲上限测试，C++ 测试也通过 ASan 和 UBSan。Node 使用主机 N-API 库和实际的 ArkTS 流适配交换并去重照片。另通过运行中的 Python 中继建立双层 TLS，核对错误 CA 或域名时不发送中继凭证，并验证中继在正确票据下双向转发。
+- macOS Swift 和 Android Kotlin/JVM 分别作为邀请端，同运行于 Node 的鸿蒙协议客户端建立证书固定的 TLS 1.3 会话。验证拒收后继续双向备份，接收字节相同，改名重复发送时只留一份。Mac 和 iOS scheme 本机构建通过。
+- 使用公开 OpenHarmony 5.0.0.71 SDK 和 Hvigor 6.26.22，在 Linux x86_64 容器编译并生成未签名验证 HAP。临时验证配置使用 OpenHarmony 的 `default` 设备类型并关闭扫码入口，归档包含 ARM64、x86_64 原生库、ArkTS 字节码和图文指南。 [OpenHarmony 5.0.0 SDK](https://repo.huaweicloud.com/openharmony/os/5.0.0-Release/)
+- 待真机验收的路径包括签名安装、Scan Kit、系统选片与导出、局域网 mDNS、Tailnet、公网接入、LE L2CAP 及 NFC 实物标签。商业打包需要华为 HarmonyOS SDK 和签名材料。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/)

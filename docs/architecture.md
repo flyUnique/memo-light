@@ -1,6 +1,6 @@
 # 光影拾记架构
 
-Mac、iPhone 和 Android 使用同一份备份流程。Mac 从 Finder 读取原件，手机使用各自平台的相册入口。[参考架构与重构决策](architecture-comparison.md)
+Mac、iPhone、Android 和鸿蒙使用同一备份流程与会话协议。Mac 从 Finder 读取原件，手机使用各自平台的相册入口。 [参考架构与重构决策](architecture-comparison.md)
 
 ## 模块与依赖
 
@@ -31,9 +31,13 @@ flowchart TD
 
 `android/app` 依赖 `android/protocol`。应用模块用 Compose 和 ViewModel 管理页面与用户操作，接入系统选片、局域网发现和文件授权。协议模块在 Kotlin/JVM 上运行，负责邀请、设备 TLS、帧和批次状态，通过 `BackupLibrary` 和照片快照边界访问平台文件。两端共享的是线上协议和测试夹具。Android 分别管理自己的应用专用备份目录和导出授权。 [Android 客户端架构与进度](android-client.md)
 
+### 鸿蒙模块
+
+`harmonyos/entry` 使用 Stage 和 ArkUI。纯 TypeScript 协议层沿用 v3 帧与邀请夹具。ArkTS 平台适配提供 mDNS、证书固定的 TLS、华为 Scan Kit、BLE 发现和前台 NFC 标签读写。相册、文件、图片解码和导出权限留在平台边界。HarmonyOS 5 支持创建和加入公网中继邀请，以及加入局域网和 Tailscale。HarmonyOS 6.0（API 20）及更新版本还可创建局域网和 Tailscale 邀请，并通过 LE L2CAP 配对和传输。 [鸿蒙架构与开发约束](harmonyos-client.md)
+
 ## 配对与批次生命周期
 
-配对协议按邀请端与加入端的角色工作。Mac、iPhone 和 Android 都可创建临时邀请。手机之间支持局域网、Tailscale、公网中继和蓝牙。会话握手未定义设备类型字段，逐批收发由本次发起方和接收方决定。[Android 客户端架构](android-client.md)
+配对协议按邀请端与加入端的角色工作。Mac、iPhone、Android 和具有所需系统能力的鸿蒙设备都可创建临时邀请。会话握手未定义设备类型字段，逐批收发由本次发起方和接收方决定。 [Android 客户端架构](android-client.md) · [鸿蒙功能与渠道](harmonyos-client.md#功能与渠道)
 
 1. 创建端使用本次所选渠道与已保存的对应参数开启临时邀请。加入端扫码、粘贴或发现附近邀请，按照指定渠道发起握手。创建端在设备 TLS 握手时充当服务端。任一端都可通过已建立的连接发起备份。
 2. 加入端建立 TLS 1.3 连接，校验证书的 SHA-256 指纹后，在加密连接内提交二维码中的 32 字节随机凭证。创建端验证凭证、协议版本和有效期后消耗凭证并停止监听。配对码有效期为 120 秒，持有码即可尝试配对，两端仍需手动确认配对。
@@ -53,12 +57,12 @@ flowchart TD
 
 | 渠道 | 定位与建连 | 所需条件 |
 | --- | --- | --- |
-| 局域网 | 创建端发布临时 Bonjour／NSD 服务 `_memolight._tcp`，加入端根据会话标识连接。Apple 监听与连接启用点对点 Wi-Fi，Android 还可创建本地热点供 Mac 加入 | 同一局域网内可发现服务。Apple 设备可在附近使用点对点 Wi-Fi，Android 可开启本地热点 |
+| 局域网 | 创建端发布临时 Bonjour／NSD／mDNS 服务 `_memolight._tcp`，加入端根据会话标识连接 | 同一局域网内可发现服务。Apple 设备可在附近使用点对点 Wi-Fi，Android 可开启本地热点 |
 | Tailscale | 创建端验证 Tailscale 地址，监听端口随地址写入邀请。iOS 支持 VPN 用户态转发到应用回环监听 | 双端 Tailscale 可互访，访问策略允许加入端连接本次 TCP 端口 |
-| 公网中继 | 双端各通过验证服务证书的 TLS 连接访问同一中继。两侧回环端点承载设备间的 TLS 1.3 会话，原有指纹校验和配对协议在其中运行 | 已部署中继、创建端持有中继访问密钥、两端均在线 |
-| 蓝牙 | 创建端发布 BLE 服务和动态 L2CAP 端口。两侧本机桥接把同一套设备 TLS 会话装进 L2CAP 字节流 | 两台设备在蓝牙范围内，系统和硬件支持 BLE 发布及连接 |
+| 公网中继 | 双端各通过验证服务证书的 TLS 连接访问同一中继。中继转发设备间的 TLS 1.3 密文，原有指纹校验和配对协议在隧道中运行 | 已部署中继、创建端持有中继访问密钥、两端均在线 |
+| 蓝牙 | 创建端发布 BLE 服务及动态 LE L2CAP PSM，设备 TLS 会话在 L2CAP 字节流中传输 | 两台设备在蓝牙范围内，系统和硬件支持 BLE 发现及 LE L2CAP 连接 |
 
-`BackupAccessRoute` 负责 Apple 端的渠道与输入边界。`LANHost` 创建邀请，`LANSession.connect` 据此建立连接。`RelayTunnel` 管理中继通道的收发和释放，设备会话接管已配对的通道。Android 的 `LanHost` 和 `LanConnection` 对应这两个角色，平台层提供 TLS 证书身份、NSD 发布和 BLE 字节桥。切换渠道时，待发送的旧邀请和监听会撤销，已建立的会话继续使用自己的渠道。两部手机间的远程邀请可在有效期内短暂离开应用分享，发送和确认在应用前台完成。
+`BackupAccessRoute` 负责 Apple 端的渠道与输入边界。`LANHost` 创建邀请，`LANSession.connect` 据此建立连接。`RelayTunnel` 管理中继通道的收发和释放，设备会话接管已配对的通道。Android 的 `LanHost` 和 `LanConnection` 对应这两个角色，平台层提供 TLS 证书身份、NSD 发布和 BLE 字节桥。鸿蒙的 `ChannelHost` 管理临时邀请及其监听，配对工作台将经验证的通道交给双向会话。鸿蒙中继的外层 TLS 使用系统 CA 验证证书链，并核对服务证书 SAN 与原始中继地址。切换渠道时，结束仍在等待的旧邀请和监听，已建立的会话继续使用自己的渠道。手机的远程邀请可在有效期内短暂离开应用分享，发送和确认在应用前台完成。
 
 附近 Wi-Fi 传输复用局域网 v1 邀请和 v3 会话协议。Apple 端为 Bonjour 监听和服务连接设置 `NWParameters.includePeerToPeer`。Android 端由系统创建仅供本地通信的 Wi-Fi 热点，另一台设备加入后使用正常局域网邀请和服务发现。热点租约独立于备份会话，重新生成配对码时可以继续使用同一热点。
 
@@ -68,7 +72,7 @@ flowchart TD
 
 工作台与手机用会话 UUID 前六位大写十六进制字符显示临时识别名，例如「设备 8C21F4 · 蓝牙」。广播名可用九字节 `ML<六位字符><L/B>` 提前提供同一提示。iPhone 在缺少提示时按限时 GATT 请求读取旧版和简略广播，选中设备后核对读取的邀请。Android 从 GATT 邀请提取标识和渠道，并可在广播回复中用服务数据发送同一提示。识别名随邀请轮换，身份仍由证书和双端校验码核对。发布失效时，邀请端撤销尚未接入的邀请并显示原因。 [Core Bluetooth 广播](https://developer.apple.com/documentation/corebluetooth/cbperipheralmanager/startadvertising%28_%3A%29)
 
-同时保留原有 v1／v2 二维码与配对码语义。蓝牙传输复用会话帧、逐批授权和备份库。L2CAP 桥的本机 TCP 端点绑定 IPv4 回环，监听端仅接纳当前桥接的源端口，桥接仅转发端到端 TLS 密文。NFC 标签使用 NDEF Text 记录 `memolight-nearby:1`，在手机内读取后打开相同的 BLE 发现列表。用户可以写入空白可写标签，已有光影拾记标记可重复使用。标签中没有设备凭证。
+同时保留原有 v1／v2 二维码与配对码语义。蓝牙传输复用会话帧、逐批授权和备份库。Apple 和 Android 的 L2CAP 桥绑定 IPv4 回环，创建端只接受当前桥的连接来源。鸿蒙创建端和加入端通过原生 OpenSSL 内存 BIO 直接在 LE L2CAP 或公网中继的密文字节流上建立设备 TLS。NFC 标签使用 NDEF Text 记录 `memolight-nearby:1`，在手机内读取后打开同一个 BLE 发现列表。用户可以写入空白可写标签，已有光影拾记标记可重复使用。标签只保存公开的发现标记。
 
 中继的创建密钥只用于邀请端向中继注册。房间加入票据与设备配对凭证分别随机生成，创建端注册时提交加入票据的摘要，连接端加入时提交票据。设备配对凭证在隧道内完成指纹校验后才传给邀请端。中继能看到访问 IP、会话时长与流量，服务仅在内存中匹配一对连接并转发密文。部署、资源上限和密钥配置见[中继运维说明](../Relay/README.md)。
 

@@ -1,8 +1,8 @@
 # 光影拾记
 
-在 Mac、iPhone 和 Android 之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 Mac、iPhone、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
-第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以点 iPhone 底部的「使用指南」。正文和配图都能在应用内离线查看。[在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
+第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以点手机底部的「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
 ## 界面与交互原型
 
@@ -14,7 +14,13 @@ Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任�
 
 ## 两部手机互传
 
-在一部 iPhone 或 Android 手机的「备份」页点「创建配对邀请」，按本次需要选择渠道。另一部手机可扫码、粘贴配对码或查找附近设备。两端确认后均可发起备份。使用 Tailscale 时填写创建端自己的地址，使用公网中继时在创建端保存服务器和访问密钥。NFC 标签打开附近发现列表。[手机互传图文步骤](docs/user-guide.md#两部手机互传)
+在一部支持创建邀请的手机上打开「备份」页的「创建配对邀请」，选择本次渠道。另一部手机可扫码、粘贴配对码或查找附近设备。两端确认后均可发起备份。使用 Tailscale 时填写创建端自己的地址，使用公网中继时在创建端保存服务器和访问密钥。NFC 标签用于打开附近发现列表。 [手机互传图文步骤](docs/user-guide.md#两部手机互传)
+
+## 原生鸿蒙
+
+HarmonyOS 5.0（API 12）起可创建和加入公网中继邀请，扫码或粘贴配对码加入局域网和 Tailscale，也可通过 BLE 发现加入附近局域网邀请。HarmonyOS 6.0（API 20）及更新版本还可创建局域网和 Tailscale 邀请，并通过 LE L2CAP 进行蓝牙配对和传输。具有 NFC 能力的手机可在应用前台读取标签打开附近列表，也可写入空白可写标签。 [鸿蒙使用步骤](docs/user-guide.md#在鸿蒙手机上备份)
+
+配对后两端均可选片和发送，接收端逐批确认。在鸿蒙「备份库」可以预览和导出。打包使用 `scripts/package-harmonyos.sh`，真机安装需配置鸿蒙调试签名。 [鸿蒙架构、构建与验证](docs/harmonyos-client.md)
 
 ## 向多台设备备份
 
@@ -81,6 +87,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | [品牌手册](docs/brand.md) | 「光影拾记」的名字、时光与记忆的故事、传播文案和摄影选图 |
 | [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
 | [Android 客户端](docs/android-client.md) | 渠道接入、跨平台协议和验收记录 |
+| [鸿蒙客户端](docs/harmonyos-client.md) | 系统能力、渠道接入和构建验证 |
 | [Android 开发规范](docs/android-development.md) · [Kotlin 规范](docs/kotlin-guidelines.md) | 模块约束、验证和官方样例 |
 | [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与光影拾记的设计取舍 |
 | [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |

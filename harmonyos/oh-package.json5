@@ -1,0 +1,7 @@
+{
+  "name": "memolight-harmonyos",
+  "modelVersion": "5.0.0",
+  "version": "1.0.0",
+  "description": "光影拾记原生鸿蒙客户端",
+  "dependencies": {}
+}

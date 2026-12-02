@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "module_description", "value": "在设备之间备份照片" },
+    { "name": "bluetooth_permission", "value": "查找附近设备并在配对后通过蓝牙备份所选照片。" }
+  ]
+}

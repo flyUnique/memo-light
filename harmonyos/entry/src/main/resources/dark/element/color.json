@@ -1,0 +1,11 @@
+{
+  "color": [
+    { "name": "canvas", "value": "#171825" },
+    { "name": "panel", "value": "#222436" },
+    { "name": "ink", "value": "#F3F1FF" },
+    { "name": "muted", "value": "#B5B4CC" },
+    { "name": "accent", "value": "#6654DA" },
+    { "name": "accent_text", "value": "#FFFFFF" },
+    { "name": "outline", "value": "#393B52" }
+  ]
+}

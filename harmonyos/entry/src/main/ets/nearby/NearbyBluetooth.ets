@@ -1,0 +1,544 @@
+import type { BusinessError } from '@kit.BasicServicesKit';
+import { access, ble, constant, socket } from '@kit.ConnectivityKit';
+import type { ByteChannel } from '../protocol/Wire';
+import { BufferedByteChannel } from '../network/BufferedByteChannel';
+import { advertisementHint, encodeHint, inspectPublicOffer, MAX_OFFER_BYTES,
+  NEARBY_CHARACTERISTIC, NEARBY_SERVICE } from './NearbyData';
+
+const SCAN_MS = 15_000;
+const OFFER_READ_MS = 12_000;
+const SOCKET_OPEN_MS = 15_000;
+const MAX_DEVICES = 32;
+const CO_C_MAX_PAYLOAD = 65_535;
+// Older LE sockets do not expose the negotiated MTU. The LE minimum is safe for either peer.
+const CO_C_MIN_MTU = 23;
+const NO_FAILURE = (_error: Error): void => {};
+
+export interface NearbyDevice {
+  id: string;
+  hint?: string;
+}
+
+export interface NearbyPublication {
+  /** Stops advertising and listening. Delivered byte channels are owned by their consumer. */
+  close(): void;
+}
+
+interface SocketKinds {
+  SPP_L2CAP_BLE?: number;
+}
+
+interface LeSocketFeatures {
+  SppType: SocketKinds;
+  getL2capPsm?: (server: number) => number;
+  sppReadAsync(client: number): Promise<ArrayBuffer>;
+  sppWriteAsync(client: number, bytes: ArrayBuffer): Promise<void>;
+  getMaxTransmitDataSize?: (client: number) => number;
+}
+
+interface LeSocketOptions {
+  uuid: string;
+  secure: boolean;
+  type: socket.SppType;
+  psm?: number;
+}
+
+type SocketCallback = (error: BusinessError, handle: number) => void;
+const leSocket = socket as Object as LeSocketFeatures;
+
+export function nearbyBluetoothAvailable(): boolean {
+  return typeof ble.startBLEScan === 'function' && typeof ble.createGattClientDevice === 'function';
+}
+
+export function bluetoothTransportAvailable(): boolean {
+  return leSocket.SppType?.SPP_L2CAP_BLE === 2 && typeof leSocket.getL2capPsm === 'function' &&
+    typeof leSocket.sppReadAsync === 'function' && typeof leSocket.sppWriteAsync === 'function';
+}
+
+function errorFor(error: BusinessError, fallback: string): Error {
+  switch (error.code) {
+    case 201: return new Error('请在系统设置中允许光影拾记使用蓝牙。');
+    case 801: return new Error('此设备不支持此蓝牙操作，请使用其他配对方式。');
+    case 2900003: return new Error('请打开蓝牙后重试。');
+    default: return new Error(fallback);
+  }
+}
+
+function requireRadio(): void {
+  let state: access.BluetoothState;
+  try { state = access.getState(); } catch (error) {
+    throw errorFor(error as BusinessError, '无法使用蓝牙，请检查系统设置。');
+  }
+  if (state !== access.BluetoothState.STATE_ON) throw new Error('请打开蓝牙后重试。');
+}
+
+class OfferRead {
+  private readonly client: ble.GattClientDevice;
+  private readonly device: NearbyDevice;
+  private finished = false;
+  private started = false;
+  private reading = false;
+  private deadline?: number;
+  private mtuDeadline?: number;
+  private resolve?: (data: ArrayBuffer) => void;
+  private reject?: (error: Error) => void;
+
+  constructor(device: NearbyDevice) {
+    this.device = device;
+    this.client = ble.createGattClientDevice(device.id);
+  }
+
+  async run(): Promise<ArrayBuffer> {
+    return await new Promise<ArrayBuffer>((resolve: (data: ArrayBuffer) => void, reject: (error: Error) => void) => {
+      this.resolve = resolve;
+      this.reject = reject;
+      this.deadline = setTimeout(() => this.finish(undefined, new Error('附近配对读取超时，请靠近后重试。')), OFFER_READ_MS);
+      try {
+        this.client.on('BLEConnectionStateChange', this.onState);
+        this.client.on('BLEMtuChange', this.onMtu);
+        this.client.connect();
+      } catch (error) {
+        this.finish(undefined, errorFor(error as BusinessError, '无法读取附近配对邀请，请重试。'));
+      }
+    });
+  }
+
+  close(): void {
+    this.finish(undefined, new Error('已取消附近配对。'));
+  }
+
+  private readonly onState = (state: ble.BLEConnectionChangeState): void => {
+    if (this.finished || state.deviceId !== this.device.id) return;
+    if (state.state === constant.ProfileConnectionState.STATE_DISCONNECTED) {
+      this.finish(undefined, new Error('附近设备已断开，请重新查找。'));
+    } else if (state.state === constant.ProfileConnectionState.STATE_CONNECTED && !this.started) {
+      this.started = true;
+      // Allow a larger ATT response when the peer supports it. Older peers can use long reads.
+      this.mtuDeadline = setTimeout(() => this.read(), 500);
+      try { this.client.setBLEMtuSize(185); } catch (_) { this.read(); }
+    }
+  };
+
+  private readonly onMtu = (_mtu: number): void => {
+    if (this.started) this.read();
+  };
+
+  private read(): void {
+    if (this.reading || this.finished) return;
+    this.reading = true;
+    if (this.mtuDeadline !== undefined) clearTimeout(this.mtuDeadline);
+    this.load().catch((error: Error) => this.finish(undefined, error));
+  }
+
+  private async load(): Promise<void> {
+    try {
+      const services = await this.client.getServices();
+      if (this.finished) return;
+      const service = services.find((item: ble.GattService) => item.serviceUuid.toLowerCase() === NEARBY_SERVICE);
+      const characteristic = service?.characteristics.find((item: ble.BLECharacteristic) =>
+        item.characteristicUuid.toLowerCase() === NEARBY_CHARACTERISTIC);
+      if (characteristic === undefined) throw new Error('Missing nearby offer');
+      const value = (await this.client.readCharacteristicValue(characteristic)).characteristicValue;
+      const parsed = inspectPublicOffer(value);
+      if (parsed === undefined || parsed.expiresAt * 1000 <= Date.now() ||
+        (this.device.hint !== undefined && this.device.hint !== parsed.hint)) {
+        throw new Error('Invalid or stale nearby offer');
+      }
+      this.finish(value);
+    } catch (_) {
+      this.finish(undefined, new Error('附近配对邀请已失效或无法读取，请重新查找。'));
+    }
+  }
+
+  private finish(data?: ArrayBuffer, error?: Error): void {
+    if (this.finished) return;
+    this.finished = true;
+    if (this.deadline !== undefined) clearTimeout(this.deadline);
+    if (this.mtuDeadline !== undefined) clearTimeout(this.mtuDeadline);
+    try { this.client.off('BLEConnectionStateChange', this.onState); } catch (_) { /* Already detached. */ }
+    try { this.client.off('BLEMtuChange', this.onMtu); } catch (_) { /* Already detached. */ }
+    try { this.client.disconnect(); } catch (_) { /* Already disconnected. */ }
+    try { this.client.close(); } catch (_) { /* Already closed. */ }
+    if (data === undefined) this.reject?.(error ?? new Error('无法读取附近配对邀请。'));
+    else this.resolve?.(data);
+  }
+}
+
+export class NearbyDiscovery {
+  private readonly found = new Map<string, string>();
+  private readonly onDevice: (device: NearbyDevice) => void;
+  private readonly onFailure: (error: Error) => void;
+  private scanning = false;
+  private closed = false;
+  private timer?: number;
+  private reader?: OfferRead;
+
+  constructor(onDevice: (device: NearbyDevice) => void, onFailure: (error: Error) => void) {
+    this.onDevice = onDevice;
+    this.onFailure = onFailure;
+  }
+
+  start(): void {
+    if (this.closed || this.scanning || this.reader !== undefined) return;
+    requireRadio();
+    this.found.clear();
+    this.scanning = true;
+    try {
+      ble.on('BLEDeviceFind', this.onScan);
+      access.on('stateChange', this.onState);
+      const filter: ble.ScanFilter = { serviceUuid: NEARBY_SERVICE };
+      ble.startBLEScan([filter]);
+      this.timer = setTimeout(() => {
+        this.stop();
+        if (this.found.size === 0) this.onFailure(new Error('暂未发现附近设备，请确认另一端已开启附近配对。'));
+      }, SCAN_MS);
+    } catch (error) {
+      this.stop();
+      throw errorFor(error as BusinessError, '无法查找附近设备，请检查蓝牙。');
+    }
+  }
+
+  stop(): void {
+    if (!this.scanning) return;
+    this.scanning = false;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    try { ble.off('BLEDeviceFind', this.onScan); } catch (_) { /* Scan already ended. */ }
+    try { access.off('stateChange', this.onState); } catch (_) { /* Scan already ended. */ }
+    try { ble.stopBLEScan(); } catch (_) { /* Scan already ended. */ }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.stop();
+    this.reader?.close();
+    this.reader = undefined;
+    this.found.clear();
+  }
+
+  async readOffer(device: NearbyDevice): Promise<ArrayBuffer> {
+    if (this.closed || this.reader !== undefined || !this.found.has(device.id)) {
+      throw new Error('请重新查找附近设备。');
+    }
+    this.stop();
+    let reader: OfferRead;
+    try {
+      reader = new OfferRead(device);
+    } catch (error) {
+      throw errorFor(error as BusinessError, '无法读取附近配对邀请，请重试。');
+    }
+    this.reader = reader;
+    try { return await reader.run(); } finally {
+      if (this.reader === reader) this.reader = undefined;
+    }
+  }
+
+  private readonly onScan = (results: ble.ScanResult[]): void => {
+    if (!this.scanning) return;
+    for (const result of results) {
+      if (!result.connectable || result.deviceId.length === 0) continue;
+      const hint = advertisementHint(result.data, result.deviceName);
+      const previous = this.found.get(result.deviceId);
+      if (previous !== undefined && (hint === undefined || hint === previous)) continue;
+      if (previous === undefined && this.found.size >= MAX_DEVICES) continue;
+      this.found.set(result.deviceId, hint ?? '');
+      const device: NearbyDevice = { id: result.deviceId, hint };
+      this.onDevice(device);
+    }
+  };
+
+  private readonly onState = (state: access.BluetoothState): void => {
+    if (this.scanning && state !== access.BluetoothState.STATE_ON) {
+      this.stop();
+      this.onFailure(new Error('蓝牙已关闭，请打开后重试。'));
+    }
+  };
+}
+
+export function discover(onDevice: (device: NearbyDevice) => void,
+  onFailure: (error: Error) => void = NO_FAILURE): NearbyDiscovery {
+  const operation = new NearbyDiscovery(onDevice, onFailure);
+  operation.start();
+  return operation;
+}
+
+function closeClient(handle: number): void {
+  try { socket.sppCloseClientSocket(handle); } catch (_) { /* Already closed. */ }
+}
+
+function closeServer(handle: number): void {
+  try { socket.sppCloseServerSocket(handle); } catch (_) { /* Already closed. */ }
+}
+
+async function openSocket(start: (callback: SocketCallback) => void, close: (handle: number) => void,
+  cancelled: () => boolean): Promise<number> {
+  return await new Promise<number>((resolve: (handle: number) => void, reject: (error: Error) => void) => {
+    let waiting = true;
+    const timeout = setTimeout(() => {
+      waiting = false;
+      reject(new Error('蓝牙连接超时，请让设备靠近后重试。'));
+    }, SOCKET_OPEN_MS);
+    try {
+      start((error: BusinessError, handle: number) => {
+        if (!waiting || cancelled()) {
+          if (!error && Number.isInteger(handle) && handle >= 0) close(handle);
+          if (waiting) {
+            waiting = false;
+            clearTimeout(timeout);
+            reject(new Error('已取消蓝牙配对。'));
+          }
+          return;
+        }
+        waiting = false;
+        clearTimeout(timeout);
+        if (error) reject(errorFor(error, '无法建立蓝牙连接，请重试。'));
+        else if (!Number.isInteger(handle) || handle < 0) reject(new Error('无法建立蓝牙连接，请重试。'));
+        else resolve(handle);
+      });
+    } catch (error) {
+      waiting = false;
+      clearTimeout(timeout);
+      reject(errorFor(error as BusinessError, '无法建立蓝牙连接，请重试。'));
+    }
+  });
+}
+
+function socketChannel(client: number, onClose: () => void): ByteChannel {
+  if (typeof leSocket.sppWriteAsync !== 'function' || typeof leSocket.sppReadAsync !== 'function') {
+    closeClient(client);
+    throw new Error('此设备不支持蓝牙数据传输。');
+  }
+  let limit = CO_C_MIN_MTU;
+  try {
+    const negotiated = leSocket.getMaxTransmitDataSize?.(client);
+    if (negotiated !== undefined && Number.isInteger(negotiated) && negotiated > 0) {
+      limit = Math.min(negotiated, CO_C_MAX_PAYLOAD, 16 * 1024);
+    }
+  } catch (_) { /* API 20 has no negotiated MTU query. */ }
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    closeClient(client);
+    onClose();
+  };
+  const channel: BufferedByteChannel = new BufferedByteChannel(async (bytes: ArrayBuffer): Promise<void> => {
+    try {
+      for (let start = 0; start < bytes.byteLength; start += limit) {
+        if (!channel.isOpen) throw new Error('蓝牙连接已结束。');
+        await leSocket.sppWriteAsync(client, bytes.slice(start, start + limit));
+      }
+    } catch (_) {
+      channel.close();
+      throw new Error('蓝牙连接已结束。');
+    }
+  }, release);
+  const receive = async (): Promise<void> => {
+    try {
+      // Continuously drain the native receive queue, including during confirmation.
+      while (channel.isOpen) {
+        const bytes: ArrayBuffer = await leSocket.sppReadAsync(client);
+        if (bytes.byteLength === 0) break;
+        if (bytes.byteLength > CO_C_MAX_PAYLOAD) {
+          channel.close();
+          return;
+        }
+        channel.push(bytes);
+      }
+    } catch (_) {
+      // The OS rejects a pending read when the socket disconnects.
+    } finally {
+      channel.end();
+      release();
+    }
+  };
+  receive().catch(() => {});
+  return channel;
+}
+
+export async function connectBluetooth(device: NearbyDevice, psm: number,
+  cancelled: () => boolean = () => false): Promise<ByteChannel> {
+  if (!bluetoothTransportAvailable()) throw new Error('此系统版本不支持蓝牙数据传输，请使用局域网配对。');
+  const type = leSocket.SppType.SPP_L2CAP_BLE;
+  if (type === undefined || !Number.isInteger(psm) || psm < 1 || psm > 255 || cancelled()) {
+    throw new Error('蓝牙配对邀请无效或已取消。');
+  }
+  requireRadio();
+  const options: LeSocketOptions = { uuid: '', secure: false, type: type as socket.SppType, psm };
+  const client = await openSocket((callback: SocketCallback): void => {
+    socket.sppConnect(device.id, options, callback);
+  }, closeClient, cancelled);
+  if (cancelled()) {
+    closeClient(client);
+    throw new Error('已取消蓝牙配对。');
+  }
+  return socketChannel(client, () => {});
+}
+
+class Publication implements NearbyPublication {
+  private readonly onFailure: (error: Error) => void;
+  private gatt?: ble.GattServer;
+  private advertising?: number;
+  private server?: number;
+  private closed = false;
+  private payload?: ArrayBuffer;
+  private timer?: number;
+
+  constructor(onFailure: (error: Error) => void) {
+    this.onFailure = onFailure;
+  }
+
+  async start(payload: ArrayBuffer, psm: number): Promise<void> {
+    const parsed = inspectPublicOffer(payload);
+    if (parsed === undefined || parsed.psm !== psm || parsed.expiresAt * 1000 <= Date.now()) {
+      throw new Error('本次附近配对邀请无效，请重新创建。');
+    }
+    this.payload = payload.slice(0);
+    try {
+      access.on('stateChange', this.onState);
+      ble.on('advertisingStateChange', this.onAdvertising);
+      const gatt = ble.createGattServer();
+      this.gatt = gatt;
+      const characteristic: ble.BLECharacteristic = {
+        serviceUuid: NEARBY_SERVICE, characteristicUuid: NEARBY_CHARACTERISTIC,
+        characteristicValue: new ArrayBuffer(0), descriptors: [], properties: { read: true }
+      };
+      const service: ble.GattService = {
+        serviceUuid: NEARBY_SERVICE, isPrimary: true, characteristics: [characteristic], includeServices: []
+      };
+      gatt.on('characteristicRead', this.onRead);
+      gatt.addService(service);
+      const primary: ble.AdvertiseData = { serviceUuids: [NEARBY_SERVICE], manufactureData: [], serviceData: [] };
+      const response: ble.AdvertiseData = {
+        serviceUuids: [], manufactureData: [], serviceData: [{ serviceUuid: NEARBY_SERVICE, serviceValue: encodeHint(parsed.hint) }]
+      };
+      const advertising = await ble.startAdvertising({
+        advertisingSettings: { interval: 160, connectable: true },
+        advertisingData: primary, advertisingResponse: response
+      });
+      if (this.closed) {
+        ble.stopAdvertising(advertising).catch(() => {});
+        throw new Error('附近配对已取消。');
+      }
+      this.advertising = advertising;
+      this.timer = setTimeout(() => this.fail(new Error('附近配对已过期，请重新开启附近配对。')),
+        Math.min(120_000, Math.max(1, parsed.expiresAt * 1000 - Date.now())));
+    } catch (error) {
+      this.close();
+      throw errorFor(error as BusinessError, '无法发布附近配对邀请，请重试。');
+    }
+  }
+
+  holdServer(server: number): void {
+    this.server = server;
+  }
+
+  accept(onClient: (channel: ByteChannel) => void): void {
+    const server = this.server;
+    if (this.closed || server === undefined) return;
+    try {
+      socket.sppAccept(server, (error: BusinessError, client: number) => {
+        if (this.closed) {
+          if (!error) closeClient(client);
+          return;
+        }
+        if (error || !Number.isInteger(client) || client < 0) {
+          this.fail(error ? errorFor(error, '无法接受蓝牙连接，请重新配对。')
+            : new Error('无法接受蓝牙连接，请重新配对。'));
+          return;
+        }
+        let channel: ByteChannel | undefined;
+        try {
+          channel = socketChannel(client, () => this.accept(onClient));
+          onClient(channel);
+        } catch (_) {
+          this.fail(new Error('无法建立蓝牙数据连接，请重新配对。'));
+          channel?.close();
+        }
+      });
+    } catch (error) {
+      this.fail(errorFor(error as BusinessError, '无法接受蓝牙连接，请重新配对。'));
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.payload = undefined;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    try { access.off('stateChange', this.onState); } catch (_) { /* Already detached. */ }
+    try { ble.off('advertisingStateChange', this.onAdvertising); } catch (_) { /* Already detached. */ }
+    if (this.advertising !== undefined) {
+      try { ble.stopAdvertising(this.advertising).catch(() => {}); } catch (_) { /* Already stopped. */ }
+      this.advertising = undefined;
+    }
+    try { this.gatt?.off('characteristicRead', this.onRead); } catch (_) { /* Already detached. */ }
+    try { this.gatt?.close(); } catch (_) { /* Already closed. */ }
+    this.gatt = undefined;
+    if (this.server !== undefined) closeServer(this.server);
+    this.server = undefined;
+  }
+
+  private fail(error: Error): void {
+    if (this.closed) return;
+    this.close();
+    this.onFailure(error);
+  }
+
+  private readonly onState = (state: access.BluetoothState): void => {
+    if (state !== access.BluetoothState.STATE_ON) this.fail(new Error('蓝牙已关闭，请打开后重新配对。'));
+  };
+
+  private readonly onAdvertising = (state: ble.AdvertisingStateChangeInfo): void => {
+    if (this.advertising === state.advertisingId &&
+      (state.state === ble.AdvertisingState.DISABLED || state.state === ble.AdvertisingState.STOPPED)) {
+      this.fail(new Error('附近配对发布已停止，请重新开启附近配对。'));
+    }
+  };
+
+  private readonly onRead = (request: ble.CharacteristicReadRequest): void => {
+    const payload = this.payload;
+    const valid = payload !== undefined && Math.floor(request.offset) === request.offset && request.offset >= 0 &&
+      request.offset <= payload.byteLength && request.serviceUuid.toLowerCase() === NEARBY_SERVICE &&
+      request.characteristicUuid.toLowerCase() === NEARBY_CHARACTERISTIC;
+    const response: ble.ServerResponse = {
+      deviceId: request.deviceId, transId: request.transId, offset: request.offset, status: valid ? 0 : 7,
+      value: valid && payload !== undefined ? payload.slice(request.offset, MAX_OFFER_BYTES) : new ArrayBuffer(0)
+    };
+    try { this.gatt?.sendResponse(response); } catch (_) { /* Client left before the response. */ }
+  };
+}
+
+export async function startLanOffer(payload: ArrayBuffer, onFailure: (error: Error) => void = NO_FAILURE):
+  Promise<NearbyPublication> {
+  requireRadio();
+  const publication = new Publication(onFailure);
+  await publication.start(payload, 0);
+  return publication;
+}
+
+export async function startBluetoothOffer(makePayload: (psm: number) => ArrayBuffer,
+  onClient: (channel: ByteChannel) => void, onFailure: (error: Error) => void,
+  cancelled: () => boolean = () => false): Promise<NearbyPublication> {
+  if (!bluetoothTransportAvailable()) throw new Error('此系统版本不支持蓝牙数据传输，请使用局域网配对。');
+  requireRadio();
+  const type = leSocket.SppType.SPP_L2CAP_BLE;
+  if (type === undefined || leSocket.getL2capPsm === undefined) throw new Error('此设备不支持蓝牙数据传输。');
+  const options: LeSocketOptions = { uuid: '', secure: false, type: type as socket.SppType };
+  const server = await openSocket((callback: SocketCallback): void => {
+    socket.sppListen('Memolight', options, callback);
+  }, closeServer, cancelled);
+  const publication = new Publication(onFailure);
+  publication.holdServer(server);
+  try {
+    if (cancelled()) throw new Error('已取消蓝牙配对。');
+    const psm: number = leSocket.getL2capPsm(server);
+    if (!Number.isInteger(psm) || psm < 1 || psm > 255) throw new Error('无法分配蓝牙端口，请重试。');
+    await publication.start(makePayload(psm), psm);
+    if (cancelled()) throw new Error('已取消蓝牙配对。');
+    publication.accept(onClient);
+    return publication;
+  } catch (error) {
+    publication.close();
+    throw errorFor(error as BusinessError, '无法开启蓝牙配对，请重试。');
+  }
+}
