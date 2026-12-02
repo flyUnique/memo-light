@@ -76,6 +76,7 @@
     .photo-hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg,#170f2b8c 0%,#170f2b65 34%,transparent 64%); }
     .photo-hero h3 { font-size: clamp(31px,3.5vw,52px); font-weight: 660; line-height: 1.15; }
     .photo-hero p { color: #f1effb; max-width: min(50%,25em); font-size: clamp(14px,1.35vw,17px); margin: 12px 0 24px; text-wrap: pretty; }
+    .pair-slot .photo-hero p { min-height: 2lh; }
     .button, .text-button { min-height: 42px; display: inline-flex; justify-content: center; align-items: center; gap: 9px; padding: 8px 16px; font-size: 14px; line-height: 1.35; font-weight: 600; border-radius: 10px; }
     .button { border: 1px solid transparent; }
     .primary { background: #5749c5; color: white; }
@@ -123,7 +124,6 @@
     .folder-choices { display: grid; gap: 8px; }
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
-    .access-card hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
     .access-options { display: inline-grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
     .access-options button { font-size: 13px; padding: 5px 10px; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; white-space: nowrap; }
@@ -334,23 +334,24 @@
     const folders = { standard: 'Mac 备份文件夹', external: '外置磁盘 / Memolight' };
     const folderLibraries = { standard: new Set(), external: new Set() };
     let folder = null;
-    const preferencesKey = 'memolight-demo-settings-v1';
     const demoKey = 'a6'.repeat(32);
+    const profileFields = { tailscale: ['tailscaleHost'], relay: ['relayHost', 'port', 'accessKey'] };
+    const profileKey = channel => `memolight-demo-${channel}-v1`;
     const savedSettings = { tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
-    let draft;
-    let settingsMessage = '';
-
-    try {
-      const preferences = JSON.parse(localStorage.getItem(preferencesKey));
-      if (preferences && typeof preferences === 'object') {
-        for (const field of ['tailscaleHost', 'relayHost', 'port']) {
-          if (typeof preferences[field] === 'string') savedSettings[field] = preferences[field];
+    const settingsMessages = { tailscale: '', relay: '' };
+    for (const [channel, fields] of Object.entries(profileFields)) {
+      try {
+        const raw = localStorage.getItem(profileKey(channel)) ?? localStorage.getItem('memolight-demo-settings-v1');
+        const preferences = JSON.parse(raw);
+        for (const field of fields) {
+          if (field === 'accessKey') savedSettings.accessKey = preferences?.hasDemoKey === true ? demoKey : '';
+          else if (typeof preferences?.[field] === 'string') savedSettings[field] = preferences[field];
         }
-        if (preferences.hasDemoKey === true) savedSettings.accessKey = demoKey;
+      } catch {
+        // A missing or unreadable profile leaves the other channel usable.
       }
-    } catch {
-      // Keep defaults if settings are unavailable. The photo library is loaded independently.
     }
+    const draft = { ...savedSettings };
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey));
       const records = (ids) => new Set(Array.isArray(ids) ? ids.filter(id => Object.hasOwn(photos, id)) : []);
@@ -385,10 +386,10 @@
     const canChooseFolder = () => state.pairing === 'offline' || needsFolder();
     const announce = (message) => { byId('announcement').textContent = message; };
 
-    function action(label, name, value = '', style = 'primary', graphic = '', disabled = false) {
+    function action(label, name, value = '', style = 'primary', graphic = '', disabled = false, accessibleLabel = '') {
       const glyph = graphic ? icon(graphic) : '';
       const contents = style === 'primary' ? label + glyph : glyph + label;
-      return `<button type="button" class="${style === 'text-button' ? style : 'button ' + style}" data-action="${name}" data-value="${value}"${disabled ? ' disabled' : ''}>${contents}</button>`;
+      return `<button type="button" class="${style === 'text-button' ? style : 'button ' + style}" data-action="${name}" data-value="${value}"${accessibleLabel ? ' aria-label="' + accessibleLabel + '"' : ''}${disabled ? ' disabled' : ''}>${contents}</button>`;
     }
 
     function titleIcon(name) {
@@ -403,31 +404,26 @@
       `).join('');
     }
 
-
-
-    function editSettings() {
-      if (!draft) {
-        draft = { ...savedSettings };
-        settingsMessage = '';
-      }
-      state.tabs.mac = 'settings';
-      state.device = 'mac';
-    }
-
     function settingsPage() {
       const field = (name, label, placeholder, type = 'text', constraints = '') =>
         `<label>${label}<input type="${type}" data-setting="${name}" placeholder="${placeholder}" autocomplete="off" spellcheck="false" ${constraints}></label>`;
+      const profile = (channel, fields, hint = '') => {
+        const label = channels[channel];
+        const saveLabel = channel === 'tailscale' ? '保存 Tailscale' : '保存公网中继';
+        const discardLabel = channel === 'tailscale' ? '放弃 Tailscale 修改' : '放弃公网中继修改';
+        return `<section class="access-card" data-profile="${channel}" aria-labelledby="${channel}-title">
+          <h2 id="${channel}-title" class="card-title">${label}</h2><div class="access-fields">${fields}</div>
+          ${hint ? '<p class="hint">' + hint + '</p>' : ''}
+          <div class="settings-actions">${action(saveLabel, 'save-settings', channel)}
+            ${action('放弃修改', 'discard-settings', channel, 'secondary', '', false, discardLabel)}
+            <p class="hint" role="status"></p></div></section>`;
+      };
       return `<div class="settings-page">
-        <section class="access-card" aria-label="渠道参数"><h2 class="card-title">Tailscale</h2>
-          <div class="access-fields">${field('tailscaleHost', '此 Mac 的 Tailscale 地址', 'mac.demo.ts.net')}</div>
-          <hr><h2 class="card-title">公网中继</h2>
-          <div class="access-fields">${field('relayHost', '中继服务器', 'relay.example.org')}
-            ${field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"')}
-            ${field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'maxlength="64"')}</div>
-          <p class="hint">演示只记录是否已填写密钥。</p>
-          ${state.activeChannel ? '<p class="hint">修改的参数从下一次生成配对码时生效。</p>' : ''}</section>
-        <div class="settings-actions">${action('保存设置', 'save-settings', '', 'primary')}${action('放弃修改', 'discard-settings', '', 'secondary')}
-          <p id="settings-feedback" class="hint" role="status"></p></div>
+        ${state.activeChannel ? '<p class="hint">修改的参数从下一次生成配对码时生效。</p>' : ''}
+        ${profile('tailscale', field('tailscaleHost', '此 Mac 的 Tailscale 地址', 'mac.demo.ts.net'))}
+        ${profile('relay', field('relayHost', '中继服务器', 'relay.example.org')
+          + field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"')
+          + field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'maxlength="64"'), '演示只记录是否已填写密钥。')}
         <section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
           ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', !canChooseFolder())}</div>
           <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section></div>`;
@@ -453,26 +449,21 @@
       return '';
     }
 
-    function settingsValidationMessage() {
-      if (draft.tailscaleHost !== savedSettings.tailscaleHost && draft.tailscaleHost.trim()) {
-        const issue = settingsIssue('tailscale', draft);
-        if (issue) return issue;
-      }
-      const relayChanged = ['relayHost', 'port', 'accessKey'].some(key => draft[key] !== savedSettings[key]);
-      if (relayChanged && (draft.relayHost.trim() || draft.accessKey || !['443', '', savedSettings.port].includes(draft.port))) {
-        return settingsIssue('relay', draft);
-      }
-      return '';
+    function draftIssue(channel) {
+      const empty = channel === 'tailscale' ? !draft.tailscaleHost.trim()
+        : !draft.relayHost.trim() && !draft.accessKey && ['443', '', savedSettings.port].includes(draft.port);
+      return empty ? '' : settingsIssue(channel, draft);
     }
 
     function checkAccessSettings() {
-      const save = document.querySelector('[data-action="save-settings"]');
-      if (!save || !draft) return;
-      const changed = Object.keys(savedSettings).some(key => draft[key] !== savedSettings[key]);
-      document.querySelector('[data-action="discard-settings"]').disabled = !changed;
-      const issue = settingsValidationMessage();
-      byId('settings-feedback').textContent = issue || settingsMessage;
-      save.disabled = !changed || Boolean(issue);
+      for (const card of document.querySelectorAll('[data-profile]')) {
+        const channel = card.dataset.profile;
+        const changed = profileFields[channel].some(field => draft[field] !== savedSettings[field]);
+        const issue = changed ? draftIssue(channel) : '';
+        card.querySelector('[data-action="save-settings"]').disabled = !changed || Boolean(issue);
+        card.querySelector('[data-action="discard-settings"]').disabled = !changed;
+        card.querySelector('[role="status"]').textContent = issue || settingsMessages[channel];
+      }
     }
 
     function workspaceSummary() {
@@ -481,7 +472,6 @@
       return `<section class="summary" aria-label="连接与保存位置"><div class="summary-picker">
         <span id="channel-label">${hasSession() ? '下次配对渠道' : '接入渠道'}</span>
         <div class="access-options" role="group" aria-labelledby="channel-label">${options}</div></div>
-        ${action('编辑设置', 'edit-settings', '', 'secondary')}
         <p class="summary-location">${icon('folder')}<span>Mac 接收位置</span>${folderLabel()}</p></section>`;
     }
 
@@ -493,12 +483,10 @@
       const retry = state.job?.phase === 'interrupted';
       const heading = retry ? '重新连接 iPhone' : '连接你的 iPhone';
       const guidance = settingsIssue(state.selectedChannel, savedSettings);
-      const detail = guidance ? ('请先在设置中补全' + channels[state.selectedChannel] + '参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
+      const detail = guidance ? (state.selectedChannel === 'tailscale' ? '尚未配置 Tailscale 地址。' : '尚未配置公网中继参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
         : { lan: '让两台设备连接同一局域网，然后用 iPhone 扫描配对码。', tailscale: '两台设备连接同一 Tailscale 网络后，在 iPhone 上扫描或粘贴配对码。', relay: '通过中继服务器连接两台设备。在 iPhone 上扫描或粘贴配对码。' }[state.selectedChannel]);
       const panels = {
-        offline: hero(heading, detail, guidance
-          ? action(state.selectedChannel === 'tailscale' ? '配置 Tailscale' : '配置公网中继', 'edit-settings', state.selectedChannel, 'primary')
-          : action('生成配对码', 'make-code', '', 'primary', 'qr')),
+        offline: hero(heading, detail, action('生成配对码', 'make-code', '', 'primary', 'qr', Boolean(guidance))),
         code: macPairingTicket(false),
         scanned: macPairingTicket(true)
       };
@@ -659,6 +647,7 @@
       const active = document.activeElement;
       const previous = active?.dataset?.action;
       const value = active?.dataset?.value ?? '';
+      const setting = active?.dataset?.setting;
       const pane = active?.closest('[data-side]');
       const side = state.device;
       const onMac = side === 'mac';
@@ -691,6 +680,10 @@
           !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
         );
         if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+      } else if (setting && pane && !pane.hidden) {
+        const input = pane.querySelector(`[data-setting="${setting}"]`);
+        input?.focus({ preventScroll: true });
+        if (input && active.selectionStart !== null) input.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
       }
     }
 
@@ -824,9 +817,10 @@
 
     document.body.addEventListener('input', (event) => {
       const name = event.target.dataset.setting;
-      if (!draft || !['tailscaleHost', 'relayHost', 'port', 'accessKey'].includes(name)) return;
+      const channel = event.target.closest('[data-profile]')?.dataset.profile;
+      if (!channel || !profileFields[channel].includes(name)) return;
       draft[name] = event.target.value;
-      settingsMessage = '';
+      settingsMessages[channel] = '';
       if (name === 'relayHost' || name === 'port') {
         draft.accessKey = '';
         document.querySelector('[data-setting="accessKey"]').value = draft.accessKey;
@@ -853,11 +847,6 @@
           state.device = value;
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
-        case 'edit-settings':
-          editSettings();
-          focus = value === 'relay' ? '[data-setting="relayHost"]' : value === 'tailscale'
-            ? '[data-setting="tailscaleHost"]' : '[data-action="tab"][data-value="mac-settings"]';
-          break;
         case 'channel':
           if (side !== 'mac' || !Object.hasOwn(channels, value) || state.selectedChannel === value) return;
           state.selectedChannel = value;
@@ -871,22 +860,24 @@
           }
           break;
         case 'discard-settings':
-          draft = { ...savedSettings };
-          settingsMessage = '已放弃修改。';
+          for (const field of profileFields[value]) draft[field] = savedSettings[field];
+          settingsMessages[value] = '';
+          focus = `[data-profile="${value}"] input`;
           break;
         case 'save-settings': {
-          if (!draft || button.disabled || settingsValidationMessage()) return;
-          const next = {
-            tailscaleHost: draft.tailscaleHost.trim().toLowerCase(), relayHost: draft.relayHost.trim().toLowerCase(),
+          if (draftIssue(value)) return;
+          const next = value === 'tailscale' ? { tailscaleHost: draft.tailscaleHost.trim().toLowerCase() } : {
+            relayHost: draft.relayHost.trim().toLowerCase(),
             port: String(Number(draft.relayHost.trim() && draft.port || 443)), accessKey: draft.accessKey ? demoKey : ''
           };
-          // Only the demo key's presence is saved. The entered operator key never leaves the form.
           const { accessKey, ...preferences } = next;
-          try { localStorage.setItem(preferencesKey, JSON.stringify({ ...preferences, hasDemoKey: Boolean(accessKey) })); }
-          catch { settingsMessage = '浏览器无法保存设置，请检查本地存储。'; break; }
+          if (value === 'relay') preferences.hasDemoKey = Boolean(accessKey);
+          try { localStorage.setItem(profileKey(value), JSON.stringify(preferences)); }
+          catch { settingsMessages[value] = '浏览器无法保存设置，请检查本地存储。'; break; }
           Object.assign(savedSettings, next);
-          draft = { ...savedSettings };
-          settingsMessage = '设置已保存。';
+          Object.assign(draft, next);
+          settingsMessages[value] = '已保存。';
+          focus = `[data-profile="${value}"] input`;
           break;
         }
         case 'choose-folder':
@@ -905,11 +896,8 @@
           break;
         case 'tab': {
           const [side, tab] = value.split('-');
-          if (tab === 'settings') editSettings();
-          else {
-            state.device = side;
-            state.tabs[side] = tab;
-          }
+          state.device = side;
+          state.tabs[side] = tab;
           focus = `[data-action="tab"][data-value="${side}-${tab}"]`;
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
@@ -936,7 +924,7 @@
           state.tabs[side] = 'work';
           focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]'
             : value === 'mac-code' && settingsIssue(state.selectedChannel, savedSettings)
-              ? '#mac-content .photo-hero [data-action="edit-settings"]' : selector;
+              ? '#mac-content [data-action="channel"][aria-pressed="true"]' : selector;
           break;
         }
         case 'scan':

@@ -25,26 +25,26 @@ struct BackupModelTests {
         model.startPairing()
         #expect(model.invitation == nil && !model.isBusy)
         model.settingsDraft.tailscaleHost = " 100.67.1.2 "
-        model.saveSettings()
+        model.saveSettings(for: .tailscale)
         #expect(model.selectedChannel == .tailscale && model.pairingGuidance == nil)
         model.settingsDraft.relayHost = "relay.example.com"
         let testKey = String(repeating: "A0", count: 32)
         model.settingsDraft.relayAccessKey = testKey
-        model.openSettings()
-        #expect(model.hasSettingsChanges)
-        model.saveSettings()
-        #expect(!model.hasSettingsChanges && model.settingsFeedback == "设置已保存。")
+        model.refreshSavedParameters()
+        #expect(model.hasSettingsChanges(for: .relay))
+        model.saveSettings(for: .relay)
+        #expect(!model.hasSettingsChanges(for: .relay) && model.settingsFeedback(for: .relay) == "已保存。")
         model.selectChannel(.relay)
-        #expect(model.pairingGuidance == nil && !model.hasSettingsChanges)
+        #expect(model.pairingGuidance == nil && !model.hasSettingsChanges(for: .relay))
         model.settingsDraft.relayPort = "70000"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
-        model.saveSettings()
-        #expect(model.settingsFeedback?.contains("TLS 端口") == true)
+        model.saveSettings(for: .relay)
+        #expect(model.settingsFeedback(for: .relay)?.contains("TLS 端口") == true)
         #expect(model.pairingGuidance == nil)
-        model.openSettings(discardDraft: true)
+        model.discardSettings(for: .relay)
         model.settingsDraft.relayHost = "other.example.com"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
-        model.openSettings(discardDraft: true)
+        model.discardSettings(for: .relay)
 
         let reopened = settings.makeModel()
         await reopened.load()
@@ -57,35 +57,84 @@ struct BackupModelTests {
     }
 
     @Test
-    func bothRemoteProfilesAreOptionalAndPartialEditsNeverOverwriteValidParameters() async throws {
+    func savingDiscardingAndValidatingOnlyAffectsTheChosenProfile() async throws {
         let model = settings.makeModel()
         await model.load()
         model.settingsDraft.tailscaleHost = "mac.test.ts.net"
         model.settingsDraft.relayHost = "relay.example.com"
         model.settingsDraft.relayPort = "8443"
-        let key = String(repeating: "b3", count: 32)
-        model.settingsDraft.relayAccessKey = key
-        #expect(model.settingsValidationMessage == nil)
-        model.saveSettings()
+        #expect(model.settingsValidationMessage(for: .tailscale) == nil)
+        #expect(model.settingsValidationMessage(for: .relay)?.contains("密钥") == true)
+        model.saveSettings(for: .relay)
+        let relayError = try #require(model.settingsFeedback(for: .relay))
+        model.saveSettings(for: .tailscale)
+        #expect(model.settingsFeedback(for: .relay) == relayError)
+        #expect(model.settingsDraft.relayHost == "relay.example.com" && model.hasSettingsChanges(for: .relay))
+        model.selectChannel(.relay)
+        #expect(model.pairingGuidance == "尚未配置公网中继参数。")
         let reopened = settings.makeModel()
         await reopened.load()
-        #expect(reopened.settingsDraft == model.settingsDraft)
-        reopened.settingsDraft.relayHost = "new.example.com"
-        #expect(reopened.settingsValidationMessage?.contains("密钥") == true)
-        reopened.saveSettings()
-        #expect(reopened.settingsFeedback?.contains("密钥") == true)
-        let unchanged = settings.makeModel()
-        await unchanged.load()
-        #expect(unchanged.settingsDraft == model.settingsDraft)
-        reopened.settingsDraft.tailscaleHost = ""
-        reopened.settingsDraft.relayHost = ""
-        reopened.saveSettings()
-        #expect(reopened.settingsDraft == PairingChannelForm() && !reopened.hasSettingsChanges)
-        reopened.settingsDraft.relayPort = "8123"
-        #expect(reopened.settingsValidationMessage != nil)
-        reopened.settingsDraft.relayPort = ""
-        reopened.saveSettings()
-        #expect(reopened.settingsDraft.relayPort == "443")
+        #expect(reopened.settingsDraft.tailscaleHost == "mac.test.ts.net")
+        #expect(reopened.settingsDraft.relayHost.isEmpty && reopened.settingsDraft.relayPort == "443")
+
+        model.settingsDraft.relayAccessKey = String(repeating: "b3", count: 32)
+        model.settingsDraft.tailscaleHost = "invalid"
+        #expect(model.settingsValidationMessage(for: .tailscale) != nil)
+        #expect(model.settingsValidationMessage(for: .relay) == nil)
+        #expect(model.pairingGuidance != nil)
+        model.saveSettings(for: .relay)
+        #expect(model.settingsFeedback(for: .relay) == "已保存。" && model.pairingGuidance == nil)
+        #expect(model.settingsDraft.tailscaleHost == "invalid" && model.hasSettingsChanges(for: .tailscale))
+        model.settingsDraft.relayHost = "new.example.com"
+        #expect(model.settingsDraft.relayAccessKey.isEmpty)
+        model.discardSettings(for: .tailscale)
+        #expect(model.settingsDraft.tailscaleHost == "mac.test.ts.net" && model.hasSettingsChanges(for: .relay))
+        model.settingsDraft.tailscaleHost = ""
+        model.discardSettings(for: .relay)
+        #expect(model.settingsDraft.relayHost == "relay.example.com" && model.settingsDraft.tailscaleHost.isEmpty)
+        model.saveSettings(for: .tailscale)
+        #expect(!model.hasSettingsChanges(for: .tailscale) && model.pairingGuidance == nil)
+
+        model.settingsDraft.relayHost = ""
+        model.saveSettings(for: .relay)
+        #expect(model.settingsDraft == PairingChannelForm())
+        model.settingsDraft.relayPort = "8123"
+        #expect(model.settingsValidationMessage(for: .relay) != nil)
+        model.settingsDraft.relayPort = ""
+        model.saveSettings(for: .relay)
+        #expect(model.settingsDraft.relayPort == "443")
+    }
+
+    @Test
+    func concurrentWindowsCanSaveSeparateProfilesAndKeepAConflictingDraft() async throws {
+        let first = settings.makeModel()
+        let second = settings.makeModel()
+        await first.load()
+        await second.load()
+        first.selectChannel(.tailscale)
+        #expect(first.pairingGuidance == "尚未配置 Tailscale 地址。")
+        first.settingsDraft.relayHost = "first.example.org"
+        first.settingsDraft.relayAccessKey = String(repeating: "a1", count: 32)
+        second.settingsDraft.relayHost = "other.example.org"
+        second.settingsDraft.relayAccessKey = String(repeating: "b2", count: 32)
+        second.settingsDraft.tailscaleHost = "mac.test.ts.net"
+        first.saveSettings(for: .relay)
+        second.saveSettings(for: .tailscale)
+        first.refreshSavedParameters()
+        #expect(first.selectedChannel == .tailscale && first.pairingGuidance == nil)
+        #expect(first.settingsDraft.tailscaleHost == "mac.test.ts.net")
+        #expect(second.settingsFeedback(for: .tailscale) == "已保存。")
+        #expect(second.settingsDraft.relayHost == "other.example.org")
+        second.saveSettings(for: .relay)
+        #expect(second.settingsFeedback(for: .relay)?.contains("窗口") == true)
+        #expect(second.settingsDraft.relayHost == "other.example.org")
+        second.settingsDraft.tailscaleHost = "100.70.80.4"
+        second.discardSettings(for: .relay)
+        #expect(second.settingsDraft.relayHost == "first.example.org" && !second.hasSettingsChanges(for: .relay))
+        #expect(second.settingsDraft.tailscaleHost == "100.70.80.4" && second.hasSettingsChanges(for: .tailscale))
+        let reopened = settings.makeModel()
+        await reopened.load()
+        #expect(reopened.settingsDraft.tailscaleHost == "mac.test.ts.net" && reopened.settingsDraft.relayAccessKey == first.settingsDraft.relayAccessKey)
     }
 
     @Test
@@ -95,7 +144,7 @@ struct BackupModelTests {
         first.useBackupFolder(settings.directory)
         first.settingsDraft.relayHost = "relay.example.com"
         first.settingsDraft.relayAccessKey = String(repeating: "19", count: 32)
-        first.saveSettings()
+        first.saveSettings(for: .relay)
         let restoredSettings = try TestSettings()
         try FileManager.default.copyItem(at: settings.databaseURL, to: restoredSettings.databaseURL)
         let restored = restoredSettings.makeModel()
@@ -105,13 +154,13 @@ struct BackupModelTests {
         restored.selectChannel(.relay)
         #expect(restored.pairingGuidance?.contains("密钥") == true)
         restored.settingsDraft.tailscaleHost = "other.ts.net"
-        #expect(restored.settingsValidationMessage == nil)
-        restored.saveSettings()
+        #expect(restored.settingsValidationMessage(for: .tailscale) == nil)
+        restored.saveSettings(for: .tailscale)
         #expect(restored.relayKeyUnavailable)
         restored.selectChannel(.localNetwork)
         #expect(restored.pairingGuidance == nil)
         restored.settingsDraft.relayAccessKey = String(repeating: "2b", count: 32)
-        restored.saveSettings()
+        restored.saveSettings(for: .relay)
         #expect(!restored.relayKeyUnavailable)
         restored.selectChannel(.relay)
         #expect(restored.pairingGuidance == nil)
@@ -125,14 +174,14 @@ struct BackupModelTests {
         await second.load()
         second.settingsDraft.tailscaleHost = "100.70.2.3"
         first.settingsDraft.tailscaleHost = "100.69.1.2"
-        first.saveSettings()
+        first.saveSettings(for: .tailscale)
         second.selectChannel(.tailscale)
-        second.openSettings()
-        #expect(second.hasSettingsChanges)
-        second.saveSettings()
-        #expect(second.settingsFeedback?.contains("窗口") == true)
-        second.openSettings(discardDraft: true)
-        #expect(!second.hasSettingsChanges)
+        second.refreshSavedParameters()
+        #expect(second.hasSettingsChanges(for: .tailscale))
+        second.saveSettings(for: .tailscale)
+        #expect(second.settingsFeedback(for: .tailscale)?.contains("窗口") == true)
+        second.discardSettings(for: .tailscale)
+        #expect(!second.hasSettingsChanges(for: .tailscale))
         #expect(try second.settingsDraft.route(for: .tailscale) == .tailscale(host: "100.69.1.2"))
         #expect(first.selectedChannel == .localNetwork && second.selectedChannel == .tailscale)
     }
@@ -148,7 +197,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.1"
-        model.saveSettings()
+        model.saveSettings(for: .tailscale)
         model.selectChannel(.tailscale)
         model.startPairing()
         try await waitUntil { model.invitation != nil }
@@ -180,7 +229,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.4"
-        model.saveSettings()
+        model.saveSettings(for: .tailscale)
         model.startPairing()
         try await waitUntil { await gate.isPaused }
         model.selectChannel(.tailscale)
@@ -210,7 +259,7 @@ struct BackupModelTests {
         model.settingsDraft.relayHost = "localhost"
         model.settingsDraft.relayPort = String(port)
         model.settingsDraft.relayAccessKey = key
-        model.saveSettings()
+        model.saveSettings(for: .relay)
         #expect(model.selectedChannel == .localNetwork)
         model.selectChannel(.relay)
         model.startPairing()
@@ -235,15 +284,15 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.2"
-        model.saveSettings()
+        model.saveSettings(for: .tailscale)
         model.selectChannel(.tailscale)
         model.startPairing()
         try await waitUntil { model.invitation != nil }
         let old = try #require(model.invitation)
-        model.openSettings()
+        model.refreshSavedParameters()
         model.settingsDraft.tailscaleHost = "100.70.80.3"
-        model.saveSettings()
-        #expect(model.settingsFeedback == "设置已保存。" && old == model.invitation)
+        model.saveSettings(for: .tailscale)
+        #expect(model.settingsFeedback(for: .tailscale) == "已保存。" && old == model.invitation)
         let peer = try await LANSession.connect(invitation: old, relayTrustAnchor: nil, tailscaleLoopbackTest: true)
         try await waitUntil { model.hasSession }
         #expect(model.activeChannel == .tailscale)
@@ -360,7 +409,7 @@ struct BackupModelTests {
         #expect(model.notice?.contains("本机配置") == true)
         #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
         model.settingsDraft.tailscaleHost = "100.69.1.2"
-        model.saveSettings()
+        model.saveSettings(for: .tailscale)
         #expect(model.selectedChannel == .localNetwork)
         #expect(model.notice?.contains("本机配置") == true)
         model.useBackupFolder(settings.directory)
@@ -380,8 +429,8 @@ struct BackupModelTests {
         try await waitUntil { await review.offeredCount == 1 }
         active.selectChannel(.tailscale)
         active.settingsDraft.tailscaleHost = "100.69.1.2"
-        active.saveSettings()
-        #expect(active.settingsFeedback == "设置已保存。")
+        active.saveSettings(for: .tailscale)
+        #expect(active.settingsFeedback(for: .tailscale) == "已保存。")
         #expect(active.selectedChannel == .tailscale && active.activeChannel == .localNetwork)
         #expect(active.isAwaitingAcceptance && active.selectionCount == 1)
         let otherWindow = settings.makeModel()

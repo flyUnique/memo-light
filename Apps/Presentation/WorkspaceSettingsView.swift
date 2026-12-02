@@ -4,14 +4,10 @@ import SwiftUI
 
 struct WorkspaceSummary: View {
     let model: BackupModel
-    let edit: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 18) { channelPicker.fixedSize(); Spacer(minLength: 0); editButton }
-                VStack(alignment: .leading, spacing: 8) { channelPicker; editButton }
-            }
+            channelPicker.fixedSize(horizontal: true, vertical: false)
             Divider()
             HStack(spacing: 9) {
                 Image(systemName: "folder")
@@ -53,89 +49,93 @@ struct WorkspaceSummary: View {
             .accessibilityIdentifier("accessChannel")
         }
     }
-
-    private var editButton: some View {
-        Button("编辑设置", action: edit)
-            .accessibilityIdentifier("editSettings")
-    }
 }
 
 struct WorkspaceSettingsView: View {
     @Bindable var model: BackupModel
-    let initialFocus: PairingChannel?
     let chooseFolder: () -> Void
-    @FocusState private var focusedChannel: PairingChannel?
 
     var body: some View {
-        let feedback = model.settingsValidationMessage ?? model.settingsFeedback
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Tailscale").font(.headline).accessibilityAddTraits(.isHeader)
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
-                    GridRow {
-                        Text("此 Mac 的 Tailscale 地址")
-                        TextField("100.x.x.x 或 mac.example.ts.net", text: $model.settingsDraft.tailscaleHost)
-                            .focused($focusedChannel, equals: .tailscale)
-                            .accessibilityLabel("此 Mac 的 Tailscale 地址")
-                    }
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        Text("公网中继").font(.headline).accessibilityAddTraits(.isHeader)
-                            .gridCellColumns(2)
-                    }
-                    GridRow {
-                        Text("中继服务器")
-                        TextField("relay.example.com", text: $model.settingsDraft.relayHost)
-                            .focused($focusedChannel, equals: .relay)
-                            .accessibilityLabel("中继服务器")
-                    }
-                    GridRow {
-                        Text("TLS 端口")
-                        TextField("443", text: $model.settingsDraft.relayPort)
-                            .accessibilityLabel("TLS 端口")
-                    }
-                    GridRow {
-                        Text("中继访问密钥")
-                        SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
-                            .accessibilityLabel("中继访问密钥")
-                    }
-                }
-                .font(.callout)
-                .textFieldStyle(.roundedBorder)
-                if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
-                    Text("无法读取已保存的中继访问密钥，请重新输入。")
-                        .font(.caption).foregroundStyle(BackupPalette.warning)
-                } else {
-                    Text("中继访问密钥加密保存在这台 Mac 上。")
-                        .font(.caption).foregroundStyle(BackupPalette.muted)
-                }
-                if model.activeChannel != nil {
-                    Text("修改的参数从下一次生成配对码时生效。")
-                        .font(.callout).foregroundStyle(BackupPalette.muted)
-                }
+            if model.activeChannel != nil {
+                Text("修改的参数从下一次生成配对码时生效。")
+                    .font(.callout).foregroundStyle(BackupPalette.muted)
             }
-            .backupPanel()
-            HStack(spacing: 12) {
-                Button("保存设置") { model.saveSettings() }
-                    .backupPrimaryAction()
-                    .disabled(!model.hasSettingsChanges || model.settingsValidationMessage != nil)
-                Button("放弃修改") { model.openSettings(discardDraft: true) }
-                    .disabled(!model.hasSettingsChanges)
-                Text(feedback ?? " ")
-                    .font(.callout)
-                    .foregroundStyle(BackupPalette.ink)
-                    .lineLimit(2, reservesSpace: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityHidden(feedback == nil)
-                    .accessibilityIdentifier("settingsFeedback")
-            }
+            tailscaleSettings
+            relaySettings
             folderSettings
         }
-        .defaultFocus($focusedChannel, initialFocus)
-        .task(id: initialFocus) {
-            guard let initialFocus else { return }
-            await Task.yield()
-            if !Task.isCancelled { focusedChannel = initialFocus }
+    }
+
+    private var tailscaleSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tailscale").font(.headline).accessibilityAddTraits(.isHeader)
+            LabeledContent("此 Mac 的 Tailscale 地址") {
+                TextField("100.x.x.x 或 mac.example.ts.net", text: $model.settingsDraft.tailscaleHost)
+                    .accessibilityLabel("此 Mac 的 Tailscale 地址")
+            }
+            .font(.callout)
+            .textFieldStyle(.roundedBorder)
+            profileActions(for: .tailscale)
+        }
+        .backupPanel()
+    }
+
+    private var relaySettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("公网中继").font(.headline).accessibilityAddTraits(.isHeader)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
+                GridRow {
+                    Text("中继服务器")
+                    TextField("relay.example.com", text: $model.settingsDraft.relayHost)
+                        .accessibilityLabel("中继服务器")
+                }
+                GridRow {
+                    Text("TLS 端口")
+                    TextField("443", text: $model.settingsDraft.relayPort)
+                        .accessibilityLabel("TLS 端口")
+                }
+                GridRow {
+                    Text("中继访问密钥")
+                    SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
+                        .accessibilityLabel("中继访问密钥")
+                }
+            }
+            .font(.callout)
+            .textFieldStyle(.roundedBorder)
+            if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
+                Text("无法读取已保存的中继访问密钥，请重新输入。")
+                    .font(.caption).foregroundStyle(BackupPalette.warning)
+            } else {
+                Text("中继访问密钥加密保存在这台 Mac 上。")
+                    .font(.caption).foregroundStyle(BackupPalette.muted)
+            }
+            profileActions(for: .relay)
+        }
+        .backupPanel()
+    }
+
+    private func profileActions(for channel: PairingChannel) -> some View {
+        let changed = model.hasSettingsChanges(for: channel)
+        let validation = model.settingsValidationMessage(for: channel)
+        let feedback = validation ?? model.settingsFeedback(for: channel)
+        let identifier = channel.rawValue.capitalized
+        return HStack(spacing: 12) {
+            Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { model.saveSettings(for: channel) }
+                .backupPrimaryAction()
+                .disabled(!changed || validation != nil)
+                .accessibilityIdentifier("save" + identifier)
+            Button("放弃修改") { model.discardSettings(for: channel) }
+                .disabled(!changed)
+                .accessibilityLabel(channel == .tailscale ? "放弃 Tailscale 修改" : "放弃公网中继修改")
+                .accessibilityIdentifier("discard" + identifier)
+            Text(feedback ?? " ")
+                .font(.callout)
+                .foregroundStyle(validation == nil ? BackupPalette.ink : BackupPalette.warning)
+                .lineLimit(2...)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(feedback == nil)
+                .accessibilityIdentifier(channel.rawValue + "Feedback")
         }
     }
 

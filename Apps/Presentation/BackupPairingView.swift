@@ -32,7 +32,6 @@ private extension View {
 struct BackupPairingView: View {
     @Bindable var model: BackupModel
     #if os(macOS)
-    let editSettings: () -> Void
     @State private var copiedAt: Date?
     @State private var copyFailed = false
     #else
@@ -78,12 +77,11 @@ struct BackupPairingView: View {
             ) {
                 if model.isBusy && !waiting {
                     Button("取消生成") { model.disconnect() }
-                } else if model.pairingGuidance != nil {
-                    Button(model.selectedChannel == .tailscale ? "配置 Tailscale" : "配置公网中继", action: editSettings)
                 } else {
                     Button { model.startPairing() } label: {
                         Label("生成配对码", systemImage: "qrcode")
                     }
+                    .disabled(model.pairingGuidance != nil)
                 }
             }
             .pairingFace(visible: !waiting)

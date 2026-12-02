@@ -13,6 +13,14 @@ enum PairingChannel: String, CaseIterable, Sendable {
         }
     }
 
+    var storedProfile: SavedConnectionSettings.Profile? {
+        switch self {
+        case .localNetwork: nil
+        case .tailscale: .tailscale
+        case .relay: .relay
+        }
+    }
+
     var title: String {
         switch self {
         case .localNetwork: "局域网"
@@ -51,20 +59,35 @@ struct PairingChannelForm: Equatable {
         relayAccessKey = settings.relayAccessKey
     }
 
-    func settings(updating previous: SavedConnectionSettings) throws -> SavedConnectionSettings {
+    func matches(_ other: Self, for profile: SavedConnectionSettings.Profile) -> Bool {
+        switch profile {
+        case .tailscale: tailscaleHost == other.tailscaleHost
+        case .relay: relayHost == other.relayHost && relayPort == other.relayPort && relayAccessKey == other.relayAccessKey
+        }
+    }
+
+    mutating func replace(_ profile: SavedConnectionSettings.Profile, with other: Self) {
+        switch profile {
+        case .tailscale:
+            tailscaleHost = other.tailscaleHost
+        case .relay:
+            relayHost = other.relayHost
+            relayPort = other.relayPort
+            relayAccessKey = other.relayAccessKey
+        }
+    }
+
+    func settings(for profile: SavedConnectionSettings.Profile, updating previous: SavedConnectionSettings) throws -> SavedConnectionSettings {
         var result = previous
-        if tailscaleHost != previous.tailscaleHost {
+        switch profile {
+        case .tailscale:
             if tailscaleHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 result.tailscaleHost = ""
             } else if case let .tailscale(host) = try route(for: .tailscale) {
                 result.tailscaleHost = host
             }
-        }
-        let port = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        let relayEdited = relayHost != previous.relayHost || port != String(previous.relayPort)
-            || relayAccessKey != previous.relayAccessKey
-        if relayEdited {
-            // Removing a profile also removes its credential and restores the standard port.
+        case .relay:
+            let port = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
             let hostIsBlank = relayHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if hostIsBlank && relayAccessKey.isEmpty && (port.isEmpty || port == "443" || port == String(previous.relayPort)) {
                 result.relayHost = ""

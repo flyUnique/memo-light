@@ -34,31 +34,48 @@ final class BackupModel {
     private(set) var selectedChannel = PairingChannel.localNetwork
     private var savedParameters = PairingChannelForm()
     var settingsDraft = PairingChannelForm() {
-        didSet { if oldValue != settingsDraft { settingsFeedback = nil } }
+        didSet {
+            for profile in SavedConnectionSettings.Profile.allCases where !settingsDraft.matches(oldValue, for: profile) {
+                profileFeedback[profile] = nil
+            }
+        }
     }
-    private(set) var settingsFeedback: String?
+    private var profileFeedback: [SavedConnectionSettings.Profile: String] = [:]
     private(set) var folderSettingsError: String?
     private(set) var relayKeyUnavailable = false
-    private var draftBaseline: LocalConfiguration?
+    private var draftBaselines: [SavedConnectionSettings.Profile: LocalConfiguration] = [:]
     private var currentBookmark: Data?
-    var hasSettingsChanges: Bool {
-        settingsDraft != (draftBaseline.map(PairingChannelForm.init) ?? PairingChannelForm())
+
+    func settingsFeedback(for channel: PairingChannel) -> String? {
+        channel.storedProfile.flatMap { profileFeedback[$0] }
     }
-    var settingsValidationMessage: String? {
-        guard let baseline = draftBaseline else { return nil }
+
+    func hasSettingsChanges(for channel: PairingChannel) -> Bool {
+        channel.storedProfile.map { hasDraftChanges(for: $0) } ?? false
+    }
+
+    private func hasDraftChanges(for profile: SavedConnectionSettings.Profile) -> Bool {
+        let original = draftBaselines[profile].map(PairingChannelForm.init) ?? PairingChannelForm()
+        return !settingsDraft.matches(original, for: profile)
+    }
+
+    func settingsValidationMessage(for channel: PairingChannel) -> String? {
+        guard let profile = channel.storedProfile, hasDraftChanges(for: profile), let baseline = draftBaselines[profile] else { return nil }
         do {
-            _ = try settingsDraft.settings(updating: baseline.connectionSettings)
+            _ = try settingsDraft.settings(for: profile, updating: baseline.connectionSettings)
             return nil
         } catch {
             return (error as? LocalizedError)?.errorDescription
         }
     }
+
     var pairingGuidance: String? {
         guard (try? savedParameters.route(for: selectedChannel)) == nil else { return nil }
-        if selectedChannel == .relay && relayKeyUnavailable {
-            return "无法读取已保存的中继访问密钥。请到设置中重新输入密钥。"
+        switch selectedChannel {
+        case .localNetwork: return nil
+        case .tailscale: return "尚未配置 Tailscale 地址。"
+        case .relay: return relayKeyUnavailable ? "无法读取已保存的中继访问密钥。" : "尚未配置公网中继参数。"
         }
-        return "请先在设置中补全\(selectedChannel.title)参数。"
     }
 
     private var host: LANHost?
@@ -108,7 +125,7 @@ final class BackupModel {
     func load() async {
         #if os(macOS)
         do { try readPreferences() }
-        catch { report(error, fallback: "无法读取本机设置，请重新打开设置。") }
+        catch { report(error, fallback: "无法读取本机设置，请重试。") }
         #else
         if library == nil {
             do { try openAppLibrary() }
@@ -129,16 +146,18 @@ final class BackupModel {
         if !stale { currentBookmark = bookmark }
     }
 
-    private func readPreferences(discardDraft: Bool = false) throws {
+    private func readPreferences(discarding discardedProfile: SavedConnectionSettings.Profile? = nil) throws {
         let legacy = legacyPreferences.data(forKey: "backupFolder")
         let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
         if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
-        let keepDraft = hasSettingsChanges && !discardDraft
         savedParameters = PairingChannelForm(configuration)
         relayKeyUnavailable = configuration.relayKeyUnavailable
-        if !keepDraft {
-            draftBaseline = configuration
-            settingsDraft = savedParameters
+        for profile in SavedConnectionSettings.Profile.allCases {
+            // A dirty draft keeps its original snapshot so a concurrent edit stays detectable.
+            if profile == discardedProfile || draftBaselines[profile] == nil || !hasDraftChanges(for: profile) {
+                draftBaselines[profile] = configuration
+                settingsDraft.replace(profile, with: savedParameters)
+            }
         }
         // Receive authorization stays with the current session until it ends.
         guard !connectionInProgress else { return }
@@ -156,26 +175,37 @@ final class BackupModel {
         }
     }
 
-    func openSettings(discardDraft: Bool = false) {
+    func refreshSavedParameters() {
         do {
-            try readPreferences(discardDraft: discardDraft)
-            settingsFeedback = nil
+            try readPreferences()
         } catch {
-            settingsFeedback = (error as? BackupError)?.errorDescription ?? "无法读取本机设置，请重试。"
+            let message = (error as? BackupError)?.errorDescription ?? "无法读取本机设置，请重试。"
+            for profile in SavedConnectionSettings.Profile.allCases { profileFeedback[profile] = message }
         }
     }
 
-    func saveSettings() {
+    func discardSettings(for channel: PairingChannel) {
+        guard let profile = channel.storedProfile else { return }
         do {
-            guard let baseline = draftBaseline else {
+            try readPreferences(discarding: profile)
+            profileFeedback[profile] = nil
+        } catch {
+            profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法读取本机设置，请重试。"
+        }
+    }
+
+    func saveSettings(for channel: PairingChannel) {
+        guard let profile = channel.storedProfile else { return }
+        do {
+            guard let baseline = draftBaselines[profile] else {
                 throw BackupError.storage("无法读取本机配置，请重新打开设置。")
             }
-            let settings = try settingsDraft.settings(updating: baseline.connectionSettings)
-            try configurationStore.setBackupPreferences(connectionSettings: settings, replacing: baseline)
-            try readPreferences(discardDraft: true)
-            settingsFeedback = "设置已保存。"
+            let settings = try settingsDraft.settings(for: profile, updating: baseline.connectionSettings)
+            try configurationStore.setBackupPreferences(connectionSettings: settings, for: profile, replacing: baseline)
+            try readPreferences(discarding: profile)
+            profileFeedback[profile] = "已保存。"
         } catch {
-            settingsFeedback = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
+            profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
         }
     }
 
@@ -235,7 +265,7 @@ final class BackupModel {
             notice = nil
         }
         do { try readPreferences() }
-        catch { report(error, fallback: "无法读取本机设置，请重新打开设置。") }
+        catch { report(error, fallback: "无法读取本机设置，请重试。") }
     }
 
     func startPairing() {
@@ -250,7 +280,7 @@ final class BackupModel {
             }
             route = try savedParameters.route(for: channel)
         } catch {
-            report(error, fallback: "请在设置中检查接入参数。")
+            report(error, fallback: "无法读取此渠道的接入参数。")
             return
         }
         let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
@@ -492,7 +522,8 @@ final class BackupModel {
     #if os(macOS)
     func closeWindow() {
         disconnect()
-        draftBaseline = nil
+        profileFeedback.removeAll()
+        draftBaselines.removeAll()
         currentBookmark = nil
         relayKeyUnavailable = false
         settingsDraft = PairingChannelForm()

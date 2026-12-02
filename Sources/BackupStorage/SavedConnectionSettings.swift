@@ -1,5 +1,8 @@
 /// Reusable endpoint parameters for this Mac. The relay credential belongs to its host and port.
 public struct SavedConnectionSettings: Equatable, Sendable {
+    /// A group of endpoint parameters that can be edited and committed independently.
+    public enum Profile: CaseIterable, Sendable { case tailscale, relay }
+
     public var tailscaleHost: String
     public var relayHost: String
     public var relayPort: UInt16

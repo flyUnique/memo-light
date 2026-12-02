@@ -11,7 +11,7 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     #if os(macOS)
-    @State private var settingsFocus: PairingChannel?
+    @Environment(\.controlActiveState) private var windowActivity
     @State private var selectedFiles: [URL] = []
     @State private var filePanel: NSOpenPanel?
     #else
@@ -36,11 +36,14 @@ struct BackupView: View {
             .onChange(of: section) { _, selected in
                 if selected == .library { Task { await model.refresh() } }
                 #if os(macOS)
-                if selected == .settings { model.openSettings() } else { settingsFocus = nil }
+                if selected == .settings { model.refreshSavedParameters() }
                 #endif
             }
         #if os(macOS)
             .focusedSceneValue(\.workspaceDestination, $section)
+            .onChange(of: windowActivity) { _, activity in
+                if activity == .key { model.refreshSavedParameters() }
+            }
             .onChange(of: model.incomingCount) { _, count in
                 guard count != nil, let filePanel, !filePanel.canChooseDirectories else { return }
                 // Only URLs authorized by a completed Open panel belong to the outgoing batch.
@@ -129,7 +132,7 @@ struct BackupView: View {
                 switch destination {
                 case .work:
                     #if os(macOS)
-                    WorkspaceSummary(model: model) { section = .settings }
+                    WorkspaceSummary(model: model)
                     #endif
                     workspace
                     #if os(macOS)
@@ -142,7 +145,7 @@ struct BackupView: View {
                     notice
                 #if os(macOS)
                 case .settings:
-                    WorkspaceSettingsView(model: model, initialFocus: settingsFocus, chooseFolder: chooseFolder)
+                    WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
                 #endif
                 }
             }
@@ -277,10 +280,7 @@ struct BackupView: View {
 
     private var pairing: some View {
         #if os(macOS)
-        BackupPairingView(model: model) {
-            settingsFocus = model.selectedChannel
-            section = .settings
-        }
+        BackupPairingView(model: model)
         #else
         BackupPairingView(model: model, openScanner: { showScanner = true })
         #endif

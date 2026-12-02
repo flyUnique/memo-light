@@ -269,6 +269,32 @@ struct LocalConfigurationStoreTests {
         #expect(try store.configuration().connectionSettings == connection)
     }
 
+    @Test
+    func independentProfileTransactionsPreserveOtherColumnsAndDetectCredentialConflicts() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try store.configuration()
+        let desired = SavedConnectionSettings(tailscaleHost: "mac.ts.net", relayHost: "relay.example.org",
+                                              relayPort: 9443, relayAccessKey: String(repeating: "b3", count: 32))
+        try store.setBackupPreferences(connectionSettings: desired, for: .relay, replacing: initial)
+        #expect(try store.configuration().connectionSettings.tailscaleHost.isEmpty)
+        try sql("""
+            CREATE TRIGGER reject_relay_write BEFORE UPDATE OF relay_host,relay_port,relay_credential ON settings
+            BEGIN SELECT RAISE(ABORT, 'unrelated write'); END;
+            """)
+        try store.setBackupPreferences(connectionSettings: desired, for: .tailscale, replacing: initial)
+        #expect(try store.configuration().connectionSettings == desired)
+        try sql("DROP TRIGGER reject_relay_write")
+        try sql("UPDATE settings SET relay_credential=X'CA'")
+        let damaged = try store.configuration()
+        #expect(damaged.relayKeyUnavailable)
+        try sql("UPDATE settings SET relay_credential=X'CB'")
+        #expect(throws: BackupError.self) {
+            try store.setBackupPreferences(connectionSettings: desired, for: .relay, replacing: damaged)
+        }
+        try store.setBackupPreferences(connectionSettings: .init(), for: .tailscale, replacing: damaged)
+        #expect(try store.configuration().relayKeyUnavailable)
+    }
+
     private func sql(_ statement: String) throws {
         var handle: OpaquePointer?
         let status = sqlite3_open(url.path, &handle)

@@ -88,43 +88,64 @@ public struct LocalConfigurationStore: Sendable {
         return Data(bytes: bytes, count: length)
     }
 
-    /// Saves the settings draft in one transaction, leaving the authorized folder untouched.
-    /// Passing the draft's original snapshot rejects conflicting changes from another window.
+    /// Commits the specified profile in one transaction. Omitting the profile replaces both endpoints.
+    /// An original snapshot checks for conflicts only within the fields being written.
     public func setBackupPreferences(connectionSettings settings: SavedConnectionSettings,
+                                     for profile: SavedConnectionSettings.Profile? = nil,
                                      replacing original: LocalConfiguration? = nil) throws {
-        guard settings.relayPort > 0,
-              [settings.tailscaleHost, settings.relayHost].allSatisfy({ $0.utf8.count <= 255 && !$0.utf8.contains(0) })
-        else { throw Self.unavailable }
         try transaction { db in
             let current = try readConfiguration(in: db)
-            if let original, original.connectionSettings != current.connectionSettings || original.sealedCredential != current.sealedCredential {
-                throw BackupError.storage("其他窗口已更新设置。请点「放弃修改」载入最新设置。")
-            }
-            // Keep the original sealed bytes even when the key is unavailable and unrelated parameters change.
             let old = current.connectionSettings
-            let sameCredential = settings.relayHost.caseInsensitiveCompare(old.relayHost) == .orderedSame &&
-                settings.relayPort == old.relayPort && settings.relayAccessKey == old.relayAccessKey
+            for target in profile.map({ [$0] }) ?? SavedConnectionSettings.Profile.allCases {
+                switch target {
+                case .tailscale:
+                    if let original, old.tailscaleHost != original.connectionSettings.tailscaleHost {
+                        throw Self.conflictingEdit
+                    }
+                    try withStatement("UPDATE settings SET tailscale_host = ? WHERE id = 1", in: db) { statement in
+                        try bindHost(settings.tailscaleHost, to: statement)
+                        guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Self.unavailable }
+                    }
+                case .relay:
+                    if let original {
+                        let expected = original.connectionSettings
+                        guard old.relayHost == expected.relayHost, old.relayPort == expected.relayPort,
+                              old.relayAccessKey == expected.relayAccessKey, current.sealedCredential == original.sealedCredential
+                        else { throw Self.conflictingEdit }
+                    }
+                    try writeRelay(settings, current: current, in: db)
+                }
+            }
+        }
+    }
+
+    private static let conflictingEdit = BackupError.storage("其他窗口已更新设置。请放弃本渠道的修改，载入最新设置。")
+
+    private func bindHost(_ host: String, to statement: OpaquePointer) throws {
+        guard host.utf8.count <= 255, !host.utf8.contains(0),
+              sqlite3_bind_text(statement, 1, host, -1, Self.transient) == SQLITE_OK else { throw Self.unavailable }
+    }
+
+    private func writeRelay(_ settings: SavedConnectionSettings, current: LocalConfiguration, in db: OpaquePointer) throws {
+        let old = current.connectionSettings
+        let sameCredential = settings.relayHost.caseInsensitiveCompare(old.relayHost) == .orderedSame &&
+            settings.relayPort == old.relayPort && settings.relayAccessKey == old.relayAccessKey
+        let update = "UPDATE settings SET relay_host = ?, relay_port = ?, relay_credential = ? WHERE id = 1"
+        try withStatement(update, in: db) { statement in
+            try bindHost(settings.relayHost, to: statement)
+            guard settings.relayPort > 0 else { throw Self.unavailable }
             let encrypted: Data?
             if sameCredential {
+                // Preserve sealed bytes even when the wrapping key is unavailable.
                 encrypted = current.sealedCredential
             } else if settings.relayAccessKey.isEmpty {
                 encrypted = nil
             } else {
                 encrypted = try credentialProtection.seal(settings.relayAccessKey, host: settings.relayHost, port: settings.relayPort)
             }
-            let update = """
-                UPDATE settings SET tailscale_host = ?, relay_host = ?, relay_port = ?, relay_credential = ? WHERE id = 1
-                """
-            try withStatement(update, in: db) { statement in
-                for (offset, value) in [settings.tailscaleHost, settings.relayHost].enumerated() {
-                    guard sqlite3_bind_text(statement, Int32(offset + 1), value, -1, Self.transient) == SQLITE_OK else {
-                        throw Self.unavailable
-                    }
-                }
-                guard sqlite3_bind_int(statement, 3, Int32(settings.relayPort)) == SQLITE_OK,
-                      bindBlob(encrypted, at: 4, to: statement) == SQLITE_OK,
-                      sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Self.unavailable }
-            }
+            guard sqlite3_bind_int(statement, 2, Int32(settings.relayPort)) == SQLITE_OK,
+                  bindBlob(encrypted, at: 3, to: statement) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Self.unavailable }
         }
     }
 
