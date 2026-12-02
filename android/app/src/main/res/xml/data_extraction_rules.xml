@@ -1,0 +1,8 @@
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="Memolight/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="Memolight/" />
+    </device-transfer>
+</data-extraction-rules>

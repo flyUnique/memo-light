@@ -1,0 +1,11 @@
+{
+  "invitation": "memolight-backup:1:00112233-4455-6677-8899-AABBCCDDEEFF:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=:4102444800",
+  "service": "Memolight-00112233-4455-6677-8899-aabbccddeeff",
+  "messages": [
+    {"hello":{"version":3,"token":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}},
+    {"accepted":{"version":3}},
+    {"ready":{"requiresBatch":true}},
+    {"offerBatch":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","total":3}},
+    {"commit":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","photo":{"byteCount":4294967312,"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","displayName":"照片.jpg"}}}
+  ]
+}

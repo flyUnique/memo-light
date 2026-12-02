@@ -5,6 +5,25 @@ import Testing
 
 struct ProtocolCompatibilityTests {
     @Test
+    func sharedClientFixturesMatchTheSwiftProtocol() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Protocol/v3.json")
+        let bytes = try Data(contentsOf: file)
+        let fixture = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let payload = try #require(fixture["invitation"] as? String)
+        let invitation = try LANInvitation(qrPayload: payload)
+        #expect(invitation.serviceName == fixture["service"] as? String)
+        let controls = try #require(fixture["messages"] as? [[String: Any]])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for control in controls {
+            let json = try JSONSerialization.data(withJSONObject: control, options: .sortedKeys)
+            let decoded = try JSONDecoder().decode(LANMessage.self, from: json)
+            #expect(try encoder.encode(decoded) == json)
+        }
+    }
+
+    @Test
     func identityFailureShowsStableMessageAndKeepsDiagnosticContext() {
         let error = LANError.identityUnavailable("Identity storage diagnostic")
         #expect(error.localizedDescription == "无法读取或创建本机配对身份，请检查应用存储后重试。")

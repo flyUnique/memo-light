@@ -53,7 +53,7 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 
 ## 维护应用内使用指南
 
-Mac 和 iPhone 的 WKWebView 从安装包中的 `UserGuide` 目录读取 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md)，再从项目根目录生成阅读页面。常规 Xcode 构建直接复制该页面和资源。中继部署步骤供管理员在仓库查阅。[中继部署说明](../Relay/README.md)
+Mac 和 iPhone 的 WKWebView 与 Android 的 WebView 从安装包中的 `UserGuide` 目录读取同一份 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md)，再从项目根目录生成阅读页面。Xcode 和 Android 构建直接复制该页面和资源。中继部署步骤供管理员在仓库查阅。[中继部署说明](../Relay/README.md)
 
 ```sh
 python3 -m venv .build/guide-tools
@@ -62,7 +62,7 @@ python3 -m venv .build/guide-tools
 .build/guide-tools/bin/python scripts/render-user-guide.py --check
 ```
 
-将 Markdown、对应 HTML 和新增配图一起提交。新指南截图放在 `docs/guide-images/`，两个应用目标都复制整个目录。共用预览图放在 `docs/previews/`，新增引用时也要加入两个目标的 `Copy UserGuide/previews` 阶段。验收发行包时，可把包内的 `UserGuide` 目录作为 `--check` 的参数，逐项核对生成页面、样式和全部配图。
+将 Markdown、对应 HTML 和新增配图一起提交。新指南截图放在 `docs/guide-images/`，三个原生目标都复制整个目录。共用预览图放在 `docs/previews/`，新增引用时应更新两个 Apple 目标的 `Copy UserGuide/previews` 阶段及 Android 的 `prepareBundledAssets` 任务。验收发行包时，可把包内的 `UserGuide` 目录作为 `--check` 的参数，逐项核对生成页面、样式和全部配图。
 
 ## 原生实测的崩溃处置
 

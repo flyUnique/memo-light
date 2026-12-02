@@ -1,0 +1,56 @@
+package com.memolight.android.backup
+
+import com.memolight.protocol.BackupPhoto
+import com.memolight.protocol.PhotoException
+import com.memolight.protocol.PhotoFailure
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.security.MessageDigest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class PhotoFilesTest {
+    private val bytes = byteArrayOf(12, 34, 56)
+    private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private val descriptor = BackupPhoto(hash, bytes.size.toLong(), "原件.jpg")
+
+    @Test
+    fun commitsOnceAndVerifiesThePublishedOriginalOnReplay() = withLibrary { files, _ ->
+        assertFalse(files.contains(descriptor))
+        assertTrue(files.store(descriptor) { it.write(bytes) })
+        val renamed = descriptor.copy(displayName = "重新命名.jpg")
+        assertTrue(files.contains(renamed))
+        assertFalse(files.store(renamed) { it.write(bytes) })
+        val record = files.list().single()
+        assertEquals(descriptor.displayName, record.name)
+        assertContentEquals(bytes, record.file.readBytes())
+        record.file.writeBytes(byteArrayOf(12, 0, 56))
+        assertEquals(PhotoFailure.CORRUPT, assertFailsWith<PhotoException> { files.contains(descriptor) }.failure)
+    }
+
+    @Test
+    fun failedIntegrityAndInterruptedBodyLeaveNoPublishedEntry() = withLibrary { files, library ->
+        val failure = assertFailsWith<PhotoException> { files.store(descriptor) { it.write(0) } }
+        assertEquals(PhotoFailure.INTEGRITY, failure.failure)
+        val disconnect = IOException("fixture disconnected")
+        assertTrue(assertFailsWith<IOException> { files.store(descriptor) { throw disconnect } } === disconnect)
+        assertTrue(files.list().isEmpty())
+        assertTrue(library.listFiles().orEmpty().isEmpty())
+    }
+
+    private fun withLibrary(test: (PhotoFiles, File) -> Unit) {
+        val base = Files.createTempDirectory("memolight-library").toFile()
+        try {
+            val root = base.resolve("library")
+            // Keep format detection separate. These tests exercise the same file commit used on Android.
+            test(PhotoFiles(root, base) { PhotoFormat.JPEG }, root)
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+}

@@ -69,6 +69,8 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | --- | --- |
 | [品牌手册](docs/brand.md) | 「光影拾记」的名字、时光与记忆的故事、传播文案和摄影选图 |
 | [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
+| [Android 客户端](docs/android-client.md) | 渠道接入、跨平台协议和验收记录 |
+| [Android 开发规范](docs/android-development.md) · [Kotlin 规范](docs/kotlin-guidelines.md) | 模块约束、验证和官方样例 |
 | [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与光影拾记的设计取舍 |
 | [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |
 | [设计规范](docs/design-guidelines.md) | 双端界面、交互状态、视觉样式和验收 |
@@ -78,3 +80,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | [代码与架构审查](docs/audits/2026-12-01-code-architecture-audit.md) | 本轮发现、已修复的边界问题及跨模块重试验证 |
 | [性能与使用体验实测](docs/audits/2026-12-02-performance-and-ux.md) | 大照片收发峰值内存、重复备份、图库读取和双端选片体验 |
 | [本地实测记录](docs/audits/2026-12-01-local-acceptance.md) | 本机原生应用、双向传输、中断重试与接收文件的实际核对结果 |
+
+## Android 构建
+
+配置 Android SDK 35 和 JDK 17 或 21 后，从仓库根目录运行 `scripts/package-android.sh debug`。应用从 Mac 的二维码或配对码识别局域网、Tailscale 与公网中继。[Android 开发规范](docs/android-development.md)

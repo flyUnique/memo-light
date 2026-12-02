@@ -16,3 +16,12 @@ xcuserdata/
 *.p12
 *.mobileprovision
 *.provisionprofile
+
+# Android tools, build products and signing
+/android/.gradle/
+/android/.idea/
+/android/.kotlin/
+/android/local.properties
+/android/**/build/
+*.jks
+*.keystore

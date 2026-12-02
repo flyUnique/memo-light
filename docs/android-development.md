@@ -1,0 +1,40 @@
+# Android 开发规范与限制
+
+适用于 `android/`。产品和数据约束以[仓库工程约束](../AGENTS.md)为准。涉及系统权限或发布时，核对目标 SDK 和实际设备版本。
+
+## 开发边界
+
+- Android 作为 Mac 邀请的连接端。扫码与粘贴使用同一邀请解析入口，自动选择邀请指定的渠道。双方确认后才允许提交照片，每批仍需接收端确认。一次只处理一批。同一会话可交换发送方与接收方。
+- 研制版本最低 API 29，编译和验证基线使用 API 35，Gradle 8.9、AGP 8.7.2、Kotlin 2.1.21，Gradle 进程用 JDK 17 或 21，字节码目标为 17。上架前按分发渠道核对目标 SDK 和权限要求。使用 Gradle Wrapper 固定工具链。 [AGP 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes) · [Kotlin 与 Gradle 兼容表](https://kotlinlang.org/docs/gradle-configure-project.html)
+- 只在用户主动连接时发现局域网设备。匹配邀请对应的会话服务。面向 API 37 或更高版本时，应在发现前获取适用的系统授权，验证拒绝后能够重新发起。直接访问和系统设备选择器的授权路径按实际交互选择。 [Android 局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)
+- 系统 Photo Picker 只授予所选照片。原件流以限长块复制和哈希，使用应用专用目录暂存。接收库提交前核对长度、SHA-256 和格式。相同内容只发布一次，文件名只作展示。所有数据提交完成后才回执。提供用户主动导出入口后，在应用帮助中说明卸载会移除应用专用资料。 [系统选片](https://developer.android.com/training/data-storage/shared/photo-picker) · [应用专用存储](https://developer.android.com/training/data-storage/app-specific)
+- 每次配对核验邀请中指定的叶证书 SHA-256 指纹。配对码、票据、私钥、原始照片路径和系统 URI 只留在访问所需的边界内。日志和 UI 不输出凭证、完整路径和系统异常文本。
+- Tailscale 使用邀请中的数值地址。中继外层 TLS 先验证系统信任链和主机名，再提交加入票据。相机随界面生命周期运行，二维码在本机解码。
+- 正常使用依赖应用前台、设备在线和对端逐批确认。锁屏、系统结束进程、断线或权限撤销后，未确认的原件可以重新选择并按整张重试。新增后台运行、全量相册权限、删除传播或第三方云服务时单独规划。
+
+## 目录和构建
+
+Android 工程在 `android/`，用 `:protocol` 存放纯 Kotlin/JVM 协议、`:app` 存放 Android 适配和界面。由应用入口装配依赖，按功能在各模块内组织包。Gradle 用例从工程目录执行。
+
+```sh
+cd android
+./gradlew -PprotocolOnly :protocol:test
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+Apple 工程继续用根目录的 Xcode 和 SwiftPM 入口。跨语言用例共用 `Tests/Fixtures/Protocol/` 中的合成数据。从仓库根目录运行 `scripts/test-android-interop.sh` 可以启动临时 Mac TLS 主机并调用 Kotlin 测试。SDK 路径、用户目录、签名和构建产物保留在本地。提交 Gradle Wrapper 和模块依赖锁。
+
+用 `scripts/test-relay.sh --android` 启动实际中继服务并测试 Kotlin 客户端。用 `scripts/package-android.sh debug` 生成调试 APK。指定 `release` 会生成待发布者签名的 APK。图文指南使用 Apple 端与原型共用的 HTML、样式和资源。
+
+## 优秀参考
+
+| 参考 | 用在本项目的做法 |
+| --- | --- |
+| [Android 架构建议](https://developer.android.com/topic/architecture/recommendations) | 单向数据流。界面将用户动作交给 ViewModel，会话状态适配成只读 UI 状态。平台数据访问由明确边界持有。 |
+| [Android Architecture Samples](https://github.com/android/architecture-samples) | 单 Activity、按功能组织 Compose 画面，使用 Flow 和 ViewModel 分离交互与状态。现阶段通过构造参数注入核心接口。 |
+| [Now in Android](https://github.com/android/nowinandroid) | 参考模块间依赖方向和独立测试边界。只有平台依赖或可独立验证的功能才单独拆模块。 |
+| [Kotlin 编码约定](https://kotlinlang.org/docs/coding-conventions.html) | 包目录、命名、格式和 Kotlin API 的基础约定。工程内的协程、协议和异常规则见 [Kotlin 开发规范](kotlin-guidelines.md)。 |
+
+## 验收分层
+
+JVM 验证帧长度、邀请、错误处理、对端状态和真实 TLS 源端核验。无设备时仍可用 Mac 主机和 JVM 客户端做真实回环互通。Android SDK 构建验证 APK，NSD、权限和系统相册要在 Android 真机测。Tailscale 和公网中继要分别在实际网络验收。

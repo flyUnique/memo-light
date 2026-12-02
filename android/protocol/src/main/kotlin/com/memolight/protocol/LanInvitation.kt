@@ -1,0 +1,140 @@
+package com.memolight.protocol
+
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.UnknownHostException
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+
+enum class PairingFailure { INVALID_CODE, EXPIRED, IDENTITY, VERSION, NETWORK, TAILSCALE, RELAY }
+enum class PairingChannel { LAN, TAILSCALE, RELAY }
+
+class PairingException(val failure: PairingFailure) : IOException(failure.name)
+
+internal sealed interface Destination {
+    data object Bonjour : Destination
+    class Tailnet(val endpoint: InetSocketAddress) : Destination
+    class Relay(val host: String, val port: Int, val ticket: ByteArray) : Destination
+}
+
+/** A single-use invitation. Credentials stay in memory and are never formatted for display. */
+class LanInvitation private constructor(
+    internal val id: UUID,
+    internal val token: String,
+    internal val fingerprint: ByteArray,
+    val expiresAt: Instant,
+    internal val destination: Destination,
+) {
+    val serviceName: String get() = "Memolight-$id"
+    val channel: PairingChannel
+        get() = when (destination) {
+            Destination.Bonjour -> PairingChannel.LAN
+            is Destination.Tailnet -> PairingChannel.TAILSCALE
+            is Destination.Relay -> PairingChannel.RELAY
+        }
+
+    fun checkExpiry(now: Instant = Instant.now()) {
+        if (expiresAt <= now) throw PairingException(PairingFailure.EXPIRED)
+    }
+
+    companion object {
+        const val SERVICE_TYPE = "_memolight._tcp"
+        private const val LOCAL_PREFIX = "memolight-backup:1:"
+        private const val ROUTED_PREFIX = "memolight-backup:2:"
+        private const val MAX_EXPIRY = 253_402_300_799L
+        private val numericName = Regex("(?:0x[0-9a-f]+|[0-9]+)(?:\\.(?:0x[0-9a-f]+|[0-9]+))*")
+        private val hostLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        private val ipv6Characters = Regex("[0-9a-f:.]+")
+        private val tailnetPrefix = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())
+
+        fun parse(raw: String, now: Instant = Instant.now()): LanInvitation {
+            if (raw.length > 1024) invalid()
+            val code = raw.trim()
+            val fields: List<String>
+            val destination: Destination
+            when {
+                code.startsWith(LOCAL_PREFIX) && code.encodeToByteArray().size <= 256 -> {
+                    fields = code.removePrefix(LOCAL_PREFIX).split(':')
+                    if (fields.size != 4) invalid()
+                    destination = Destination.Bonjour
+                }
+                code.startsWith(ROUTED_PREFIX) && code.encodeToByteArray().size <= 512 -> {
+                    fields = code.removePrefix(ROUTED_PREFIX).split('|')
+                    destination = routed(fields)
+                }
+                else -> invalid()
+            }
+            val id = try {
+                UUID.fromString(fields[0]).also {
+                    if (!it.toString().equals(fields[0], ignoreCase = true)) invalid()
+                }
+            } catch (_: IllegalArgumentException) {
+                invalid()
+            }
+            key(fields[1])
+            val fingerprint = key(fields[2])
+            val expiry = fields[3].toLongOrNull()?.takeIf { it in 1..MAX_EXPIRY } ?: invalid()
+            return LanInvitation(id, fields[1], fingerprint, Instant.ofEpochSecond(expiry), destination).also {
+                it.checkExpiry(now)
+            }
+        }
+
+        private fun routed(fields: List<String>): Destination {
+            if (fields.size !in 7..8) invalid()
+            val port = fields[6].toIntOrNull()?.takeIf { it in 1..65535 } ?: invalid()
+            val host = fields[5].trim().lowercase()
+            if (host.any { it !in '!'..'~' }) invalid()
+            val literal = if (host.startsWith('[') && host.endsWith(']')) {
+                host.substring(1, host.lastIndex).also { if (':' !in it) invalid() }
+            } else host
+            val address = numericAddress(literal)
+            return when {
+                fields[4] == "tailscale" && fields.size == 7 -> {
+                    if (address == null || !isTailnet(address.address, ':' in literal)) invalid()
+                    Destination.Tailnet(InetSocketAddress(address, port))
+                }
+                fields[4] == "relay" && fields.size == 8 -> {
+                    val name = if (address != null) literal else dnsName(literal)
+                    Destination.Relay(name, port, key(fields[7]))
+                }
+                else -> invalid()
+            }
+        }
+
+        private fun numericAddress(host: String): InetAddress? {
+            if (':' in host) {
+                if (!ipv6Characters.matches(host)) invalid()
+                return try { InetAddress.getByName(host) } catch (_: UnknownHostException) { invalid() }
+            }
+            val parts = host.split('.')
+            if (parts.size != 4) return null
+            val bytes = ByteArray(4)
+            for ((index, part) in parts.withIndex()) {
+                val number = part.toIntOrNull() ?: return null
+                if (number !in 0..255 || number.toString() != part) return null
+                bytes[index] = number.toByte()
+            }
+            return InetAddress.getByAddress(bytes)
+        }
+
+        private fun isTailnet(bytes: ByteArray, ipv6: Boolean): Boolean =
+            if (ipv6) bytes.size == 16 && tailnetPrefix.indices.all { bytes[it] == tailnetPrefix[it] }
+            else bytes.size == 4 && bytes[0] == 100.toByte() && bytes[1] in 64..127
+
+        private fun dnsName(host: String): String {
+            val name = host.removeSuffix(".")
+            if (name.length !in 1..253 || numericName.matches(name) || !name.split('.').all(hostLabel::matches)) invalid()
+            return name
+        }
+
+        private fun key(encoded: String): ByteArray {
+            val decoded = try { Base64.getDecoder().decode(encoded) } catch (_: IllegalArgumentException) { invalid() }
+            if (decoded.size != 32 || Base64.getEncoder().encodeToString(decoded) != encoded) invalid()
+            return decoded
+        }
+
+        private fun invalid(): Nothing = throw PairingException(PairingFailure.INVALID_CODE)
+    }
+}

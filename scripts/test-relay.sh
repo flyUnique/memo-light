@@ -55,5 +55,10 @@ for ((attempt=0; attempt<100; attempt++)); do
 done
 if [[ -z "$MEMOLIGHT_TEST_RELAY_PORT" ]]; then echo "Test relay did not become ready." >&2; exit 1; fi
 export MEMOLIGHT_TEST_RELAY_PORT
-if [[ $# == 0 ]]; then set -- --filter 'BackupReplayTests|RelayInterruptionTests'; fi
-swift test "$@"
+if [[ ${1:-} == --android ]]; then
+    shift
+    MEMOLIGHT_ANDROID_INTEROP_CHANNEL=relay scripts/test-android-interop.sh "$@"
+else
+    if [[ $# == 0 ]]; then set -- --filter 'BackupReplayTests|RelayInterruptionTests'; fi
+    swift test "$@"
+fi
