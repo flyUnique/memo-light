@@ -4,7 +4,7 @@ import Foundation
 struct LANReceivingSession: Sendable {
     let wire: LANWire
     let receiver: any BackupReceiver
-    let onBatchOffer: @Sendable (Int) async -> Bool
+    let onBatchOffer: @Sendable (Int) async -> LANBatchDecision
     let onPhotoProgress: PhotoProgressObserver?
     let onBatchUpdate: @Sendable (LANBatchUpdate) async -> Void
 

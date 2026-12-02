@@ -208,6 +208,10 @@ internal class BluetoothPublication(private val context: Context, private val on
         catch (_: IllegalStateException) { /* Bluetooth has been turned off. */ }
         catch (_: SecurityException) { /* The permission may have been revoked. */ }
         advertiser = null
+        // Keep the accepted CoC link, and remove the expired offer before another invitation registers its service.
+        try { gatt?.clearServices() }
+        catch (_: IllegalStateException) { /* Bluetooth has been turned off. */ }
+        catch (_: SecurityException) { /* The permission may have been revoked. */ }
     }
 
     @Synchronized

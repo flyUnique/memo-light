@@ -108,6 +108,10 @@ class LanPairingTest {
             assertEquals("ready", wire.control().name)
             wire.send(Control.decode("""{"ready":{"requiresBatch":true}}"""))
 
+            val busyOffer = UUID.randomUUID().toString()
+            wire.send(Control.of("offerBatch", "id" to JsonPrimitive(busyOffer), "total" to JsonPrimitive(2)))
+            wire.control().check("batchBusy", busyOffer)
+
             for (abort in listOf(true, false)) {
                 val offer = UUID.randomUUID().toString()
                 wire.send(Control.of("offerBatch", "id" to JsonPrimitive(offer), "total" to JsonPrimitive(1)))
@@ -151,7 +155,7 @@ class LanPairingTest {
                             return true
                         }
                     }
-                    BackupSession(connection, this, memory, { true }, { progress, done ->
+                    BackupSession(connection, this, memory, { if (it == 2) ReceiveDecision.BUSY else ReceiveDecision.ACCEPT }, { progress, done ->
                         if (done && progress.stored == 1) finished.complete(progress)
                     }, {}).use { session ->
                         session.start()

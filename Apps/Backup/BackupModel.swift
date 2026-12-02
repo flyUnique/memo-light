@@ -8,6 +8,51 @@ import Observation
 @Observable
 final class BackupModel {
     enum SendPhase { case selecting, awaitingAcceptance, sending, finished, interrupted }
+    enum DeliveryPhase { case idle, queued, awaitingAcceptance, sending, finished, declined, failed }
+
+    struct Peer: Identifiable {
+        let id: UUID
+        let name: String
+        var channel: PairingChannel
+        var isConnected = true
+        var isSelected = true
+        var phase = DeliveryPhase.idle
+        var progress: BackupProgress?
+        var photoProgress: PhotoTransferProgress?
+        var message: String?
+    }
+
+    private struct PeerConnection {
+        let session: LANSession
+        let receiver: BatchLibraryReceiver
+        let releaseNearby: (() -> Void)?
+        let monitor: Task<Void, Never>?
+    }
+
+    private(set) var peers: [Peer] = []
+    private(set) var isPairingAdditionalDevice = false
+    var hasPendingPeer: Bool { session != nil }
+    var canAddDevice: Bool { canModifyPeers && connections.count < 8 }
+    var reconnectingPeerName: String? { peers.first { $0.id == reconnectingPeerID }?.name }
+    var incomingPeerName: String? {
+        peers.first { $0.id == incomingPeerID }?.name
+            ?? (incomingPeerID != nil && incomingPeerID == pendingPeerID ? "设备 \(nextPeerNumber)" : nil)
+    }
+
+    private var connections: [UUID: PeerConnection] = [:]
+    private var pendingPeerID: UUID?
+    private var reconnectingPeerID: UUID?
+    private var incomingPeerID: UUID?
+    private var nextPeerNumber = 1
+    private var sendTask: Task<Void, Never>?
+    private var sendingBatchID: UUID?
+    private var legacyTarget: UUID?
+    private var activeDeliveries: [UUID: (channel: PairingChannel, task: Task<Void, Never>)] = [:]
+    private var deliveryEvents: AsyncStream<UUID>.Continuation?
+    var singleRecipientProgressID: UUID? {
+        guard peers.count == 1, progress != nil, sendPhase == .sending || sendPhase == .finished else { return nil }
+        return legacyTarget
+    }
 
     struct NearbyPairingFailure: Error {
         let message: String
@@ -20,7 +65,7 @@ final class BackupModel {
     private(set) var incomingCount: Int?
     private(set) var sendPhase = SendPhase.selecting
     var isAwaitingAcceptance: Bool { sendPhase == .awaitingAcceptance }
-    var isRunning: Bool { isAwaitingAcceptance || sendPhase == .sending }
+    var isRunning: Bool { sendingBatchID != nil }
     private(set) var records: [BackupRecord] = []
     private(set) var libraryReadError: String?
     private var inventoryTask: Task<Void, Never>?
@@ -28,17 +73,19 @@ final class BackupModel {
     private(set) var notice: String?
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
-    private(set) var activeChannel: PairingChannel?
+    private var pairingChannel: PairingChannel?
+    var activeChannel: PairingChannel? { pairingChannel ?? peers.first { $0.isConnected }?.channel }
     var invitationStatus: String? {
         guard invitation != nil else { return nil }
         if publishesNearby { return "等待附近设备" }
-        return activeChannel == .localNetwork ? "等待扫码" : "等待连接"
+        return pairingChannel == .localNetwork ? "等待扫码" : "等待连接"
     }
     var nearbyVerificationCode: String? { session?.nearbyVerificationCode }
     private var releaseNearby: (() -> Void)?
     private(set) var isReceivingBatch = false
-    var canSend: Bool { isReady && !isRunning && incomingCount == nil && !isReceivingBatch }
-    private(set) var isReady = false
+    var canSend: Bool { isReady && canModifyPeers }
+    var canSendToSelection: Bool { canSend && peers.contains { $0.isConnected && $0.isSelected } }
+    var isReady: Bool { peers.contains { $0.isConnected } }
     private(set) var isBusy = false
     var folder: URL? { library?.repository.root }
     private var itemIDs: [SourceItemID] = []
@@ -51,6 +98,14 @@ final class BackupModel {
     }
 
     private var connectionInProgress: Bool { isBusy || hasSession || invitation != nil }
+    private var pairingInProgress: Bool { isBusy || hasPendingPeer || invitation != nil }
+    var canModifyPeers: Bool {
+        !pairingInProgress && !isPairingAdditionalDevice && !isRunning && incomingCount == nil && !isReceivingBatch
+    }
+    var canStartPairing: Bool {
+        !pairingInProgress && !isRunning && incomingCount == nil && !isReceivingBatch
+            && connections.count < 8 && (!isReady || isPairingAdditionalDevice)
+    }
     private(set) var publishesNearby = false
     private(set) var isHostingInvitation = false
 
@@ -131,9 +186,9 @@ final class BackupModel {
     private var monitor: Task<Void, Never>?
     private var operation = UUID()
     private var latestBatchID: UUID?
-    private var incomingDecision: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
+    private var incomingDecision: (id: UUID, peerID: UUID, continuation: CheckedContinuation<LANBatchDecision, Never>)?
 
-    var hasSession: Bool { session != nil }
+    var hasSession: Bool { hasPendingPeer || isReady }
 
     func showNotice(_ message: String) {
         notice = message
@@ -304,14 +359,44 @@ final class BackupModel {
         progress = nil
         sendPhase = .selecting
         notice = nil
+        for index in peers.indices {
+            peers[index].phase = .idle
+            peers[index].progress = nil
+            peers[index].photoProgress = nil
+            peers[index].message = nil
+        }
+    }
+
+    func beginAddingDevice() {
+        guard canAddDevice else { return }
+        isPairingAdditionalDevice = true
+        notice = nil
+    }
+
+    func setPeerSelected(_ id: UUID, selected: Bool) {
+        guard canModifyPeers, let index = peers.firstIndex(where: { $0.id == id && $0.isConnected }) else { return }
+        peers[index].isSelected = selected
+    }
+
+    func removePeer(_ id: UUID) {
+        guard canModifyPeers, connections[id] == nil else { return }
+        peers.removeAll { $0.id == id }
+        if legacyTarget == id {
+            legacyTarget = nil
+            progress = nil
+            outgoingPhotoProgress = nil
+            sendPhase = .selecting
+        }
     }
 
     func selectChannel(_ channel: PairingChannel) {
         guard channel != selectedChannel else { return }
         selectedChannel = channel
         // An accepted connection owns its transport. A pending invitation can be withdrawn immediately.
-        if !hasSession {
-            if connectionInProgress { disconnect() }
+        if isHostingInvitation {
+            resetPairing(keepOpen: true)
+            notice = nil
+        } else if !hasSession {
             notice = nil
         }
         #if os(iOS)
@@ -322,7 +407,7 @@ final class BackupModel {
     }
 
     func startPairing(nearby: NearbyPublication? = nil) {
-        guard !connectionInProgress else { return }
+        guard canStartPairing else { return }
         let channel = selectedChannel
         if channel == .bluetooth && nearby == nil { return }
         let publication = channel.storedProfile == nil ? nearby : nil
@@ -343,7 +428,7 @@ final class BackupModel {
             return
         }
         let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
-        activeChannel = channel
+        pairingChannel = channel
         isBusy = true
         isHostingInvitation = true
         notice = nil
@@ -367,7 +452,7 @@ final class BackupModel {
                     await newHost.allowNearby()
                     try await publication.start(newHost, channel == .bluetooth) { [weak self] message in
                         guard let self, self.operation == current, self.publishesNearby else { return }
-                        self.disconnect()
+                        self.resetPairing(keepOpen: true)
                         self.notice = message
                     }
                     guard operation == current, !Task.isCancelled else { await newHost.cancel(); return }
@@ -392,7 +477,7 @@ final class BackupModel {
                 isHostingInvitation = false
                 report(error, fallback: publication == nil ? channel.connectionHelp : "无法开启附近配对，请重试。",
                        nearby: publication != nil)
-                activeChannel = nil
+                pairingChannel = nil
                 await failedHost?.cancel()
             }
         }
@@ -400,19 +485,19 @@ final class BackupModel {
 
     func cancelHostingInvitation() {
         guard isHostingInvitation else { return }
-        disconnect()
+        cancelPairing()
     }
 
     func appDidEnterBackground() {
         guard isHostingInvitation else { return }
         // A published remote code can be shared in another app within the existing invitation lifetime.
-        if activeChannel?.storedProfile != nil, let invitation, invitation.expiresAt > Date() { return }
+        if pairingChannel?.storedProfile != nil, let invitation, invitation.expiresAt > Date() { return }
         cancelHostingInvitation()
         notice = "邀请已取消。返回后可以重新创建配对邀请。"
     }
 
     func join(_ code: String) {
-        guard !isBusy, !hasSession else { return }
+        guard canStartPairing else { return }
         do {
             let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
             let channel = PairingChannel(invitation.accessRoute)
@@ -431,10 +516,10 @@ final class BackupModel {
 
     private func joinConnection(channel: PairingChannel?, release: (() -> Void)?,
                                 connect: @escaping () async throws -> (LANSession, PairingChannel)) {
-        guard !isBusy, !hasSession else { return }
+        guard canStartPairing else { return }
         isBusy = true
         notice = nil
-        activeChannel = channel
+        pairingChannel = channel
         releaseNearby = release
         let current = UUID()
         operation = current
@@ -452,33 +537,26 @@ final class BackupModel {
                 releaseNearby = nil
                 let fallback = release == nil ? "无法连接设备，请重新获取配对码。"
                     : "无法连接附近设备，请检查蓝牙后重试。"
-                report(error, fallback: activeChannel?.connectionHelp ?? fallback, nearby: release != nil)
-                activeChannel = nil
+                report(error, fallback: pairingChannel?.connectionHelp ?? fallback, nearby: release != nil)
+                pairingChannel = nil
             }
         }
     }
 
     func setSession(_ connection: LANSession, channel: PairingChannel = .localNetwork) {
         session = connection
-        activeChannel = channel
-        isReady = false
-        incomingProgress = nil
-        incomingPhotoProgress = nil
-        outgoingPhotoProgress = nil
-        if sendPhase != .interrupted {
-            progress = nil
-            sendPhase = .selecting
-        }
+        pairingChannel = channel
+        pendingPeerID = reconnectingPeerID ?? UUID()
         monitor?.cancel()
         monitor = Task { [weak self] in
             await connection.waitForDisconnect()
-            guard !Task.isCancelled, let self, self.session === connection else { return }
-            self.disconnect()
+            guard !Task.isCancelled else { return }
+            self?.connectionEnded(connection)
         }
     }
 
     func approve(verifiedNearby: Bool = false) {
-        guard let connection = session, !isBusy, !isReady,
+        guard let connection = session, let peerID = pendingPeerID, let channel = pairingChannel, !isBusy,
               connection.nearbyVerificationCode == nil || verifiedNearby else { return }
         let receiver = BatchLibraryReceiver()
         batchReceiver = receiver
@@ -491,9 +569,9 @@ final class BackupModel {
             do {
                 try await connection.approve(
                     receiver: receiver,
-                    onBatchOffer: { [weak self, weak connection] count in
-                        guard let connection else { return false }
-                        return await self?.confirmIncoming(count, on: connection) ?? false
+                    onBatchDecision: { [weak self, weak connection] count in
+                        guard let connection else { return .decline }
+                        return await self?.confirmIncoming(count, on: connection) ?? .decline
                     },
                     onPhotoProgress: { [weak self, weak connection] update in
                         guard let connection else { return }
@@ -505,7 +583,24 @@ final class BackupModel {
                     }
                 )
                 guard !Task.isCancelled, session === connection else { return }
-                isReady = true
+                connections[peerID] = PeerConnection(session: connection, receiver: receiver,
+                                                     releaseNearby: releaseNearby, monitor: monitor)
+                if let index = peers.firstIndex(where: { $0.id == peerID }) {
+                    peers[index].channel = channel
+                    peers[index].isConnected = true
+                    peers[index].message = nil
+                } else {
+                    peers.append(Peer(id: peerID, name: "设备 \(nextPeerNumber)", channel: channel))
+                    nextPeerNumber += 1
+                }
+                session = nil
+                pendingPeerID = nil
+                pairingChannel = nil
+                batchReceiver = nil
+                releaseNearby = nil
+                monitor = nil
+                isPairingAdditionalDevice = false
+                reconnectingPeerID = nil
             } catch {
                 if !Task.isCancelled && session === connection {
                     report(error, fallback: "无法确认配对。请断开连接并重新配对。")
@@ -514,19 +609,35 @@ final class BackupModel {
         }
     }
 
-    private func confirmIncoming(_ count: Int, on connection: LANSession) async -> Bool {
-        guard session === connection, incomingDecision == nil else { return false }
+    private func peerID(for connection: LANSession) -> UUID? {
+        if session === connection { return pendingPeerID }
+        return connections.first { $0.value.session === connection }?.key
+    }
+
+    private func confirmIncoming(_ count: Int, on connection: LANSession) async -> LANBatchDecision {
+        guard let peerID = peerID(for: connection) else { return .decline }
+        guard incomingDecision == nil, !isReceivingBatch else { return .busy }
+        // A return offer on this link already follows its prior batch's wire acknowledgment.
+        let outgoing = peers.filter { $0.id != peerID && ($0.phase == .awaitingAcceptance || $0.phase == .sending) }
+        let channel = peers.first { $0.id == peerID }?.channel ?? pairingChannel
+        guard outgoing.count < 2, !peers.contains(where: { $0.phase == .queued }),
+              channel != .bluetooth || !outgoing.contains(where: { $0.channel == .bluetooth }) else {
+            return .busy
+        }
         let id = UUID()
         return await withTaskCancellationHandler {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return .decline }
             return await withCheckedContinuation { continuation in
-                latestBatchID = id
-                incomingDecision = (id, continuation)
+                incomingPeerID = peerID
+                incomingDecision = (id, peerID, continuation)
                 incomingCount = count
                 incomingProgress = nil
-                if sendPhase == .finished {
-                    progress = nil
-                    sendPhase = .selecting
+                if peers.count <= 1 || legacyTarget == peerID {
+                    latestBatchID = id
+                    if sendPhase == .finished {
+                        progress = nil
+                        sendPhase = .selecting
+                    }
                 }
                 notice = nil
             }
@@ -538,133 +649,309 @@ final class BackupModel {
     func decideIncoming(_ accepted: Bool, matching id: UUID? = nil) {
         guard let incomingDecision, id == nil || id == incomingDecision.id else { return }
         if accepted {
-            guard let library, let batchReceiver else { return }
-            batchReceiver.library = library
+            let receiver = connections[incomingDecision.peerID]?.receiver
+                ?? (incomingDecision.peerID == pendingPeerID ? batchReceiver : nil)
+            guard let library, let receiver else { return }
+            receiver.library = library
             isReceivingBatch = true
+        } else {
+            incomingPeerID = nil
         }
         self.incomingDecision = nil
         incomingCount = nil
-        incomingDecision.continuation.resume(returning: accepted)
+        incomingDecision.continuation.resume(returning: accepted ? .accept : .decline)
     }
 
     private func updateIncoming(_ update: LANBatchUpdate, on connection: LANSession) {
-        guard session === connection else { return }
+        guard let peerID = peerID(for: connection), incomingPeerID == peerID else { return }
         incomingProgress = update
         if update.isFinished {
             incomingPhotoProgress = nil
             isReceivingBatch = false
-            batchReceiver?.library = nil
+            (connections[peerID]?.receiver ?? batchReceiver)?.library = nil
             if update.stored > 0 { startInventoryRefresh(afterWrite: true) }
         }
     }
 
     private func updateIncomingPhoto(_ update: PhotoTransferProgress?, on connection: LANSession) {
-        guard session === connection, isReceivingBatch else { return }
+        guard let peerID = peerID(for: connection), incomingPeerID == peerID, isReceivingBatch else { return }
         incomingPhotoProgress = update
     }
 
     func send() {
-        guard canSend, let connection = session, let source, !itemIDs.isEmpty else { return }
+        guard canSendToSelection else { return }
+        startSending(to: peers.filter { $0.isConnected && $0.isSelected })
+    }
+
+    func retryPeer(_ id: UUID) {
+        guard canModifyPeers, let peer = peers.first(where: { $0.id == id }) else { return }
+        if peer.isConnected {
+            startSending(to: [peer])
+        } else {
+            guard connections.count < 8 else { return }
+            selectChannel(peer.channel)
+            reconnectingPeerID = id
+            isPairingAdditionalDevice = true
+            notice = nil
+        }
+    }
+
+    private func startSending(to targets: [Peer]) {
+        guard let source, !targets.isEmpty, !itemIDs.isEmpty else { return }
         let items = itemIDs
         let id = UUID()
+        sendingBatchID = id
         latestBatchID = id
+        legacyTarget = targets.count == 1 ? targets.first?.id : nil
         incomingProgress = nil
-        progress = BackupProgress(total: items.count)
+        progress = legacyTarget == nil ? nil : BackupProgress(total: items.count)
         outgoingPhotoProgress = nil
         sendPhase = .awaitingAcceptance
         notice = nil
-        task = Task { [self] in
-            do {
-                let accepted = try await connection.beginBatch(count: items.count)
-                guard session === connection else { return }
-                guard accepted else {
-                    progress = nil
-                    sendPhase = .selecting
-                    if latestBatchID == id { notice = "接收端拒绝了本批照片。可以重新发送这一批。" }
-                    return
-                }
-                sendPhase = .sending
-                let result = await BackupRunner().run(
-                    items: items, source: source, receiver: connection, onPhotoProgress: { [weak self] update in
-                        await self?.updateOutgoingPhoto(update, on: connection, batchID: id)
-                    }
-                ) { [weak self] update in
-                    await self?.setProgress(update, on: connection)
-                }
-                guard session === connection else { return }
-                if result.interrupted {
-                    disconnect()
-                    return
-                }
-                try await connection.finishBatch(failed: result.failures.count)
-                guard session === connection else { return }
-                // The peer may have offered the next batch immediately after acknowledging this one.
-                if latestBatchID == id {
-                    sendPhase = .finished
-                } else {
-                    progress = nil
-                    sendPhase = .selecting
-                }
-            } catch LANError.sessionBusy where isAwaitingAcceptance {
-                guard session === connection else { return }
-                progress = nil
-                sendPhase = .selecting
-                if latestBatchID == id { notice = "对方正在发起备份，请稍后重试这一批。" }
-            } catch {
-                guard session === connection else { return }
-                disconnect()
-                report(error, fallback: "无法完成这批备份。请检查连接后重试。")
+        let targetIDs = Set(targets.map(\.id))
+        for index in peers.indices where targetIDs.contains(peers[index].id) {
+            peers[index].phase = .queued
+            peers[index].progress = BackupProgress(total: items.count)
+            peers[index].photoProgress = nil
+            peers[index].message = nil
+        }
+
+        let shared = targets.count > 1 ? BackupRunner.SharedSelection(source: source, recipients: targetIDs) : nil
+        let events = AsyncStream<UUID>.makeStream()
+        deliveryEvents = events.continuation
+        sendTask = Task { [self] in
+            await withTaskCancellationHandler {
+                await scheduleDeliveries(targets, batchID: id, items: items, source: source, shared: shared, events: events)
+                finishSendingBatch(id)
+                await shared?.close()
+            } onCancel: {
+                Task { await shared?.close() }
             }
         }
     }
 
-    private func setProgress(_ update: BackupProgress, on connection: LANSession) {
-        if session === connection { progress = update }
+    private func scheduleDeliveries(
+        _ targets: [Peer], batchID: UUID, items: [SourceItemID], source: any PhotoSource,
+        shared: BackupRunner.SharedSelection?,
+        events: (stream: AsyncStream<UUID>, continuation: AsyncStream<UUID>.Continuation)
+    ) async {
+        var remaining = targets
+        var completed = events.stream.makeAsyncIterator()
+        while !Task.isCancelled && sendingBatchID == batchID {
+            while activeDeliveries.count < 2, let index = remaining.firstIndex(where: { target in
+                target.channel != .bluetooth || !activeDeliveries.values.contains { $0.channel == .bluetooth }
+            }) {
+                let target = remaining.remove(at: index)
+                guard let connection = connections[target.id]?.session,
+                      let peerIndex = activeDelivery(target.id, on: connection, batchID: batchID) else { continue }
+                peers[peerIndex].phase = .awaitingAcceptance
+                let worker = Task {
+                    await deliver(to: target.id, on: connection, batchID: batchID, items: items,
+                                  source: source, shared: shared)
+                    events.continuation.yield(target.id)
+                }
+                activeDeliveries[target.id] = (target.channel, worker)
+            }
+            guard !activeDeliveries.isEmpty, let recipient = await completed.next(), sendingBatchID == batchID else { break }
+            activeDeliveries.removeValue(forKey: recipient)
+            await shared?.withdraw(recipient)
+        }
     }
 
-    private func updateOutgoingPhoto(_ update: PhotoTransferProgress?, on connection: LANSession, batchID: UUID) {
-        guard session === connection, latestBatchID == batchID, sendPhase == .sending else { return }
-        outgoingPhotoProgress = update
+    private func finishSendingBatch(_ id: UUID) {
+        guard sendingBatchID == id else { return }
+        sendingBatchID = nil
+        for delivery in activeDeliveries.values { delivery.task.cancel() }
+        activeDeliveries.removeAll()
+        deliveryEvents?.finish()
+        deliveryEvents = nil
+        sendTask = nil
+        if legacyTarget == nil { sendPhase = .finished }
     }
 
-    func disconnect() {
-        let receivingLibrary = isReceivingBatch ? library : nil
+    private func deliver(
+        to peerID: UUID, on connection: LANSession, batchID: UUID, items: [SourceItemID],
+        source: any PhotoSource, shared: BackupRunner.SharedSelection?
+    ) async {
+        guard activeDelivery(peerID, on: connection, batchID: batchID) != nil else { return }
+        do {
+            let accepted = try await connection.beginBatch(count: items.count)
+            guard let index = activeDelivery(peerID, on: connection, batchID: batchID) else { return }
+            guard accepted else {
+                completeDelivery(at: index, phase: .declined, batchID: batchID,
+                                 message: "接收端拒绝了本批照片。可以重新发送这一批。")
+                return
+            }
+            peers[index].phase = .sending
+            sendPhase = .sending
+            let onPhoto: PhotoProgressObserver = { [weak self] update in
+                await self?.updateOutgoingPhoto(update, peerID: peerID, on: connection, batchID: batchID)
+            }
+            let onCounts: @Sendable (BackupProgress) async -> Void = { [weak self] update in
+                await self?.updateOutgoingCounts(update, peerID: peerID, on: connection, batchID: batchID)
+            }
+            let runner = BackupRunner()
+            let result: BackupProgress
+            if let shared {
+                result = await runner.run(items: items, selection: shared, recipient: peerID, receiver: connection,
+                                          onPhotoProgress: onPhoto, onProgress: onCounts)
+            } else {
+                result = await runner.run(items: items, source: source, receiver: connection,
+                                          onPhotoProgress: onPhoto, onProgress: onCounts)
+            }
+            guard activeDelivery(peerID, on: connection, batchID: batchID) != nil else { return }
+            if result.interrupted {
+                disconnectPeer(peerID)
+                return
+            }
+            try await connection.finishBatch(failed: result.failures.count)
+            if let index = activeDelivery(peerID, on: connection, batchID: batchID) {
+                completeDelivery(at: index, phase: .finished, batchID: batchID)
+            }
+        } catch LANError.sessionBusy {
+            if let index = activeDelivery(peerID, on: connection, batchID: batchID) {
+                completeDelivery(at: index, phase: .failed, batchID: batchID,
+                                 message: "对方正在发起备份，请稍后重试这一批。")
+            }
+        } catch {
+            guard activeDelivery(peerID, on: connection, batchID: batchID) != nil else { return }
+            disconnectPeer(peerID)
+        }
+    }
+
+    private func activeDelivery(_ peerID: UUID, on connection: LANSession, batchID: UUID) -> Int? {
+        guard sendingBatchID == batchID, connections[peerID]?.session === connection else { return nil }
+        return peers.firstIndex { $0.id == peerID }
+    }
+
+    private func completeDelivery(at index: Int, phase: DeliveryPhase, batchID: UUID, message: String? = nil) {
+        peers[index].phase = phase
+        peers[index].message = message
+        peers[index].photoProgress = nil
+        guard legacyTarget == peers[index].id else { return }
+        outgoingPhotoProgress = nil
+        if phase == .finished && latestBatchID == batchID {
+            sendPhase = .finished
+        } else {
+            progress = nil
+            sendPhase = .selecting
+            if latestBatchID == batchID { notice = message }
+        }
+    }
+
+    private func updateOutgoingCounts(_ update: BackupProgress, peerID: UUID, on connection: LANSession, batchID: UUID) {
+        guard let index = activeDelivery(peerID, on: connection, batchID: batchID) else { return }
+        peers[index].progress = update
+        if legacyTarget == peerID { progress = update }
+    }
+
+    private func updateOutgoingPhoto(_ update: PhotoTransferProgress?, peerID: UUID, on connection: LANSession, batchID: UUID) {
+        guard let index = activeDelivery(peerID, on: connection, batchID: batchID) else { return }
+        peers[index].photoProgress = update
+        if legacyTarget == peerID && latestBatchID == batchID { outgoingPhotoProgress = update }
+    }
+
+    func cancelPairing() {
+        resetPairing(keepOpen: false)
+    }
+
+    private func resetPairing(keepOpen: Bool) {
+        let previousHost = host
+        let previousSession = session
+        let previousPeerID = pendingPeerID
         operation = UUID()
         task?.cancel()
         task = nil
-        releaseNearby?()
-        releaseNearby = nil
         monitor?.cancel()
         monitor = nil
-        decideIncoming(false)
-        if isRunning { sendPhase = .interrupted }
-        let previousHost = host
+        releaseNearby?()
+        releaseNearby = nil
         host = nil
+        session = nil
+        pendingPeerID = nil
+        pairingChannel = nil
+        invitation = nil
+        isBusy = false
         publishesNearby = false
         isHostingInvitation = false
-        let previousSession = session
-        session = nil
-        invitation = nil
-        isReady = false
-        isBusy = false
-        isReceivingBatch = false
-        incomingPhotoProgress = nil
-        outgoingPhotoProgress = nil
-        latestBatchID = nil
+        if !keepOpen {
+            isPairingAdditionalDevice = false
+            reconnectingPeerID = nil
+        }
+        let receivingLibrary = clearIncoming(from: previousPeerID)
         batchReceiver?.library = nil
         batchReceiver = nil
-        activeChannel = nil
         pairingCode = ""
-        notice = previousSession == nil ? nil : "连接已结束。可以重新配对后重试。"
         Task {
             await previousHost?.cancel()
-            if let previousSession {
-                await previousSession.disconnect()
-                if let receivingLibrary, library === receivingLibrary {
-                    startInventoryRefresh(afterWrite: true)
-                }
+            await previousSession?.disconnect()
+            if let receivingLibrary, library === receivingLibrary {
+                startInventoryRefresh(afterWrite: true)
             }
         }
+    }
+
+    private func clearIncoming(from peerID: UUID?) -> BackupLibraryAccess? {
+        guard let peerID, incomingPeerID == peerID else { return nil }
+        let receivingLibrary = isReceivingBatch ? library : nil
+        decideIncoming(false)
+        incomingPeerID = nil
+        isReceivingBatch = false
+        incomingPhotoProgress = nil
+        return receivingLibrary
+    }
+
+    private func connectionEnded(_ connection: LANSession) {
+        if session === connection {
+            cancelPairing()
+            notice = "连接已结束。可以重新配对后重试。"
+        } else if let peerID = peerID(for: connection) {
+            disconnectPeer(peerID)
+        }
+    }
+
+    func disconnectPeer(_ id: UUID) {
+        guard let peer = connections.removeValue(forKey: id),
+              let index = peers.firstIndex(where: { $0.id == id }) else { return }
+        let receivingLibrary = clearIncoming(from: id)
+        peer.monitor?.cancel()
+        peer.releaseNearby?()
+        peer.receiver.library = nil
+        peers[index].isConnected = false
+        peers[index].photoProgress = nil
+        let message = "连接已结束。可以重新配对后重试。"
+        switch peers[index].phase {
+        case .queued, .awaitingAcceptance, .sending:
+            peers[index].phase = .failed
+            peers[index].message = message
+            if legacyTarget == id {
+                sendPhase = .interrupted
+                outgoingPhotoProgress = nil
+            }
+        default:
+            peers[index].message = message
+        }
+        if !isReady { notice = message }
+        if let sendingBatchID {
+            // Closing a peer cannot interrupt an original provider blocked before its first read.
+            activeDeliveries[id]?.task.cancel()
+            deliveryEvents?.yield(id)
+            if !peers.contains(where: { $0.phase == .queued || $0.phase == .awaitingAcceptance || $0.phase == .sending }) {
+                sendTask?.cancel()
+                finishSendingBatch(sendingBatchID)
+            }
+        }
+        Task {
+            await peer.session.disconnect()
+            if let receivingLibrary, library === receivingLibrary {
+                startInventoryRefresh(afterWrite: true)
+            }
+        }
+    }
+
+    func disconnect() {
+        cancelPairing()
+        for id in Array(connections.keys) { disconnectPeer(id) }
     }
 
     #if os(macOS)

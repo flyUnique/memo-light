@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.OutputStream
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,9 +34,23 @@ data class BackupPhoto(val digest: String, val byteCount: Long, val displayName:
 }
 
 /** The sender owns one immutable, temporary snapshot until its transfer or probe finishes. */
-class PreparedPhoto(val photo: BackupPhoto, private val snapshot: File) : Closeable {
+class PreparedPhoto private constructor(
+    val photo: BackupPhoto,
+    private val snapshot: File,
+    private val release: () -> Unit,
+) : Closeable {
+    private val closed = AtomicBoolean()
+
+    constructor(photo: BackupPhoto, snapshot: File) : this(photo, snapshot, { snapshot.delete() })
+
     fun open(): InputStream = snapshot.inputStream()
-    override fun close() { snapshot.delete() }
+
+    /** The owner keeps the snapshot open until the borrowed copy closes and invokes [onClose]. */
+    fun borrow(onClose: () -> Unit = {}): PreparedPhoto = PreparedPhoto(photo, snapshot, onClose)
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) release()
+    }
 }
 
 enum class PhotoFailure(internal val wireCode: String) {

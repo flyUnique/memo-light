@@ -102,10 +102,25 @@ public actor LANSession: BackupReceiver {
         onPhotoProgress: PhotoProgressObserver?,
         onBatchUpdate: @escaping @Sendable (LANBatchUpdate) async -> Void = { _ in }
     ) async throws {
+        try await approve(
+            receiver: receiver,
+            onBatchDecision: { await onBatchOffer($0) ? .accept : .decline },
+            onPhotoProgress: onPhotoProgress,
+            onBatchUpdate: onBatchUpdate
+        )
+    }
+
+    /// Lets a receiver with other sessions distinguish unavailable capacity from a user's decline.
+    public func approve(
+        receiver: any BackupReceiver,
+        onBatchDecision: @escaping @Sendable (Int) async -> LANBatchDecision,
+        onPhotoProgress: PhotoProgressObserver? = nil,
+        onBatchUpdate: @escaping @Sendable (LANBatchUpdate) async -> Void = { _ in }
+    ) async throws {
         guard !disconnected else { throw BackupError.disconnected }
         guard !active, !approving, let approvalReader else { throw LANError.sessionBusy }
         let receiving = LANReceivingSession(
-            wire: wire, receiver: receiver, onBatchOffer: onBatchOffer,
+            wire: wire, receiver: receiver, onBatchOffer: onBatchDecision,
             onPhotoProgress: onPhotoProgress, onBatchUpdate: onBatchUpdate
         )
         approving = true
@@ -188,11 +203,11 @@ public actor LANSession: BackupReceiver {
                     try await Task.sleep(for: LANWire.batchReviewTimeout)
                     await self?.expireReview(id: id)
                 }
-                let accepted = await receiving.onBatchOffer(total)
+                let decision = await receiving.onBatchOffer(total)
                 deadline.cancel()
                 guard !Task.isCancelled else { return }
                 do {
-                    try await self?.answerOffer(id: id, total: total, accepted: accepted, receiving: receiving)
+                    try await self?.answerOffer(id: id, total: total, decision: decision, receiving: receiving)
                 } catch {
                     await self?.disconnect()
                 }
@@ -228,16 +243,19 @@ public actor LANSession: BackupReceiver {
         if case .reviewing(id) = batch { disconnect() }
     }
 
-    private func answerOffer(id: UUID, total: Int, accepted: Bool, receiving: LANReceivingSession) async throws {
+    private func answerOffer(id: UUID, total: Int, decision: LANBatchDecision, receiving: LANReceivingSession) async throws {
         guard !disconnected, case .reviewing(id) = batch else { return }
-        if accepted {
+        switch decision {
+        case .accept:
             let update = LANBatchUpdate(total: total)
             await receiving.onBatchUpdate(update)
             try Task.checkCancellation()
             batch = .receiving(update)
             try await wire.send(.batchDecision(id: id, accepted: true))
-        } else {
+        case .decline:
             try await releaseBatch(reply: .batchDecision(id: id, accepted: false))
+        case .busy:
+            try await releaseBatch(reply: .batchBusy(id: id))
         }
     }
 

@@ -116,6 +116,25 @@ iOS 模拟器的 `AppIntentsLiveEntityService` 在 17:59:54 和 18:05:06 各退�
 
 实体手机之间的局域网、Apple 点对点 Wi-Fi、Android 本地热点、BLE 和 NFC，真实 Tailnet 及部署后的公网中继待设备联调。平台监听使用 Android 系统 VPN 接口或 iOS 的限定回环。 [Tailscale Android 后端](https://github.com/tailscale/tailscale-android/blob/main/libtailscale/backend.go) · [Tailscale 设备互通](https://tailscale.com/docs/how-to/connect-to-devices)
 
+### 多设备备份验证
+
+| 层级 | 2026-12-02 验证结果 |
+| --- | --- |
+| Swift 回环与中继 | 启用 Bonjour 的 Swift 和实际中继回环均通过。两个接收端独立确认，一台拒收后只重试该台。单独断开并重新配对后保留设备行和另一条连接。两端重发均独立去重。TLS 回环覆盖两批上限、蓝牙排队和繁忙回执。原件仍在加载时断开一台设备，排队设备立即获得发送位置。 |
+| 大图回环 | 用同一份 112,562,552 字节 JPEG 完成两台接收端的接收、重试和重发，核对入库摘要和文件数量。`/usr/bin/time -l swift test --skip-build` 运行该用例时报告最高常驻集约 154.6 MiB，峰值内存占用约 21.2 MiB，包含本机测试进程开销。核心用例单独核对一份快照只计算一次摘要、两个正文读流分别关闭，以及最后一个读流关闭后释放快照。 |
+| Swift 与 Kotlin 互通 | Swift 和 Kotlin 分别担任邀请端。两次实际 TLS 局域网回环均通过逐批拒绝、交替发送和重发去重。 |
+| Mac 原生界面 | 1040 × 720 pt、深色、默认字号，用独立签名测试包和两个本地 Bonjour／TLS 对端验证逐台确认。添加设备后取消保留原有连接，再添加成功时显示两个设备行。单独断开及重新配对第二台不影响第一台。应用和测试对端正常退出。文件选择面板已打开，界面自动化未完成选片，发送结果由回环测试核对。 |
+| iOS 模拟器 | iOS 27.2 运行三项 `MobilePairingTests` 均通过。应用通过两套独立的蓝牙替代字节桥建立两条证书固定的 TLS 会话，同一选片在两库中逐字节核对。iOS 真机目标的未签名构建通过。 |
+| Android 构建与回归 | 应用 18 项、JVM 协议 22 项通过。回归包含两个 TLS 接收端独立拒收与重试、断开后释放发送位置和最后一个读流关闭后释放快照。Lint 无错误，调试 APK 的 v2 签名验证通过。 |
+| Android 模拟器 | API 37、约 411 × 914 dp、浅色、默认字号。最终 APK 通过两次独立邀请码与 Kotlin TLS 对端配对，使用系统选片器选一张 163,107 字节 JPEG。一台接收、一台拒绝后，仅拒绝设备收到重试。两端邀请次数分别为 1 和 2，落盘文件与原件逐字节一致，应用缓存没有残留的原件暂存文件。另已核对断开第二台保留第一台连接和两台结果。 |
+| Chrome 原型 | 1040 × 720 CSS px 的浅色 Mac 验证了拒收、指定设备重试、断开并重新配对后的去重。640 × 900 CSS px 的深色手机使用 20 px 正文字号，验证两个渠道并行、NFC 发现和第三台设备的备份库。390 × 844 CSS px 的浅色手机验证第二条蓝牙批次排队。 |
+
+18:26:01，iOS 模拟器启动时 `PosterBoard` 异常退出一次。随后光影拾记通过三项测试，18:33 复测再通过三项。18:26:21 自动关停时，`chronod`、`generativeexperiencesd`、`nanoprefsyncd`、`siriactionsd`、`tccd` 各记录一次退出超时。18:33:22–23 的第二次关停时，`chronod`、`geoanalyticsd`、`icloudmailagent`、`tccd` 各记录一次退出超时。两轮应用诊断未见异常退出。
+
+18:25:59–18:26:22，Android 模拟器启动时 System UI、输入法、Android System Intelligence、Google 搜索后台、电话与权限控制器共记录六次无响应。其中一次 System UI 提示挡住界面。18:26:23，Nexus Launcher 异常退出一次。等待系统恢复后，同一模拟器通过完整收发。安装最终 APK 后系统更新页短暂盖住应用，首次复测的测试脚本提前退出。页面恢复后重新执行，配对、选片、两端校验和针对拒收设备的重试均通过。应用和对端测试进程没有异常退出。
+
+实体设备之间的多设备局域网、蓝牙、真实 Tailnet 和部署后的公网中继待联调。
+
 ## 维护应用内使用指南
 
 Mac 和 iPhone 的 WKWebView 与 Android 的 WebView 从安装包中的 `UserGuide` 目录读取同一份 HTML、样式和配图。原型直接打开仓库内的同一份 HTML。更新正文时编辑 [使用指南](user-guide.md)，再从项目根目录生成阅读页面。Xcode 和 Android 构建直接复制该页面和资源。中继部署步骤供管理员在仓库查阅。[中继部署说明](../Relay/README.md)

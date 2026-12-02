@@ -128,6 +128,18 @@
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+    .device-list { margin-bottom: 16px; }
+    .device-list ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+    .device-list li { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
+    .recipient-heading, .backup-recipient { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; }
+    .recipient-heading > *, .backup-recipient > div { min-width: 0; }
+    .device-list li small, .backup-recipient .hint, .backup-recipient > div > span { display: block; }
+    .recipient-choice[aria-checked="true"] { background: var(--accent-soft); border-color: var(--selected-line); color: var(--accent); }
+    .recipient-choice { min-height: 44px; }
+    .recipient-choice .icon { width: 1em; }
+    .group-batches + .stage, .extra-invitation, .extra-invitation + .stage { margin-top: 16px; }
+    .group-batches .backup-recipient + .backup-recipient { margin-top: 12px; }
+    .backup-recipient > .current-photo { width: 100%; }
     .access-options { display: inline-grid; grid-template-columns: repeat(4, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
     .access-options button { font-size: 13px; padding: 5px 10px; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; white-space: nowrap; }
     .access-options [aria-pressed="true"] { border-color: var(--selected-line); background: var(--accent-soft); color: var(--accent); }
@@ -317,6 +329,7 @@
           <div class="device-switch" role="group" aria-label="切换演示设备">
             <button type="button" data-action="device" data-value="mac" aria-pressed="true" aria-label="切换到 Mac 演示"><svg class="icon" aria-hidden="true"><use href="#i-mac"/></svg><span>Mac</span></button>
             <button type="button" data-action="device" data-value="phone" aria-pressed="false" aria-label="切换到 手机演示"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg><span>手机</span></button>
+            <button type="button" data-action="device" data-value="extra" aria-pressed="false" aria-label="切换到第二部手机演示" hidden><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg><span>手机 2</span></button>
           </div>
           <button class="text-button scenario-switch" type="button" data-action="scenario" data-value="phones" aria-pressed="false">手机互传</button>
           <button class="help" type="button" data-action="help" title="演示说明" aria-label="演示说明"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
@@ -349,15 +362,16 @@
     };
     const devices = {
       mac: { label: 'Mac', assets: ['lake', 'magnolia', 'hills'] },
-      phone: { label: '手机', assets: ['coast', 'teahouse', 'lane'] }
+      phone: { label: '手机', assets: ['coast', 'teahouse', 'lane'] },
+      extra: { label: '手机 2', assets: ['magnolia', 'coast', 'hills'] }
     };
     const storageKey = 'memolight-demo-library-v1';
     const byId = (id) => document.getElementById(id);
     const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
     const image = (id) => `<img src="assets/${id}.jpg" alt="${photos[id].title}" width="504" height="504">`;
     const modal = byId('modal');
-    const library = { mac: new Set(), phone: new Set() };
-    const phoneLibraries = { mac: new Set(), phone: new Set() };
+    const library = { mac: new Set(), phone: new Set(), extra: new Set() };
+    const phoneLibraries = { mac: new Set(), phone: new Set(), extra: new Set() };
     const channels = { lan: '局域网', tailscale: 'Tailscale', relay: '公网中继', bluetooth: '蓝牙' };
     const demoVerification = '36D8-4F13-4E61-9EAD';
     const nearbyLifetime = 120_000;
@@ -394,8 +408,10 @@
         }
         library.mac = folder ? folderLibraries[folder] : new Set();
         library.phone = records(saved?.phone);
+        library.extra = records(saved?.extra);
         phoneLibraries.mac = records(saved?.phonePair?.first);
         phoneLibraries.phone = records(saved?.phonePair?.second);
+        phoneLibraries.extra = records(saved?.phonePair?.third);
         libraryStorageError = null;
       } catch {
         libraryStorageError = 'read';
@@ -403,25 +419,31 @@
     }
     readLibrary();
     const state = {
-      pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set() }, job: null,
+      pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set(), extra: new Set() }, job: null,
       selectedChannel: 'lan', activeChannel: null, nearby: false, nearbyExpired: false, phoneDemo: false, creatingInvite: false,
+      extraInvitation: null, extraPeer: null, extraFeedback: '', lastPrimaryChannel: null, repairingPrimary: false, groupJobs: new Map(),
+      recipients: { mac: new Set(), phone: new Set(), extra: new Set() },
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
-      tabs: { mac: 'work', phone: 'work' }
+      tabs: { mac: 'work', phone: 'work', extra: 'work' }
     };
     let pickerDraft;
     let jobTimer;
     let nearbyTimer;
+    let extraTimer;
+    let groupTimer;
     let demoNearbyId = 0x8C21F3;
     let copyFeedbackTimer;
     const peer = (side) => side === 'phone' ? 'mac' : 'phone';
-    const deviceLabel = side => state.phoneDemo ? (side === 'mac' ? '手机 A' : '手机 B') : devices[side].label;
+    const deviceLabel = side => state.phoneDemo ? { mac: '手机 A', phone: '手机 B', extra: '手机 C' }[side]
+      : side === 'phone' && (state.extraPeer || state.extraInvitation) ? '手机 1' : devices[side].label;
     const recordsFor = side => (state.phoneDemo ? phoneLibraries : library)[side];
     const receiver = () => peer(state.job.sender);
     const paired = () => state.pairing === 'paired';
     const working = () => state.job?.phase === 'running';
     const hasInterruptedBatch = () => state.job?.phase === 'interrupted';
     const busy = () => state.job?.phase === 'review' || working();
-    const needsFolder = () => !state.phoneDemo && paired() && state.job?.phase === 'review' && receiver() === 'mac' && !folder;
+    const needsFolder = () => !state.phoneDemo && !folder && ((paired() && state.job?.phase === 'review' && receiver() === 'mac')
+      || [...state.groupJobs.values()].some(job => job.target === 'mac' && job.phase === 'review'));
     const folderLabel = () => folders[folder] ?? '尚未选择保存位置';
     const hasSession = () => state.pairing === 'scanned' || paired();
     const canChooseFolder = () => state.pairing === 'offline' || needsFolder();
@@ -585,7 +607,7 @@
       const refresh = scanned ? '' : `<button type="button" class="ticket-refresh" data-action="make-code" aria-label="刷新配对码" title="刷新配对码">${icon('refresh')}</button>`;
       return `<div class="stage"><div class="pair-stage"><div class="pair-info">${titleIcon(scanned ? 'pair' : 'scan')}<h3>${heading}</h3><p>${description}</p>
         <div class="pair-details"><div class="action-row">${buttons}</div>${scanned ? '' : '<p id="copy-error" role="status" hidden>无法复制。请手动复制二维码下方的演示码。</p>'}</div></div>
-        <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><div class="ticket-footer"><span class="ticket-code">${state.code}</span>${refresh}</div></div></div></div>`;
+        <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><div class="ticket-footer"><span class="ticket-code">${state.code || '000000'}</span>${refresh}</div></div></div></div>`;
     }
 
     function samplePreview() {
@@ -644,15 +666,134 @@
       }).join('')}</div>`;
     }
 
-    function photoPicker(side) {
+    function connections(side) {
+      const peers = paired() && side !== 'extra' ? [{ target: peer(side), channel: state.activeChannel }] : [];
+      const added = state.extraPeer;
+      if (added?.connected && side === added.owner) peers.push({ target: 'extra', channel: added.channel });
+      if (added?.connected && side === 'extra') peers.push({ target: added.owner, channel: added.channel });
+      return peers;
+    }
+
+    function pairedDevices(side) {
+      const peers = connections(side);
+      const links = peers.map(peer => ({ ...peer, connected: true }));
+      const extra = state.extraPeer;
+      if (extra && state.lastPrimaryChannel && !paired() && side !== 'extra') {
+        links.push({ target: peer(side), channel: state.lastPrimaryChannel, connected: false });
+      }
+      if (extra && !extra.connected && (side === extra.owner || side === 'extra')) {
+        links.push({ target: side === 'extra' ? extra.owner : 'extra', channel: extra.channel, connected: false });
+      }
+      if (side === 'extra' && !links.length) return '';
+      const canAdd = side !== 'extra' && !extra && !state.extraInvitation && !busy();
+      const add = canAdd ? action('添加设备', 'add-device', '', 'secondary', 'pair') : '';
+      const rows = links.map(({ target, channel, connected }) => {
+        const picked = state.recipients[side].has(target);
+        const checkbox = connected ? `<button type="button" class="button secondary recipient-choice" role="checkbox" aria-label="选为接收设备 ${deviceLabel(target)}，${channels[channel]}"
+          data-action="group-recipient" data-value="${target}" aria-checked="${picked}"${busy() || hasPendingGroupSend(side) ? ' disabled' : ''}>${picked ? icon('check') : ''}${deviceLabel(target)} · ${channels[channel]}</button>`
+          : `<span><strong>${deviceLabel(target)} · ${channels[channel]}</strong><small class="hint">连接已断开</small></span>`;
+        const reconnect = side === 'extra' || target === 'extra' ? 'add-device' : 'repair-primary';
+        const control = !connected ? action('重新配对', reconnect, '', 'secondary', 'pair', Boolean(state.extraInvitation), `重新配对 ${deviceLabel(target)}`)
+          : extra ? action('断开连接', 'remove-peer', target, 'text-button', '', false, `断开 ${deviceLabel(target)} 的连接`) : '';
+        const job = state.groupJobs.get(groupKey(side, target));
+        return `<li data-recipient="${target}"><div class="recipient-heading">${checkbox}${control}</div>${job ? groupResult(job, true) : ''}</li>`;
+      }).join('');
+      const title = peers.length ? '已配对设备' : '本次设备';
+      return `<section class="access-card device-list" aria-label="${title}"><div class="access-heading"><h2 class="card-title">${title}</h2>${add}</div>
+        ${rows ? `<ul>${rows}</ul>` : '<p class="hint">请重新配对后选择接收设备。</p>'}
+        ${state.extraFeedback && side !== 'extra' ? `<p class="hint">${state.extraFeedback}</p>` : ''}</section>`;
+    }
+
+    function extraPairingPanel(side) {
+      const invite = state.extraInvitation;
+      if (!invite || (side !== invite.owner && side !== 'extra')) return '';
+      const owner = side === invite.owner;
+      const cancel = action('取消配对', 'extra-cancel', '', 'secondary');
+      let heading;
+      let detail;
+      let actions;
+      if (invite.phase === 'choose') {
+        const options = Object.entries(channels).map(([key, label]) =>
+          `<button type="button" data-action="add-channel" data-value="${key}" aria-pressed="${invite.channel === key}">${label}</button>`).join('');
+        const issue = settingsIssue(invite.channel, savedSettings);
+        const bluetooth = invite.channel === 'bluetooth';
+        heading = '添加设备';
+        detail = `选择本次接入渠道。<br><span class="access-options" role="group" aria-label="接入渠道">${options}</span>${issue ? `<br>${issue}` : ''}`;
+        actions = action(bluetooth ? '开始蓝牙配对' : '生成配对码', 'extra-make-code', '', 'primary', bluetooth ? 'pair' : 'qr', Boolean(issue));
+        if (invite.channel === 'lan') actions += action('开启附近配对', 'extra-make-code', 'nearby', 'secondary', 'pair');
+      } else if (invite.phase === 'waiting') {
+        heading = invite.nearby ? '等待附近设备' : invite.channel === 'lan' ? '等待扫码' : '等待连接';
+        detail = invite.nearby ? `<strong>${invite.deviceName}</strong>` : `<strong>${channels[invite.channel]} · ${invite.code}</strong>`;
+        if (owner) actions = action(`前往 ${deviceLabel('extra')} 加入`, 'group-jump', 'extra', 'primary', 'arrow');
+        else if (invite.nearby) {
+          heading = '连接附近设备';
+          actions = action('查找附近设备', 'extra-discover', '', 'primary', 'pair') + action('读取 NFC 标签', 'extra-discover', 'nfc', 'secondary', 'scan');
+        } else {
+          heading = '扫描配对码';
+          actions = action('模拟扫码', 'extra-scan', '', 'primary', 'scan');
+        }
+      } else {
+        const confirmed = invite.approvals.has(side);
+        heading = confirmed ? '等待另一台设备确认' : '确认配对';
+        detail = invite.nearby ? nearbyVerificationDetails(invite.channel) : `通过${channels[invite.channel]}连接 ${deviceLabel(owner ? 'extra' : invite.owner)}。`;
+        actions = confirmed ? action('前往另一台设备确认', 'group-jump', owner ? 'extra' : invite.owner, 'secondary', 'arrow')
+          : action(invite.nearby ? '核对一致并确认配对' : '确认配对', 'extra-pair', side, 'primary', 'check');
+      }
+      return `<section class="stage extra-invitation"><h3>${heading}</h3><p>${detail}</p><div class="action-row">${actions}${cancel}</div></section>`;
+    }
+
+    const groupBusy = job => ['review', 'queued', 'running'].includes(job.phase);
+    const groupKey = (sender, target) => `${sender}-${target}`;
+    const awaitingGroupFolder = job => job.target === 'mac' && !state.phoneDemo && !folder;
+
+    function groupResult(job, sending) {
+      const headings = {
+        review: sending ? '等待接收端确认' : `确认接收 ${job.ids.length} 张照片`, queued: '等待发送',
+        running: sending ? '正在发送照片' : '正在接收照片', done: '备份完成', declined: sending ? '对方已拒绝本批' : '已拒绝本批照片',
+        interrupted: '连接已断开', busy: '对方设备忙，请稍后重试'
+      };
+      const key = groupKey(job.sender, job.target);
+      const channel = channels[job.channel];
+      const location = sending ? job.target : job.sender;
+      const connected = connections(job.sender).some(({ target }) => target === job.target);
+      const badge = job.phase === 'done' || job.phase === 'interrupted'
+        ? `新增 ${job.added} 张 · 已备份 ${job.skipped} 张${job.phase === 'interrupted' ? ` · 未完成 ${job.ids.length - job.index} 张` : ''}`
+        : `${job.index} / ${job.ids.length} 张`;
+      let actions = '';
+      if (job.phase === 'review') {
+        actions = sending ? action('前往确认', 'group-jump', job.target, 'secondary', 'arrow', false, `前往 ${deviceLabel(job.target)} 确认接收`)
+          : (awaitingGroupFolder(job) ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder') : action('确认接收', 'group-accept', key))
+            + action('拒绝本批', 'group-decline', key, 'secondary');
+      } else if (job.phase === 'running') {
+        actions = action('模拟断网', 'remove-peer', location, 'text-button');
+      } else if (sending && connected && ['declined', 'interrupted', 'busy'].includes(job.phase)) {
+        actions = action('重试这一批', 'group-retry', key, 'secondary', 'refresh', hasPendingGroupSend(job.sender), `重试发给 ${deviceLabel(job.target)} 的这一批`);
+      } else if (!sending && job.phase === 'done') {
+        actions = action('打开备份库', 'tab', job.target + '-library', 'secondary', 'folder');
+      }
+      return `<div class="backup-recipient" data-batch-target="${job.target}" data-phase="${job.phase}"><div>
+        ${sending ? '' : `<strong>${deviceLabel(location)} · ${channel}</strong>`}<span>${headings[job.phase]}</span><small class="hint">${badge}</small></div>
+        <div class="action-row">${actions}</div>${job.phase === 'running' ? renderPhotoProgress(sending ? job.sender : job.target, job) : ''}</div>`;
+    }
+
+    function groupWorkspace(side) {
+      const jobs = [...state.groupJobs.values()];
+      const incoming = jobs.filter(job => job.target === side && !['queued', 'busy'].includes(job.phase));
+      const receive = incoming.length ? `<section class="stage group-batches"><h3>接收照片</h3>${incoming.map(job => groupResult(job, false)).join('')}</section>` : '';
+      return receive + photoPicker(side, true);
+    }
+
+    function photoPicker(side, group = false) {
       const selected = state.selected[side];
       const recipient = deviceLabel(peer(side), side);
       const heading = selected.size ? `已选 ${selected.size} 张照片` : '选择要备份的照片';
-      const detail = selected.size ? `发送后，请在 ${recipient} 确认接收。` : `可以发送给 ${recipient}，也可以接收对方发送的照片。`;
+      const detail = group ? '勾选接收设备。每台设备都要确认接收。'
+        : selected.size ? `发送后，请在 ${recipient} 确认接收。` : `可以发送给 ${recipient}，也可以接收对方发送的照片。`;
       const choose = action(selected.size ? '重新选择' : '选择照片', 'choose-photos', '',
-        selected.size ? 'secondary' : 'primary', 'photos');
-      const send = selected.size ? action(state.phoneDemo ? '发送照片' : side === 'mac' ? '发送到手机' : '发送到 Mac',
-        'review', '', 'primary', 'arrow') : '';
+        selected.size ? 'secondary' : 'primary', 'photos', group && (!connections(side).length || hasPendingGroupSend(side)));
+      const send = selected.size ? (group ? action('发送照片', 'group-send', '', 'primary', 'arrow', !selectedRecipients(side).length)
+        : action(state.phoneDemo ? '发送照片' : side === 'mac' ? '发送到手机' : '发送到 Mac', 'review', '', 'primary', 'arrow',
+          !state.recipients[side].has(peer(side)))) : '';
       return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>${detail}</p>
         ${selected.size ? photoCards([...selected]) : ''}<div class="action-row">${send}${choose}</div></div>`;
     }
@@ -667,9 +808,9 @@
       const ids = devices[side].assets;
       const selectAll = action(pickerDraft.size === ids.length ? '取消全选' : '全选', 'select-all', '', 'text-button');
       const empty = !pickerDraft.size;
-      const confirmTitle = side === 'phone' ? (empty ? '请先选择照片' : `选好 ${pickerDraft.size} 张`) : '完成';
+      const confirmTitle = side !== 'mac' ? (empty ? '请先选择照片' : `选好 ${pickerDraft.size} 张`) : '完成';
       byId('modal-content').innerHTML = `<div class="photo-heading"><p>${side === 'mac' ? 'Finder 演示样张' : '手机演示相册'}</p>${selectAll}</div>
-        ${photoCards(ids, pickerDraft)}<div class="action-row">${action(confirmTitle, 'apply-selection', '', 'primary', '', side === 'phone' && empty)}
+        ${photoCards(ids, pickerDraft)}<div class="action-row">${action(confirmTitle, 'apply-selection', '', 'primary', '', side !== 'mac' && empty)}
         ${action('取消', 'dismiss-picker', '', 'secondary')}<span role="status" class="hint">已选 ${pickerDraft.size} 张照片</span></div>`;
     }
 
@@ -680,7 +821,7 @@
       const emptyAction = missingFolder && canChooseFolder() ? action('选择保存位置', 'choose-folder', '', 'primary', 'folder') : '';
       const warning = libraryStorageError ? `<div class="stage" role="status"><p>${libraryStorageError === 'read' ? '无法读取演示备份库，请检查浏览器本地存储。' : '浏览器暂时无法保存本次演示记录。'}</p>${action(libraryStorageError === 'read' ? '重新读取' : '重新保存', 'retry-library', '', 'secondary')}</div>` : '';
       const photos = ids.length ? `<h2 class="card-title">已备份的照片 <span class="library-count">${ids.length}</span></h2>${photoCards(ids)}`
-        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从 ${deviceLabel(peer(side))} 收到的照片会出现在这里。</span>${emptyAction}</div></div>`;
+        : warning ? '' : `<div class="empty"><div>${icon('photos')}<strong>${emptyTitle}</strong><span>从其他设备接收的照片会出现在这里。</span>${emptyAction}</div></div>`;
       const storage = side === 'mac' && !state.phoneDemo ? folderLabel() : '手机应用内备份库';
       return `<div class="library-view">${warning}${photos}<div class="shelf-link">
         <span class="shelf-icon">${icon('folder')}</span><span class="shelf-copy"><small>保存位置</small><strong>${storage}</strong></span></div></div>`;
@@ -700,8 +841,7 @@
     const demoPhotoDuration = 2400;
     const demoDuplicateDuration = 680;
 
-    function currentPhoto(side) {
-      const job = state.job;
+    function currentPhoto(side, job = state.job) {
       const sending = job.sender === side;
       const elapsed = performance.now() - job.photoStartedAt;
       const waiting = '等待发送端传送原件';
@@ -715,9 +855,9 @@
       return { stage, fraction, bytes: `${(size * fraction).toFixed(1)} MB / ${size.toFixed(1)} MB` };
     }
 
-    function renderPhotoProgress(side) {
-      const { stage, fraction, bytes } = currentPhoto(side);
-      return `<div class="current-photo" data-photo-progress="${side}">
+    function renderPhotoProgress(side, job = state.job) {
+      const { stage, fraction, bytes } = currentPhoto(side, job);
+      return `<div class="current-photo" data-photo-progress="${side}"${job.target ? ` data-group-photo="${groupKey(job.sender, job.target)}"` : ''}>
         <strong data-photo-stage>${stage}</strong><span data-photo-bytes>${bytes ?? ''}</span>
         <progress aria-label="当前照片传输进度" aria-hidden="${bytes === undefined}" value="${fraction ?? 0}" max="1"></progress>
       </div>`;
@@ -725,7 +865,8 @@
 
     function updatePhotoProgress() {
       for (const panel of document.querySelectorAll('[data-photo-progress]')) {
-        const { stage, fraction, bytes } = currentPhoto(panel.dataset.photoProgress);
+        const job = panel.dataset.groupPhoto ? state.groupJobs.get(panel.dataset.groupPhoto) : state.job;
+        const { stage, fraction, bytes } = currentPhoto(panel.dataset.photoProgress, job);
         panel.querySelector('[data-photo-stage]').textContent = stage;
         panel.querySelector('[data-photo-bytes]').textContent = bytes ?? '';
         const bar = panel.querySelector('progress');
@@ -791,6 +932,9 @@
       const onHost = side === 'mac';
       const onMac = onHost && !state.phoneDemo;
       const reading = state.tabs[side] === 'guide';
+      const phoneSide = side === 'extra' ? 'extra' : 'phone';
+      const group = Boolean(state.extraPeer) && !busy() && !state.repairingPrimary;
+      const connectedHere = connections(side);
       document.querySelector('.shell').dataset.device = onMac ? 'mac' : 'phone';
       document.querySelector('.shell').classList.toggle('reading', reading);
       const reader = byId('guide-reader');
@@ -798,41 +942,56 @@
       if (reading && !reader.hasAttribute('src')) reader.src = '../docs/user-guide.html';
       byId('workbench-title').textContent = { work: onMac ? '工作台' : '备份', library: '备份库', settings: '设置', guide: '使用指南' }[state.tabs[side]];
       byId('workbench-title').parentElement.hidden = reading;
-      byId('connection-label').dataset.paired = paired();
+      byId('connection-label').dataset.paired = connectedHere.length > 0;
       const invitationStatus = state.nearby ? '等待附近设备' : state.activeChannel === 'lan' ? '等待扫码' : '等待连接';
-      byId('connection-label').textContent = { offline: '设备未配对', code: invitationStatus, scanned: '等待确认配对 · ' + channels[state.activeChannel], paired: '设备已配对 · ' + channels[state.activeChannel] }[state.pairing];
+      const secondaryNearby = state.extraInvitation?.owner === side && state.extraInvitation.nearby && state.extraInvitation.phase === 'waiting';
+      byId('connection-label').textContent = connectedHere.length > 1 ? `已配对 ${connectedHere.length} 台设备`
+        : connectedHere.length === 1 ? '设备已配对 · ' + (secondaryNearby ? '等待附近设备' : channels[connectedHere[0].channel])
+        : side === 'extra' ? (state.extraInvitation ? '等待确认配对' : '设备未配对')
+        : { offline: '设备未配对', code: invitationStatus, scanned: '等待确认配对 · ' + channels[state.activeChannel] }[state.pairing];
       const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
       byId('local-icon').innerHTML = icon(onMac ? 'mac' : 'phone');
       byId('local-device-name').textContent = state.phoneDemo ? deviceLabel(side) : onMac ? '此 Mac' : '此手机';
       for (const button of document.querySelectorAll('[data-action="device"]')) {
         const device = button.dataset.value;
+        if (device === 'extra') button.hidden = !(state.extraPeer || (state.extraInvitation && state.extraInvitation.phase !== 'choose'));
         button.setAttribute('aria-pressed', String(device === side));
         button.setAttribute('aria-label', `切换到 ${deviceLabel(device)} 演示`);
         button.querySelector('span').textContent = deviceLabel(device);
-        button.querySelector('use').setAttribute('href', `#i-${state.phoneDemo ? 'phone' : device}`);
+        button.querySelector('use').setAttribute('href', `#i-${device === 'mac' && !state.phoneDemo ? 'mac' : 'phone'}`);
       }
       const scenario = document.querySelector('[data-action="scenario"]');
       scenario.setAttribute('aria-pressed', String(state.phoneDemo));
-      scenario.disabled = state.pairing !== 'offline' || hasInterruptedBatch();
+      scenario.disabled = state.pairing !== 'offline' || hasInterruptedBatch() || state.extraPeer?.connected || Boolean(state.extraInvitation);
       byId('mac-nav').hidden = !onHost;
       byId('phone-nav').hidden = onHost;
       byId('phone-body').hidden = onHost || reading;
       byId('mac-nav').innerHTML = renderNav('mac');
-      byId('phone-nav').innerHTML = renderNav('phone');
-      const pending = state.tabs.mac !== 'work' && state.job?.phase === 'review' && receiver() === 'mac'
-        ? `<div class="pending-request">${action('查看接收请求', 'jump', 'mac-accept', 'primary')}</div>` : '';
+      byId('phone-nav').dataset.side = phoneSide;
+      byId('phone-nav').innerHTML = renderNav(phoneSide);
+      const groupRequest = [...state.groupJobs.values()].some(job => job.target === 'mac' && job.phase === 'review');
+      const request = groupRequest ? action('查看接收请求', 'group-jump', 'mac', 'primary')
+        : state.job?.phase === 'review' && receiver() === 'mac' ? action('查看接收请求', 'jump', 'mac-accept', 'primary') : '';
+      const pending = state.tabs.mac !== 'work' && request ? `<div class="pending-request">${request}</div>` : '';
+      const connectedWork = (side) => pairedDevices(side) + extraPairingPanel(side)
+        + (group || side === 'extra' ? groupWorkspace(side) : batchWorkspace(side) + disconnect);
       const hostWork = state.phoneDemo && !state.creatingInvite && state.pairing === 'offline'
+        && !group && !state.repairingPrimary
         ? hero('连接设备', '选择接入渠道并创建邀请，在另一台手机上扫码或查找附近设备。',
           action('创建配对邀请', 'creation', '', 'primary', 'qr')) + pairingFeedback()
-        : workspaceSummary() + (paired() ? batchWorkspace('mac') + disconnect : macPairing());
+        : workspaceSummary() + (paired() || group ? connectedWork('mac') : macPairing());
       byId('mac-content').setAttribute('aria-label', `${deviceLabel('mac')} 工作区`);
       byId('mac-content').hidden = !onHost || (reading && !pending);
       byId('mac-content').innerHTML = pending + (state.tabs.mac === 'guide' ? '' : state.tabs.mac === 'library' ? libraryView('mac')
         : state.tabs.mac === 'settings' ? settingsPage() : hostWork);
       for (const input of document.querySelectorAll('[data-setting]')) input.value = draft[input.dataset.setting];
       checkAccessSettings();
-      byId('phone-body').innerHTML = state.tabs.phone === 'library' ? libraryView('phone')
-        : paired() ? batchWorkspace('phone') + disconnect : phonePairing();
+      const phoneBody = byId('phone-body');
+      phoneBody.dataset.side = phoneSide;
+      phoneBody.setAttribute('aria-label', `${deviceLabel(phoneSide)} 工作区`);
+      phoneBody.innerHTML = state.tabs[phoneSide] === 'library' ? libraryView(phoneSide)
+        : phoneSide === 'extra' ? (state.extraInvitation ? extraPairingPanel('extra') : connectedWork('extra'))
+        : paired() || group ? connectedWork('phone') : phonePairing();
       if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
           !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
@@ -855,7 +1014,7 @@
         render();
         control = document.querySelector(available);
       }
-      if (control.closest('[hidden]')) return;
+      if (!control || control.closest('[hidden]')) return;
       control.scrollIntoView({ behavior: 'instant', block: 'nearest' });
       control.focus({ preventScroll: true });
     }
@@ -953,11 +1112,116 @@
       announce(`请在 ${deviceLabel(receiver(), side)} 确认接收。`);
     }
 
+    function closeExtraInvitation(message = '') {
+      clearTimeout(extraTimer);
+      if (state.device === 'extra') state.device = state.extraInvitation.owner;
+      state.extraInvitation = null;
+      state.extraFeedback = message;
+      if (message) announce(message);
+    }
+
+    function startExtraInvitation(nearby) {
+      const invite = state.extraInvitation;
+      invite.phase = 'waiting';
+      invite.nearby = nearby || invite.channel === 'bluetooth';
+      invite.code = String(100000 + Math.floor(Math.random() * 900000));
+      invite.deviceName = `设备 ${(++demoNearbyId).toString(16).toUpperCase()} · ${channels[invite.channel]}`;
+      state.tabs.extra = 'work';
+      clearTimeout(extraTimer);
+      extraTimer = setTimeout(() => {
+        if (state.extraInvitation !== invite || invite.phase !== 'waiting') return;
+        if (modal.open && modal.querySelector('[data-action="extra-select"]')) modal.close();
+        closeExtraInvitation('配对邀请已过期。可重新添加设备。');
+        render();
+      }, nearbyLifetime);
+    }
+
+    function hasPendingGroupSend(side) {
+      return [...state.groupJobs.values()].some(job => job.sender === side && groupBusy(job));
+    }
+
+    function selectedRecipients(side) {
+      if (hasPendingGroupSend(side)) return [];
+      const jobs = [...state.groupJobs.values()];
+      return connections(side).filter(({ target }) => state.recipients[side].has(target)
+        && !jobs.some(job => job.sender === target && job.target === side && groupBusy(job)));
+    }
+
+    function offerGroup(sender, target, ids, channel) {
+      state.groupJobs.set(groupKey(sender, target), { sender, target, ids: [...ids], channel, phase: 'queued', added: 0, skipped: 0, index: 0 });
+    }
+
+    function startGroupPhoto(job) {
+      job.photoStartedAt = performance.now();
+      job.photoIsDuplicate = recordsFor(job.target).has(job.ids[job.index]);
+    }
+
+    function scheduleGroup() {
+      const jobs = [...state.groupJobs.values()];
+      const active = jobs.filter(job => job.phase === 'review' || job.phase === 'running');
+      for (const job of jobs) {
+        if (active.length === 2) break;
+        if (job.phase !== 'queued' || (job.channel === 'bluetooth' && active.some(item => item.channel === 'bluetooth'))) continue;
+        if (active.some(item => item.target === job.target && item.phase === 'review')) {
+          job.phase = 'busy';
+          continue;
+        }
+        job.phase = 'review';
+        if (job.target !== 'mac' || state.phoneDemo) state.tabs[job.target] = 'work';
+        active.push(job);
+      }
+      if (active.some(job => job.phase === 'running')) {
+        if (!groupTimer) groupTimer = setInterval(advanceGroup, 100);
+      } else {
+        clearInterval(groupTimer);
+        groupTimer = undefined;
+      }
+    }
+
+    function advanceGroup() {
+      let changed = false;
+      for (const job of state.groupJobs.values()) {
+        if (job.phase !== 'running') continue;
+        const duration = job.photoIsDuplicate ? demoDuplicateDuration : demoPhotoDuration;
+        if (performance.now() - job.photoStartedAt < duration) continue;
+        const records = recordsFor(job.target);
+        const id = job.ids[job.index++];
+        if (records.has(id)) job.skipped++;
+        else {
+          records.add(id);
+          persistLibrary();
+          job.added++;
+        }
+        if (job.index === job.ids.length) {
+          job.phase = 'done';
+          announce(`${deviceLabel(job.target)} 的备份已完成，新增 ${job.added} 张，已备份 ${job.skipped} 张。`);
+        } else startGroupPhoto(job);
+        changed = true;
+      }
+      if (changed) {
+        scheduleGroup();
+        render();
+      } else updatePhotoProgress();
+    }
+
+    function removePeer(side, target) {
+      if (!connections(side).some(item => item.target === target)) return false;
+      state.recipients[side].delete(target);
+      state.recipients[target].delete(side);
+      const jobs = [state.groupJobs.get(groupKey(side, target)), state.groupJobs.get(groupKey(target, side))];
+      for (const job of jobs) if (job && groupBusy(job)) job.phase = 'interrupted';
+      if (side === 'extra' || target === 'extra') state.extraPeer.connected = false;
+      else resetPairing();
+      scheduleGroup();
+      announce(`${deviceLabel(target)} 的连接已断开。重新配对后可继续发送。`);
+      return true;
+    }
+
     function persistLibrary() {
       try {
         const folders = Object.fromEntries(Object.entries(folderLibraries).map(([key, items]) => [key, [...items]]));
-        const phonePair = { first: [...phoneLibraries.mac], second: [...phoneLibraries.phone] };
-        localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone], folder, folders, phonePair }));
+        const phonePair = { first: [...phoneLibraries.mac], second: [...phoneLibraries.phone], third: [...phoneLibraries.extra] };
+        localStorage.setItem(storageKey, JSON.stringify({ mac: [...library.mac], phone: [...library.phone], extra: [...library.extra], folder, folders, phonePair }));
         libraryStorageError = null;
       } catch {
         libraryStorageError = 'write';
@@ -1057,7 +1321,7 @@
       let focus;
       switch (name) {
         case 'help':
-          showModal('使用演示', '<p>选择「手机互传」可切换到两部手机。照片、二维码与网络故障均为示例，各设备的演示备份库独立保存。</p><ol><li>在 Mac 工作台或手机 A 创建邀请，另一台手机模拟扫码或查找附近设备，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>任选一台设备选择样张并发送，在另一台设备上确认接收。下一批可以换另一台设备发送。</li><li>备份时可以模拟断网或确认丢失。重新配对并重试，已有照片会自动跳过。</li></ol>');
+          showModal('使用演示', '<p>「手机互传」使用手机演示设备。照片、二维码与网络故障均为示例，各设备的演示备份库独立保存。</p><ol><li>在 Mac 工作台或手机 A 创建邀请，另一台手机模拟扫码或查找附近设备，再在两端确认配对。远程渠道的地址和凭证可提前填在设置页。</li><li>在「已配对设备」点「添加设备」，给另一台手机创建新邀请。一次选择样张，勾选接收设备，再点「发送照片」。</li><li>切到各接收设备确认或拒绝。发送端可在相应设备的结果上单独重试。</li></ol>');
           return;
         case 'preview':
           showModal(photos[value].title, `${image(value)}<p>${photos[value].name} · 演示样张</p>`);
@@ -1067,11 +1331,17 @@
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
         case 'scenario':
-          if (state.pairing !== 'offline' || hasInterruptedBatch()) return;
+          if (state.pairing !== 'offline' || hasInterruptedBatch() || state.extraPeer?.connected || state.extraInvitation) return;
           state.phoneDemo = !state.phoneDemo;
           state.creatingInvite = false;
           state.device = 'mac';
-          state.selected = { mac: new Set(), phone: new Set() };
+          state.selected = { mac: new Set(), phone: new Set(), extra: new Set() };
+          state.recipients = { mac: new Set(), phone: new Set(), extra: new Set() };
+          state.extraPeer = null;
+          state.extraFeedback = '';
+          state.lastPrimaryChannel = null;
+          state.repairingPrimary = false;
+          state.groupJobs.clear();
           state.job = null;
           setWorkTabs();
           window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1084,7 +1354,12 @@
           if (side !== 'mac' || !Object.hasOwn(channels, value) || state.selectedChannel === value) return;
           state.selectedChannel = value;
           state.nearbyExpired = false;
-          if (state.pairing === 'code') {
+          if (state.extraInvitation?.owner === side && ['waiting', 'choose'].includes(state.extraInvitation.phase)) {
+            const wasWaiting = state.extraInvitation.phase === 'waiting';
+            clearTimeout(extraTimer);
+            state.extraInvitation = { owner: side, channel: value, phase: 'choose', approvals: new Set() };
+            if (wasWaiting) announce('上一个邀请已取消。可以用所选渠道重新生成。');
+          } else if (state.pairing === 'code') {
             const wasNearby = state.nearby;
             resetPairing();
             announce(wasNearby ? '已结束上一次附近配对。可以用所选渠道重新配对。' : '旧配对码已取消。可以用所选渠道生成新码。');
@@ -1131,7 +1406,8 @@
           modal.close();
           announce('已更改 Mac 接收文件夹。');
           focus = state.tabs.mac === 'library' ? '[data-action="tab"][data-value="mac-library"]'
-            : state.tabs.mac === 'settings' ? '[data-action="choose-folder"]' : '#mac-content [data-action="accept"]';
+            : state.tabs.mac === 'settings' ? '[data-action="choose-folder"]'
+            : state.extraPeer ? '#mac-content [data-action="group-accept"]' : '#mac-content [data-action="accept"]';
           break;
         case 'tab': {
           const [side, tab] = value.split('-');
@@ -1194,11 +1470,120 @@
           }
           state.pairing = 'paired';
           state.code = '';
+          state.lastPrimaryChannel = state.activeChannel;
+          state.repairingPrimary = false;
+          state.recipients.mac.add('phone');
+          state.recipients.phone.add('mac');
           announce('设备已配对。两台设备都可以发送照片。');
           focus = `${pane} [data-action="${hasInterruptedBatch() && state.job.sender === side ? 'replay' : 'choose-photos'}"]`;
           break;
+        case 'add-device': {
+          if (state.extraPeer?.connected || state.extraInvitation) return;
+          const owner = state.extraPeer?.owner ?? side;
+          const channel = state.extraPeer?.channel ?? (owner === 'mac' ? state.selectedChannel : 'lan');
+          state.extraInvitation = { owner, channel, phase: 'choose', approvals: new Set() };
+          state.extraFeedback = '';
+          state.device = owner;
+          state.tabs[owner] = 'work';
+          focus = '.extra-invitation [data-action="add-channel"][aria-pressed="true"]';
+          break;
+        }
+        case 'add-channel':
+          if (state.extraInvitation?.phase !== 'choose' || !Object.hasOwn(channels, value)) return;
+          state.extraInvitation.channel = value;
+          break;
+        case 'extra-make-code':
+          if (state.extraInvitation?.phase !== 'choose' || settingsIssue(state.extraInvitation.channel, savedSettings)) return;
+          startExtraInvitation(value === 'nearby');
+          focus = '.extra-invitation [data-action="group-jump"]';
+          break;
+        case 'extra-discover': {
+          const invite = state.extraInvitation;
+          if (side !== 'extra' || invite?.phase !== 'waiting' || !invite.nearby) return;
+          showModal('查找附近设备', `<div class="nearby-results">${action(invite.deviceName, 'extra-select', '', 'primary', 'pair')}</div>`);
+          return;
+        }
+        case 'extra-scan':
+        case 'extra-select':
+          if (side !== 'extra' || state.extraInvitation?.phase !== 'waiting' || state.extraInvitation.nearby !== (name === 'extra-select')) return;
+          if (modal.open) modal.close();
+          clearTimeout(extraTimer);
+          state.extraInvitation.phase = 'confirm';
+          focus = '#phone-body [data-action="extra-pair"]';
+          break;
+        case 'extra-pair': {
+          const invite = state.extraInvitation;
+          if (invite?.phase !== 'confirm' || side !== value || (side !== invite.owner && side !== 'extra')) return;
+          invite.approvals.add(side);
+          if (invite.approvals.size !== 2) break;
+          state.extraPeer = { owner: invite.owner, channel: invite.channel, connected: true };
+          state.recipients[invite.owner].add('extra');
+          state.recipients.extra.add(invite.owner);
+          state.extraInvitation = null;
+          announce(`${deviceLabel('extra')} 已配对。`);
+          focus = `${pane} [data-action="choose-photos"]`;
+          break;
+        }
+        case 'extra-cancel':
+          if (!state.extraInvitation) return;
+          closeExtraInvitation('已取消本次配对，可继续备份或重新添加设备。');
+          focus = '[data-action="add-device"]';
+          break;
+        case 'group-jump':
+          state.device = value;
+          state.tabs[value] = 'work';
+          window.scrollTo({ top: 0, behavior: 'instant' });
+          break;
+        case 'group-recipient':
+          if (!connections(side).some(item => item.target === value)) return;
+          if (state.recipients[side].has(value)) state.recipients[side].delete(value);
+          else state.recipients[side].add(value);
+          break;
+        case 'group-send': {
+          const ids = [...state.selected[side]];
+          const targets = selectedRecipients(side);
+          if (!ids.length || !targets.length) return;
+          for (const { target, channel } of targets) offerGroup(side, target, ids, channel);
+          scheduleGroup();
+          announce(`已向 ${targets.length} 台设备提交，请在接收端分别确认。`);
+          focus = `${pane} [data-batch-target="${targets[0].target}"] [data-action="group-jump"]`;
+          break;
+        }
+        case 'group-accept':
+        case 'group-decline': {
+          const job = state.groupJobs.get(value);
+          if (!job || job.target !== side || job.phase !== 'review' || (name === 'group-accept' && awaitingGroupFolder(job))) return;
+          job.phase = name === 'group-accept' ? 'running' : 'declined';
+          if (job.phase === 'running') startGroupPhoto(job);
+          scheduleGroup();
+          announce(name === 'group-accept' ? '已确认接收。' : '已拒绝本批照片。');
+          focus = name === 'group-accept' ? `${pane} .group-batches [data-action="remove-peer"][data-value="${job.sender}"]`
+            : `${pane} [data-action="choose-photos"]`;
+          break;
+        }
+        case 'group-retry': {
+          const job = state.groupJobs.get(value);
+          const connection = job && connections(side).find(({ target }) => target === job.target);
+          if (!job || job.sender !== side || !connection || hasPendingGroupSend(side) || !['declined', 'interrupted', 'busy'].includes(job.phase)) return;
+          if (state.groupJobs.has(groupKey(job.target, side)) && groupBusy(state.groupJobs.get(groupKey(job.target, side)))) return;
+          offerGroup(side, job.target, job.ids, connection.channel);
+          scheduleGroup();
+          announce(`请在 ${deviceLabel(job.target)} 确认接收。`);
+          focus = `${pane} [data-batch-target="${job.target}"] [data-action="group-jump"]`;
+          break;
+        }
+        case 'remove-peer':
+          if (!removePeer(side, value)) return;
+          break;
+        case 'repair-primary':
+          if (hasSession()) return;
+          state.device = 'mac';
+          state.tabs.mac = 'work';
+          state.repairingPrimary = true;
+          focus = pairingStartFocus('mac');
+          break;
         case 'choose-photos':
-          if (!paired() || busy()) return;
+          if (!connections(side).length || busy()) return;
           showPicker(side);
           return;
         case 'select':
@@ -1220,14 +1605,14 @@
         case 'apply-selection':
           if (!pickerDraft || !modal.open) return;
           if (name === 'apply-selection') {
-            if (side === 'phone' && !pickerDraft.size) return;
-            state.selected[side] = side === 'phone'
+            if (side !== 'mac' && !pickerDraft.size) return;
+            state.selected[side] = side !== 'mac'
               ? new Set(devices[side].assets.filter(id => pickerDraft.has(id)))
               : pickerDraft;
             if (state.job?.sender === side) state.job = null;
           }
           modal.close();
-          focus = `${pane} [data-action="${state.selected[side].size ? 'review' : 'choose-photos'}"]`;
+          focus = `${pane} [data-action="${state.selected[side].size ? (state.extraPeer ? 'group-send' : 'review') : 'choose-photos'}"]`;
           break;
         case 'replay':
         case 'review': {
@@ -1267,6 +1652,7 @@
             if (wasPaired) state.creatingInvite = false;
             if (wasPaired && state.job?.phase === 'review') state.job.phase = 'interrupted';
             else if (wasPaired && !hasInterruptedBatch()) state.job = null;
+            if (state.extraPeer) state.repairingPrimary = false;
             setWorkTabs();
             announce(wasPaired ? '设备已断开，可以重新配对。' : '已取消配对。');
           }

@@ -4,6 +4,7 @@ import BackupCore
 @testable import BackupLAN
 import BackupStorage
 import BackupSources
+import CryptoKit
 import Foundation
 import Testing
 
@@ -450,6 +451,17 @@ struct BackupModelTests {
         #expect(model.sendPhase == .interrupted)
         #expect(model.progress?.pending == 1)
         #expect(model.selectionCount == 1)
+
+        let recipient = try #require(model.peers.first)
+        model.retryPeer(recipient.id)
+        let (replacement, replacementPeer) = try await connect()
+        model.setSession(replacement)
+        model.approve()
+        try await replacementPeer.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in false })
+        try await waitUntil { model.canSend }
+        #expect(model.peers.first?.id == recipient.id && model.peers.first?.progress?.pending == 1)
+        #expect(model.singleRecipientProgressID == nil)
+        await replacementPeer.disconnect()
     }
 
     @Test
@@ -705,6 +717,180 @@ struct BackupModelTests {
         #expect(!mac.isRunning && mac.incomingCount == 1)
         mac.decideIncoming(false)
         try await waitUntil { mac.canSend && phone.canSend }
+    }
+
+    @Test
+    func anIncomingOfferOnAnotherConnectionReturnsBusyAndCanRetry() async throws {
+        let receiver = settings.makeModel()
+        defer { receiver.closeWindow() }
+        let first = try await pairSender(receiver) { _ in false }
+        receiver.beginAddingDevice()
+        let second = try await pairSender(receiver) { _ in false }
+        try await waitUntil { receiver.peers.count == 2 }
+
+        async let offer = first.beginBatch(count: 1)
+        try await waitUntil { receiver.incomingCount == 1 && receiver.incomingPeerName == "设备 1" }
+        await #expect(throws: LANError.sessionBusy) { try await second.beginBatch(count: 2) }
+        #expect(receiver.incomingCount == 1 && receiver.incomingPeerName == "设备 1")
+        receiver.decideIncoming(false)
+        #expect(try await offer == false)
+
+        async let retry = second.beginBatch(count: 2)
+        try await waitUntil { receiver.incomingCount == 2 && receiver.incomingPeerName == "设备 2" }
+        receiver.decideIncoming(false)
+        #expect(try await retry == false)
+    }
+
+    @Test
+    func disconnectingARecipientReleasesItsSlotWhileAnOriginalIsStillLoading() async throws {
+        let sender = settings.makeModel()
+        let source = DelayedSource()
+        defer { sender.closeWindow(); Task { await source.finish() } }
+        let second = BatchReview()
+        let third = BatchReview()
+        let offers: [@Sendable (Int) async -> Bool] = [
+            { _ in true }, { await second.decide($0) }, { await third.decide($0) }
+        ]
+        var readers: [LANSession] = []
+        for (index, offer) in offers.enumerated() {
+            let (server, peer) = try await connect()
+            if index > 0 { sender.beginAddingDevice() }
+            sender.setSession(server)
+            sender.approve()
+            try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: offer)
+            readers.append(peer)
+            try await waitUntil { sender.peers.count == index + 1 }
+        }
+        sender.select(items: [SourceItemID("one")], source: source)
+        sender.send()
+        try await waitUntil { await source.isWaiting }
+        #expect(sender.peers[2].phase == .queued)
+        sender.disconnectPeer(sender.peers[0].id)
+        try await waitUntil { await third.offeredCount == 1 }
+        await second.decline()
+        await third.decline()
+        try await waitUntil { !sender.isRunning }
+        #expect(sender.peers.map(\.phase) == [.failed, .declined, .declined])
+        for reader in readers { await reader.disconnect() }
+    }
+
+    @Test
+    func additionalBluetoothRecipientWaitsWhileAnotherBluetoothBatchIsActive() async throws {
+        let sender = settings.makeModel()
+        defer { sender.closeWindow() }
+        let consent = [BatchReview(), BatchReview(), BatchReview()]
+        var readers: [LANSession] = []
+        for (index, review) in consent.enumerated() {
+            let (server, peer) = try await connect()
+            if sender.isReady { sender.beginAddingDevice() }
+            // All links use TLS loopback. Their labels exercise the app's delivery limits.
+            sender.setSession(server, channel: index < 2 ? .bluetooth : .localNetwork)
+            sender.approve()
+            try await peer.approve(receiver: UnusedReceiver(), onBatchOffer: { await review.decide($0) })
+            readers.append(peer)
+            try await waitUntil { sender.peers.count == index + 1 }
+        }
+
+        sender.select(items: [SourceItemID("one")], source: DelayedSource())
+        sender.send()
+        try await waitUntil {
+            let first = await consent[0].offeredCount
+            let third = await consent[2].offeredCount
+            return first == 1 && third == 1
+        }
+        #expect(sender.peers.map(\.phase) == [.awaitingAcceptance, .queued, .awaitingAcceptance])
+        await consent[0].decline()
+        try await waitUntil { await consent[1].offeredCount == 1 }
+        #expect(sender.peers.map(\.phase) == [.declined, .awaitingAcceptance, .awaitingAcceptance])
+        await consent[1].decline()
+        await consent[2].decline()
+        try await waitUntil { !sender.isRunning }
+        #expect(sender.peers.map(\.phase) == [.declined, .declined, .declined])
+        for reader in readers { await reader.disconnect() }
+    }
+
+    @Test
+    func twoRecipientsKeepIndependentResultsAndRetryOnlyTheDeclinedDevice() async throws {
+        let firstSettings = try TestSettings()
+        let secondSettings = try TestSettings()
+        let sender = settings.makeModel()
+        let first = firstSettings.makeModel()
+        let second = secondSettings.makeModel()
+        first.useBackupFolder(firstSettings.directory)
+        second.useBackupFolder(secondSettings.directory)
+        defer { sender.closeWindow(); first.closeWindow(); second.closeWindow() }
+
+        var recipientIDs: [UUID] = []
+        for recipient in [first, second] {
+            let (server, peer) = try await connect()
+            if sender.isReady { sender.beginAddingDevice() }
+            sender.setSession(server)
+            recipient.setSession(peer)
+            sender.approve()
+            recipient.approve()
+            let expectedCount = recipientIDs.count + 1
+            try await waitUntil { sender.peers.count == expectedCount && recipient.isReady }
+            recipientIDs = sender.peers.map(\.id)
+        }
+
+        let photo: URL
+        if let path = ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_MULTIPLE_RECIPIENTS_PHOTO"] {
+            photo = URL(fileURLWithPath: path)
+        } else {
+            photo = settings.directory.appendingPathComponent("sample.png")
+            let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+            try bytes.write(to: photo)
+        }
+        let source = FilePhotoSource(files: [photo])
+        let originalDigest = try digestOfFile(photo)
+        sender.select(items: source.itemIDs, source: source)
+        sender.send()
+        try await waitUntil { first.incomingCount == 1 && second.incomingCount == 1 }
+        first.decideIncoming(true)
+        second.decideIncoming(false)
+        try await waitUntil { !sender.isRunning && first.records.count == 1 }
+        #expect(sender.peers.map(\.phase) == [.finished, .declined])
+        #expect(second.records.isEmpty)
+        #expect(try digestOfFile(first.records[0].fileURL) == originalDigest)
+
+        sender.retryPeer(recipientIDs[1])
+        try await waitUntil { second.incomingCount == 1 }
+        #expect(first.incomingCount == nil)
+        second.decideIncoming(true)
+        try await waitUntil { !sender.isRunning && second.records.count == 1 }
+        #expect(sender.peers.map(\.phase) == [.finished, .finished])
+        #expect(try digestOfFile(second.records[0].fileURL) == originalDigest)
+
+        sender.disconnectPeer(recipientIDs[1])
+        try await waitUntil { !second.isReady }
+        #expect(sender.peers.map(\.isConnected) == [true, false])
+        sender.retryPeer(recipientIDs[1])
+        #expect(sender.reconnectingPeerName == "设备 2")
+        let (replacement, replacementPeer) = try await connect()
+        sender.setSession(replacement)
+        second.setSession(replacementPeer)
+        sender.approve()
+        second.approve()
+        try await waitUntil { second.canSend && sender.peers.allSatisfy(\.isConnected) }
+        #expect(sender.peers.map(\.id) == recipientIDs)
+
+        sender.send()
+        try await waitUntil { first.incomingCount == 1 && second.incomingCount == 1 }
+        first.decideIncoming(true)
+        second.decideIncoming(true)
+        try await waitUntil { !sender.isRunning }
+        #expect(sender.peers.map { $0.progress?.skipped } == [1, 1])
+        #expect(first.records.count == 1 && second.records.count == 1)
+    }
+
+    private func digestOfFile(_ url: URL) throws -> String {
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        var hash = SHA256()
+        while let chunk = try reader.read(upToCount: photoChunkSize), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        return sha256Hex(hash.finalize())
     }
 
     private func pairSender(

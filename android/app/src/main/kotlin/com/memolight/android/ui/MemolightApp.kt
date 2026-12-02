@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -33,15 +36,18 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -52,6 +58,9 @@ import com.memolight.android.backup.BackupUiState
 import com.memolight.android.backup.BackupViewModel
 import com.memolight.android.backup.ConnectionPhase
 import com.memolight.android.backup.LibraryPhoto
+import com.memolight.android.backup.MAX_PAIRED_DEVICES
+import com.memolight.android.backup.OutgoingPhase
+import com.memolight.android.backup.PairedDevice
 import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.PhotoFailure
 import com.memolight.protocol.PhotoStage
@@ -71,7 +80,7 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
         if (photo != null && target != null) model.export(photo, target)
     }
 
-    val incoming = state.incomingCount
+    val incoming = state.incoming
     LaunchedEffect(incoming) { if (incoming != null) tab = 0 }
     LaunchedEffect(tab) { if (tab == 1) model.watchLibrary() }
     LifecycleStartEffect(model, activity) {
@@ -167,16 +176,23 @@ private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (state.connection == ConnectionPhase.READY) {
+        state.incoming?.let { offer ->
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("设备已配对 · ${state.channel?.title.orEmpty()}", style = MaterialTheme.typography.titleMedium)
-                    TransferActions(state, model, openLibrary, choosePhotos)
-                    HorizontalDivider()
-                    TextButton(onClick = { model.disconnect() }) { Text("断开连接") }
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("确认接收 ${offer.count} 张照片", style = MaterialTheme.typography.titleMedium)
+                    Text("设备 ${offer.peerId} 发送了这批照片。接收后将保存到本机备份库。")
+                    BatchActions("确认接收", { model.decide(true) }, "拒绝本批", { model.decide(false) })
                 }
             }
-        } else {
+        }
+        if (state.devices.isNotEmpty()) DevicesPanel(state, model, openLibrary, choosePhotos)
+        if (state.connection != ConnectionPhase.READY) {
+            state.replacingDevice?.let { Text("重新配对设备 $it", style = MaterialTheme.typography.titleMedium) }
+            if (state.connection == ConnectionPhase.DISCONNECTED &&
+                (state.devices.any { it.connected } || state.replacingDevice != null)
+            ) {
+                TextButton(onClick = { model.cancelPairing() }) { Text("取消添加设备") }
+            }
             PairingPanel(state, model)
             if (state.connection == ConnectionPhase.DISCONNECTED || state.connection == ConnectionPhase.DISCOVERING) {
                 NearbyPanel(state, model)
@@ -184,62 +200,124 @@ private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary
         }
         state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (state.connection == ConnectionPhase.DISCONNECTED) HotspotPanel(model)
-        state.interruptedProgress?.let {
-            Text("本批已中断", style = MaterialTheme.typography.titleMedium)
-            Counters(it)
+    }
+}
+
+@Composable
+private fun DevicesPanel(state: BackupUiState, model: BackupViewModel, openLibrary: () -> Unit, choosePhotos: () -> Unit) {
+    val connected = state.connectedCount
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(if (connected > 0) "已配对设备" else "本次设备", style = MaterialTheme.typography.titleLarge)
+            if (state.connection == ConnectionPhase.READY) {
+                TextButton(enabled = state.canAddDevice, onClick = { model.addDevice() }) { Text("添加设备") }
+                if (connected == MAX_PAIRED_DEVICES) Text("已连接 $MAX_PAIRED_DEVICES 台设备。断开一台后可以继续添加。")
+            }
+            if (connected > 0) {
+                if (state.selectionCount == 0) {
+                    Button(onClick = choosePhotos) { Text("选择照片") }
+                } else {
+                    Text("已选 ${state.selectionCount} 张照片")
+                }
+            }
+            state.devices.forEach { device ->
+                key(device.id) {
+                    HorizontalDivider()
+                    DeviceRow(device, state, connected == 1, model, openLibrary)
+                }
+            }
+            if (connected > 0 && state.selectionCount > 0) {
+                HorizontalDivider()
+                BatchActions("发送照片", model::send, "重新选择", choosePhotos, state.canStart, !state.sending)
+            }
         }
     }
 }
 
 @Composable
-private fun TransferActions(state: BackupUiState, model: BackupViewModel, openLibrary: () -> Unit, choosePhotos: () -> Unit) {
-    val offer = state.incomingCount
-    if (offer != null) {
-        Text("确认接收 $offer 张照片", style = MaterialTheme.typography.titleMedium)
-        Text("这批照片来自对方设备，接收后将保存到本机备份库。")
-        BatchActions("确认接收", { model.decide(true) }, "拒绝本批", { model.decide(false) })
-        return
+private fun DeviceRow(
+    device: PairedDevice,
+    state: BackupUiState,
+    onlyRecipient: Boolean,
+    model: BackupViewModel,
+    openLibrary: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = device.selected,
+            enabled = device.connected && !state.sending,
+            role = Role.Checkbox,
+            onValueChange = { model.toggleRecipient(device.id) },
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = device.selected, onCheckedChange = null, enabled = device.connected && !state.sending)
+        Text("设备 ${device.id} · ${device.channel.title}", modifier = Modifier.padding(start = 8.dp))
     }
-    state.incomingProgress?.let {
-        ProgressPanel(it, receiving = true, running = state.receiving)
-        if (!state.receiving) {
+    if (!device.connected) Text("连接已断开")
+    if (device.incomingRejected) Text("已拒绝本批照片。")
+    device.incomingProgress?.let { progress ->
+        if (device.outgoing != null) Text("接收")
+        if (device.incomingInterrupted) {
+            Text("接收已中断", style = MaterialTheme.typography.titleMedium)
+            Counters(progress)
+        } else {
+            ProgressPanel(progress, receiving = true, running = device.receiving)
+        }
+        if (!device.receiving && progress.stored + progress.skipped > 0) {
             TextButton(onClick = openLibrary) { Text("打开备份库") }
-            HorizontalDivider()
         }
     }
-    if (state.receiving) return
-    val outgoing = state.outgoingProgress
-    if (outgoing != null) {
-        ProgressPanel(outgoing, receiving = false, running = state.sending)
-    } else if (state.sending) {
-        Text("等待接收端确认")
-        Text("已提交 ${state.selectionCount} 张照片，请在对方设备上确认接收。")
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+    val progress = device.outgoingProgress
+    if (device.incomingProgress != null && device.outgoing != null) Text("发送")
+    when (device.outgoing) {
+        OutgoingPhase.SENDING, OutgoingPhase.COMPLETED -> if (progress != null) {
+            ProgressPanel(progress, receiving = false, running = device.outgoing == OutgoingPhase.SENDING)
+        }
+        null -> Unit
+        else -> {
+            Text(when (device.outgoing) {
+                OutgoingPhase.QUEUED -> "等待发送"
+                OutgoingPhase.WAITING -> "等待接收端确认"
+                OutgoingPhase.DECLINED -> "接收端拒绝了本批"
+                OutgoingPhase.BUSY -> "对方设备忙，请稍后重试"
+                OutgoingPhase.INTERRUPTED -> "发送已中断"
+                else -> error("Transfer state already handled")
+            })
+            progress?.let { Counters(it) }
+            if (device.outgoing == OutgoingPhase.WAITING) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
     }
-    if (state.canStart && outgoing != null) {
-        if (outgoing.failed == 0) {
-            BatchActions("继续选择照片", choosePhotos, "重发同一批", model::send)
-        } else {
-            BatchActions("重发同一批", model::send, "继续选择照片", choosePhotos)
+    val needsRetry = when (device.outgoing) {
+        OutgoingPhase.DECLINED, OutgoingPhase.BUSY, OutgoingPhase.INTERRUPTED -> true
+        OutgoingPhase.COMPLETED -> (progress?.failed ?: 0) > 0
+        else -> false
+    }
+    if (device.connected) {
+        if (needsRetry || (onlyRecipient && device.outgoing == OutgoingPhase.COMPLETED)) {
+            TextButton(enabled = state.canRetry, onClick = { model.retry(device.id) }) {
+                Text(if (needsRetry) "重试这一批" else "重发同一批")
+            }
         }
-    } else if (state.canStart) {
-        Text(if (state.selectionCount == 0) "选择要备份的照片" else "已选 ${state.selectionCount} 张照片")
-        if (state.selectionCount > 0) {
-            Text("发送后，请在对方设备上确认接收。")
-            BatchActions(if (state.retrying) "重试这一批" else "发送照片", model::send, "重新选择", choosePhotos)
-        } else {
-            Text("两端都可以选择照片并发送给对方。")
-            Button(onClick = choosePhotos) { Text("选择照片") }
-        }
+        TextButton(onClick = { model.disconnectPeer(device.id) }) { Text("断开连接") }
+    } else {
+        TextButton(enabled = state.canAddDevice, onClick = { model.addDevice(replacing = device.id) }) { Text("重新配对") }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BatchActions(primary: String, action: () -> Unit, secondary: String, alternative: () -> Unit) {
+private fun BatchActions(
+    primary: String,
+    action: () -> Unit,
+    secondary: String,
+    alternative: () -> Unit,
+    primaryEnabled: Boolean = true,
+    secondaryEnabled: Boolean = true,
+) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = action) { Text(primary) }
-        TextButton(onClick = alternative) { Text(secondary) }
+        Button(onClick = action, enabled = primaryEnabled) { Text(primary) }
+        TextButton(onClick = alternative, enabled = secondaryEnabled) { Text(secondary) }
     }
 }
 

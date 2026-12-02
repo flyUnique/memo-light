@@ -94,7 +94,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                     }
                     else -> Unit
                 }
-                TextButton(onClick = { model.disconnect() }) {
+                TextButton(onClick = { model.cancelPairing() }) {
                     Text(if (state.connection == ConnectionPhase.CONNECTING) "取消连接" else "取消配对")
                 }
             }
@@ -132,7 +132,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
         }
     }
 
-    PairingHero(reconnecting = state.selectionCount > 0) {
+    PairingHero(reconnecting = state.replacingDevice != null || (state.connectedCount == 0 && state.selectionCount > 0)) {
         if (cameraAllowed) scanning = true else permit.launch(Manifest.permission.CAMERA)
     }
     if (scanning && cameraAllowed) {

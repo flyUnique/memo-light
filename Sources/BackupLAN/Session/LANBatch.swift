@@ -1,3 +1,8 @@
+/// The local response to a batch offer. A busy recipient allows retry on the same link.
+public enum LANBatchDecision: Sendable {
+    case accept, decline, busy
+}
+
 /// Progress confirmed by the receiver for one approved batch.
 public struct LANBatchUpdate: Equatable, Sendable {
     public let total: Int

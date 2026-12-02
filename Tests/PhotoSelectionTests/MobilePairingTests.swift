@@ -29,24 +29,8 @@ final class MobilePairingTests: XCTestCase {
         try image.write(to: sample)
         let hostLibrary = try FileBackupRepository(root: directory.appendingPathComponent("Host"))
         let clientLibrary = try FileBackupRepository(root: directory.appendingPathComponent("Client"))
-        let host = try await LANHost.startBluetooth()
-        await host.allowNearby()
-        var bridgeInput: InputStream?
-        var bridgeOutput: OutputStream?
-        var peerInput: InputStream?
-        var peerOutput: OutputStream?
-        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &bridgeInput, outputStream: &peerOutput)
-        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &peerInput, outputStream: &bridgeOutput)
-        let bridge = try NearbyBluetoothBridge(input: XCTUnwrap(bridgeInput), output: XCTUnwrap(bridgeOutput), onClose: {})
-        let peerBridge = try NearbyBluetoothBridge(input: XCTUnwrap(peerInput), output: XCTUnwrap(peerOutput), onClose: {})
+        let (server, client, bridge, peerBridge) = try await connectBluetoothPeer()
         defer { bridge.cancel(); peerBridge.cancel() }
-        bridge.connect(to: await host.bluetoothEndpoint, authorize: { source in
-            await host.authorizeBluetoothBridge(from: source)
-        })
-        let peerEndpoint = try await peerBridge.listen()
-        async let pending = host.accept()
-        let client = try await LANSession.connect(nearby: host.nearbyOffer(psm: 129), loopback: peerEndpoint)
-        let server = try await pending
         do {
             let code = try XCTUnwrap(server.nearbyVerificationCode)
             XCTAssertEqual(client.nearbyVerificationCode, code)
@@ -74,6 +58,71 @@ final class MobilePairingTests: XCTestCase {
         }
         await client.disconnect()
         await server.waitForDisconnect()
+    }
+
+    func testPhoneCanSendOneSelectionThroughTwoIndependentNearbySessions() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sample = directory.appendingPathComponent("test.png")
+        let image = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+        try image.write(to: sample)
+
+        let model = BackupModel()
+        defer { model.disconnect() }
+        let first = try await connectBluetoothPeer()
+        defer { first.bridge.cancel(); first.peerBridge.cancel() }
+        let second = try await connectBluetoothPeer()
+        defer { second.bridge.cancel(); second.peerBridge.cancel() }
+        let firstLibrary = try FileBackupRepository(root: directory.appendingPathComponent("First"))
+        let secondLibrary = try FileBackupRepository(root: directory.appendingPathComponent("Second"))
+        for (index, target) in [(pair: first, library: firstLibrary), (pair: second, library: secondLibrary)].enumerated() {
+            if index > 0 { model.beginAddingDevice() }
+            model.setSession(target.pair.server, channel: .bluetooth)
+            model.approve(verifiedNearby: true)
+            try await target.pair.client.approve(receiver: target.library, onBatchOffer: { $0 == 1 })
+            try await waitUntil { model.peers.count == index + 1 && model.canSend }
+        }
+
+        let source = FilePhotoSource(files: [sample])
+        model.select(items: source.itemIDs, source: source)
+        model.send()
+        try await waitUntil { !model.isRunning }
+        XCTAssertEqual(model.peers.compactMap { $0.progress?.stored }, [1, 1])
+        for library in [firstLibrary, secondLibrary] {
+            let records = try await library.list().records
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(records.first?.fileURL)), image)
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while !condition() {
+            if ContinuousClock.now >= deadline { throw LANError.timedOut }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func connectBluetoothPeer() async throws
+        -> (server: LANSession, client: LANSession, bridge: NearbyBluetoothBridge, peerBridge: NearbyBluetoothBridge) {
+        let host = try await LANHost.startBluetooth()
+        await host.allowNearby()
+        var bridgeInput: InputStream?
+        var bridgeOutput: OutputStream?
+        var peerInput: InputStream?
+        var peerOutput: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &bridgeInput, outputStream: &peerOutput)
+        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &peerInput, outputStream: &bridgeOutput)
+        let bridge = try NearbyBluetoothBridge(input: XCTUnwrap(bridgeInput), output: XCTUnwrap(bridgeOutput), onClose: {})
+        let peerBridge = try NearbyBluetoothBridge(input: XCTUnwrap(peerInput), output: XCTUnwrap(peerOutput), onClose: {})
+        bridge.connect(to: await host.bluetoothEndpoint, authorize: { source in
+            await host.authorizeBluetoothBridge(from: source)
+        })
+        let peerEndpoint = try await peerBridge.listen()
+        async let pending = host.accept()
+        let client = try await LANSession.connect(nearby: host.nearbyOffer(psm: 129), loopback: peerEndpoint)
+        return try await (pending, client, bridge, peerBridge)
     }
 
     private func send(_ source: FilePhotoSource, on session: LANSession) async throws -> BackupProgress {

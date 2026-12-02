@@ -13,7 +13,6 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     @State private var guideSession = UserGuideSession()
-    @State private var nearbyPublisher = NearbyBluetoothPublisher()
     #if os(macOS)
     @Environment(\.controlActiveState) private var windowActivity
     @State private var selectedFiles: [URL] = []
@@ -21,8 +20,7 @@ struct BackupView: View {
     #else
     @Environment(\.scenePhase) private var scenePhase
     @State private var showScanner = false
-    @State private var showsNearby = false
-    @State private var nearbyScanner = NearbyBluetoothScanner()
+    @State private var nearbySearch: NearbySearch?
     @State private var nearbyTag = NearbyNFCTag()
     @State private var tagTask: Task<Void, Never>?
     @State private var photoPicker: PhotoPickerRequest?
@@ -34,6 +32,12 @@ struct BackupView: View {
     private struct PhotoPickerRequest: Identifiable {
         let id = UUID()
         let assets: PHFetchResult<PHAsset>
+    }
+
+    @MainActor private final class NearbySearch: Identifiable {
+        nonisolated let id = UUID()
+        let scanner = NearbyBluetoothScanner()
+        var isJoining = false
     }
     #endif
 
@@ -60,8 +64,8 @@ struct BackupView: View {
                 filePanel.cancel(nil)
                 model.showNotice("收到接收请求，处理后可继续选择照片。")
             }
-            .onChange(of: model.hasSession) { _, connected in
-                if !connected { filePanel?.cancel(nil) }
+            .onChange(of: model.isReady) { _, connected in
+                if !connected, let filePanel, !filePanel.canChooseDirectories { filePanel.cancel(nil) }
             }
             .onDisappear {
                 filePanel?.cancel(nil)
@@ -69,7 +73,11 @@ struct BackupView: View {
             }
         #else
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { model.appDidEnterBackground() }
+                if phase == .background {
+                    model.appDidEnterBackground()
+                    nearbySearch = nil
+                    tagTask?.cancel()
+                }
             }
             .onChange(of: model.incomingCount) { _, count in
                 guard count != nil else { return }
@@ -80,20 +88,27 @@ struct BackupView: View {
                     if interruptedPicker != nil { model.showNotice("已暂存选片，处理接收请求后可继续选择。") }
                 }
                 preview = nil
+                showScanner = false
+                nearbySearch = nil
+                tagTask?.cancel()
                 section = .work
             }
             .onChange(of: model.isReady) { _, ready in
-                if !ready {
+                if !ready, let request = photoPicker {
+                    interruptedPicker = photoDraft.isEmpty ? nil : request
                     photoPicker = nil
-                    interruptedPicker = nil
-                    photoDraft.removeAll()
                 }
             }
+            .onChange(of: showsPairing) { _, visible in
+                guard !visible else { return }
+                nearbySearch = nil
+                showScanner = false
+                tagTask?.cancel()
+            }
             .quickLookPreview($preview)
-            .sheet(isPresented: $showsNearby, onDismiss: {
-                if !model.isBusy && !model.hasSession { nearbyScanner.cancel() }
-            }) {
-                nearbyDevices
+            .sheet(item: $nearbySearch) { search in
+                nearbyDevices(for: search)
+                    .onDisappear { if !search.isJoining { search.scanner.cancel() } }
             }
             .onDisappear { tagTask?.cancel() }
             .sheet(item: $photoPicker) { request in
@@ -105,9 +120,11 @@ struct BackupView: View {
             .sheet(isPresented: $showScanner) {
                 NavigationStack {
                     PairingScanner { value in
+                        guard showScanner, canStartJoining else { return }
                         showScanner = false
                         model.join(value)
                     } onError: { message in
+                        guard showScanner, canStartJoining else { return }
                         showScanner = false
                         model.showNotice(message)
                     }
@@ -168,7 +185,7 @@ struct BackupView: View {
                 #endif
                 workspace
                 #if os(macOS)
-                if model.hasSession { notice }
+                if !showsPairing || model.hasPendingPeer { notice }
                 #else
                 notice
                 #endif
@@ -263,10 +280,8 @@ struct BackupView: View {
     private var connectionStatus: some View {
         let label: String
         let color: Color
-        if model.isReady {
-            label = model.activeChannel.map { "设备已配对 · \($0.title)" } ?? "设备已配对"
-            color = BackupPalette.success
-        } else if model.hasSession {
+        let connected = model.peers.filter(\.isConnected)
+        if model.hasPendingPeer {
             label = model.activeChannel.map { "等待确认配对 · \($0.title)" } ?? "等待确认配对"
             color = BackupPalette.warning
         } else if let waiting = model.invitationStatus {
@@ -278,6 +293,9 @@ struct BackupView: View {
         } else if model.isBusy {
             label = model.activeChannel.map { "正在连接 · \($0.title)" } ?? "正在连接"
             color = BackupPalette.warning
+        } else if let first = connected.first {
+            label = connected.count == 1 ? "设备已配对 · \(first.channel.title)" : "已配对 \(connected.count) 台设备"
+            color = BackupPalette.success
         } else {
             label = "设备未配对"
             color = BackupPalette.muted
@@ -309,23 +327,19 @@ struct BackupView: View {
         }
     }
 
+    private var showsPairing: Bool {
+        !model.isReady || model.isPairingAdditionalDevice || model.hasPendingPeer
+    }
+
     private var workspace: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if model.isReady {
-                batch
-            } else {
-                pairing
-                if !model.hasSession {
-                    if let progress = model.progress, model.sendPhase == .interrupted {
-                        BackupCounters(stored: progress.stored, skipped: progress.skipped, pending: progress.pending,
-                                       failed: progress.failures.count)
-                    }
-                    if let progress = model.incomingProgress, !progress.isFinished {
-                        BackupCounters(stored: progress.stored, skipped: progress.skipped, pending: progress.pending,
-                                       failed: progress.failed)
-                    }
-                }
+        let showsIncoming = model.incomingCount != nil || model.isReceivingBatch
+        return VStack(alignment: .leading, spacing: 14) {
+            if showsIncoming { batch }
+            if showsPairing { pairing }
+            if !model.peers.isEmpty {
+                BackupDevicesView(model: model, showsPairing: showsPairing)
             }
+            if !showsIncoming && (model.isReady || model.incomingProgress != nil) { batch }
         }
         .buttonBorderShape(.roundedRectangle(radius: 9))
         #if os(iOS)
@@ -335,19 +349,20 @@ struct BackupView: View {
 
     private var pairing: some View {
         #if os(macOS)
-        BackupPairingView(model: model, nearbyPublication: nearbyPublication)
+        BackupPairingView(model: model, makeNearbyPublication: makeNearbyPublication)
         #else
         BackupPairingView(
-            model: model, nearbyPublication: nearbyPublication, openScanner: { showScanner = true },
-            openNearby: { showsNearby = true },
+            model: model, makeNearbyPublication: makeNearbyPublication, openScanner: { showScanner = true },
+            openNearby: { nearbySearch = NearbySearch() },
             readTag: { useTag(write: false) }, writeTag: { useTag(write: true) },
             tagAvailable: NearbyNFCTag.isAvailable && tagTask == nil
         )
         #endif
     }
 
-    private var nearbyPublication: BackupModel.NearbyPublication {
-        .init(
+    private func makeNearbyPublication() -> BackupModel.NearbyPublication {
+        let nearbyPublisher = NearbyBluetoothPublisher()
+        return .init(
             start: { [nearbyPublisher] host, bluetooth, unavailable in
                 let endpoint = bluetooth ? await host.bluetoothEndpoint : nil
                 do {
@@ -367,8 +382,13 @@ struct BackupView: View {
     }
 
     #if os(iOS)
-    private var nearbyDevices: some View {
-        NavigationStack {
+    private var canStartJoining: Bool {
+        showsPairing && model.canStartPairing
+    }
+
+    private func nearbyDevices(for search: NearbySearch) -> some View {
+        let nearbyScanner = search.scanner
+        return NavigationStack {
             List {
                 if let failure = nearbyScanner.failure {
                     Text(failure.localizedDescription)
@@ -379,7 +399,7 @@ struct BackupView: View {
                 }
                 ForEach(nearbyScanner.devices) { device in
                     let channel = device.hint.isBluetooth ? PairingChannel.bluetooth : .localNetwork
-                    Button("设备 \(device.hint.displayID) · \(channel.title)") { chooseNearby(device.id) }
+                    Button("设备 \(device.hint.displayID) · \(channel.title)") { chooseNearby(device.id, from: search) }
                 }
                 if nearbyScanner.status == .idle && !nearbyScanner.devices.isEmpty {
                     Button("重新查找") { nearbyScanner.start() }
@@ -389,15 +409,17 @@ struct BackupView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showsNearby = false }
+                    Button("关闭") { nearbySearch = nil }
                 }
             }
             .task { nearbyScanner.start() }
         }
     }
 
-    private func chooseNearby(_ id: UUID) {
-        let scanner = nearbyScanner
+    private func chooseNearby(_ id: UUID, from search: NearbySearch) {
+        guard canStartJoining, nearbySearch === search else { return }
+        let scanner = search.scanner
+        search.isJoining = true
         model.joinNearby(release: scanner.cancel) {
             do {
                 let offer = try await scanner.select(id)
@@ -413,11 +435,11 @@ struct BackupView: View {
                 throw BackupModel.NearbyPairingFailure(message: error.message)
             }
         }
-        showsNearby = false
+        nearbySearch = nil
     }
 
     private func useTag(write: Bool) {
-        guard tagTask == nil, !model.isBusy, !model.hasSession else { return }
+        guard tagTask == nil, canStartJoining else { return }
         tagTask = Task {
             defer { tagTask = nil }
             do {
@@ -426,7 +448,7 @@ struct BackupView: View {
                     model.showNotice("NFC 标签已准备好。用手机读取它即可进入附近配对。")
                 } else {
                     try await nearbyTag.read()
-                    if !Task.isCancelled && !model.isBusy && !model.hasSession { showsNearby = true }
+                    if !Task.isCancelled && canStartJoining { nearbySearch = NearbySearch() }
                 }
             } catch is CancellationError {
                 // Dismissing the system sheet returns to the pairing page.

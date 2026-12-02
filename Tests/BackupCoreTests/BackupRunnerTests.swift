@@ -154,6 +154,36 @@ struct BackupRunnerTests {
     }
 
     @Test
+    func twoRecipientsSharePreparationAndHashButReadIndependentBodies() async {
+        let source = MemorySource()
+        let firstID = UUID()
+        let secondID = UUID()
+        let selection = BackupRunner.SharedSelection(source: source, recipients: [firstID, secondID])
+        let receiver = TestReceiver { _ in .missing } publish: { photo, body in
+            let bytes = try await body.read(maxBytes: 100)
+            let remainder = try await body.read(maxBytes: 100)
+            #expect(bytes == Data(photo.displayName.utf8))
+            #expect(remainder == nil)
+            return .stored
+        }
+        let items = [SourceItemID("shared")]
+        let runner = BackupRunner()
+        async let first = runner.run(items: items, selection: selection, recipient: firstID, receiver: receiver, onPhotoProgress: nil)
+        async let second = runner.run(items: items, selection: selection, recipient: secondID, receiver: receiver, onPhotoProgress: nil)
+        let results = await [first, second]
+        #expect(source.events.withLock { $0.last } == "shared:discard")
+        await selection.close()
+
+        #expect(results.map(\.stored) == [1, 1])
+        let events = source.events.withLock { $0 }
+        #expect(events.filter { $0 == "shared:prepare" }.count == 1)
+        #expect(events.filter { $0 == "shared:open" }.count == 3)
+        #expect(events.filter { $0 == "shared:close" }.count == 3)
+        #expect(events.filter { $0 == "shared:discard" }.count == 1)
+        #expect(events.last == "shared:discard")
+    }
+
+    @Test
     func cancellationDuringLookupDoesNotOpenAnUploadReader() async {
         let source = MemorySource()
         let receiver = TestReceiver { _ in

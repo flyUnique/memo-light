@@ -34,19 +34,6 @@ extension View {
     }
 }
 
-struct BackupDisconnectButton: View {
-    let model: BackupModel
-
-    var body: some View {
-        let isTransferring = model.isRunning || model.incomingProgress?.isFinished == false
-        Button(isTransferring ? "中止并断开" : "断开连接") { model.disconnect() }
-            .buttonStyle(.borderless)
-            .foregroundStyle(BackupPalette.muted)
-            .font(.callout)
-            .accessibilityHint("重新配对后可以继续备份。")
-    }
-}
-
 struct BackupStageTitle<Accessory: View>: View {
     let title: String
     let icon: String

@@ -104,7 +104,7 @@ class AndroidHostInteropTest {
                 }
             }
         }
-        BackupSession(connection, this, backup, { it == 1 }, { progress, finished ->
+        BackupSession(connection, this, backup, { if (it == 1) ReceiveDecision.ACCEPT else ReceiveDecision.DECLINE }, { progress, finished ->
             if (finished) incoming.trySend(progress).getOrThrow()
         }, { incoming.close(IOException("Swift disconnected")) }).use { session ->
             session.start()

@@ -82,7 +82,7 @@ class MacInteropTest {
                         return true
                     }
                 }
-                BackupSession(client, this, library, { it == 1 }, { progress, finished ->
+                BackupSession(client, this, library, { if (it == 1) ReceiveDecision.ACCEPT else ReceiveDecision.DECLINE }, { progress, finished ->
                     if (finished) received.complete(progress)
                 }, { received.completeExceptionally(IOException("Mac disconnected before sending its batch")) }).use { session ->
                     session.start()

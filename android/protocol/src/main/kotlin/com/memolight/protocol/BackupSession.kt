@@ -22,12 +22,15 @@ sealed interface SendResult {
     data object Busy : SendResult
 }
 
+/** Local consent or transfer capacity for a newly offered batch. */
+enum class ReceiveDecision { ACCEPT, DECLINE, BUSY }
+
 /** Bidirectional backup on an approved connection. The caller supplies explicit per-batch consent. */
 class BackupSession(
     private val connection: LanConnection,
     private val scope: CoroutineScope,
     private val library: BackupLibrary,
-    private val onOffer: suspend (Int) -> Boolean,
+    private val onOffer: suspend (Int) -> ReceiveDecision,
     private val onReceive: (BatchProgress, Boolean) -> Unit,
     private val onDisconnected: () -> Unit,
 ) : Closeable {
@@ -190,7 +193,8 @@ class BackupSession(
             phase = Phase.REVIEWING
             review = scope.launch(Dispatchers.IO) {
                 try {
-                    val accepted = withTimeout(90_000) { onOffer(count) }
+                    val result = withTimeout(90_000) { onOffer(count) }
+                    val accepted = result == ReceiveDecision.ACCEPT
                     synchronized(lock) decision@{
                         if (phase != Phase.REVIEWING) return@decision
                         if (accepted) {
@@ -198,7 +202,9 @@ class BackupSession(
                             receiving = initial
                             onReceive(initial, false)
                         }
-                        wire.send(Control.of("batchDecision", "id" to JsonPrimitive(id), "accepted" to JsonPrimitive(accepted)))
+                        val reply = if (result == ReceiveDecision.BUSY) Control.of("batchBusy", "id" to JsonPrimitive(id))
+                        else Control.of("batchDecision", "id" to JsonPrimitive(id), "accepted" to JsonPrimitive(accepted))
+                        wire.send(reply)
                         phase = if (accepted) Phase.RECEIVING else Phase.IDLE
                     }
                 } catch (_: IOException) {
@@ -285,6 +291,12 @@ class BackupSession(
     }
 
     override fun close() { closeSession() }
+
+    /** Stops the connection and waits for the incoming reader to release any local file. */
+    suspend fun closeAndWait() {
+        closeSession()
+        synchronized(lock) { reader }?.join()
+    }
 
     private fun disconnect() {
         if (closeSession()) onDisconnected()

@@ -35,7 +35,7 @@ struct WorkspaceSummary: View {
     }
 
     private var channelPicker: some View {
-        let label = model.hasSession ? "下次配对渠道" : "接入渠道"
+        let label = model.hasPendingPeer || (model.isReady && !model.isPairingAdditionalDevice) ? "下次配对渠道" : "接入渠道"
         return VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.caption).foregroundStyle(BackupPalette.muted)
             Picker(label, selection: Binding(get: { model.selectedChannel }, set: model.selectChannel)) {
@@ -57,7 +57,7 @@ struct WorkspaceSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if model.activeChannel != nil {
+            if model.isReady || model.activeChannel != nil {
                 Text("修改的参数从下一次生成配对码时生效。")
                     .font(.callout).foregroundStyle(BackupPalette.muted)
             }

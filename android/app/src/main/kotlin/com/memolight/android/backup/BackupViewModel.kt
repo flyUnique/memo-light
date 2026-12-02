@@ -22,16 +22,21 @@ import com.memolight.protocol.LanInvitation
 import com.memolight.protocol.PairingChannel
 import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
+import com.memolight.protocol.PreparedPhoto
+import com.memolight.protocol.ReceiveDecision
 import com.memolight.protocol.SendResult
+import java.io.Closeable
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.ProviderException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -43,31 +48,58 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal const val MAX_PAIRED_DEVICES = 8
+
 internal enum class ConnectionPhase { DISCONNECTED, DISCOVERING, STARTING_INVITATION, WAITING_FOR_DEVICE, CONNECTING, CONFIRM, APPROVING, READY }
+
+internal enum class OutgoingPhase {
+    QUEUED, WAITING, SENDING, COMPLETED, DECLINED, BUSY, INTERRUPTED;
+
+    val running: Boolean get() = this == QUEUED || this == WAITING || this == SENDING
+}
+
+internal data class PairedDevice(
+    val id: Int,
+    val channel: PairingChannel,
+    val connected: Boolean = true,
+    val selected: Boolean = true,
+    val outgoing: OutgoingPhase? = null,
+    val outgoingProgress: BatchProgress? = null,
+    val incomingProgress: BatchProgress? = null,
+    val receiving: Boolean = false,
+    val incomingInterrupted: Boolean = false,
+    val incomingRejected: Boolean = false,
+)
+
+internal data class IncomingOffer(val peerId: Int, val count: Int)
 
 internal data class BackupUiState(
     val connection: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val channel: PairingChannel? = null,
+    val devices: List<PairedDevice> = emptyList(),
+    val replacingDevice: Int? = null,
     val nearbyDevices: List<NearbyDevice> = emptyList(),
     val invitation: PublishedInvitation? = null,
     val searchingNearby: Boolean = false,
     val verificationCode: String? = null,
     val selectionCount: Int = 0,
-    val sending: Boolean = false,
-    val receiving: Boolean = false,
-    val retrying: Boolean = false,
-    val incomingCount: Int? = null,
-    val outgoingProgress: BatchProgress? = null,
-    val incomingProgress: BatchProgress? = null,
-    val interruptedProgress: BatchProgress? = null,
+    val incoming: IncomingOffer? = null,
     val photos: List<LibraryPhoto> = emptyList(),
     val loadingLibrary: Boolean = true,
     val libraryLoadFailed: Boolean = false,
     val message: String? = null,
     val libraryMessage: String? = null,
 ) {
+    val sending: Boolean get() = devices.any { it.outgoing?.running == true }
+    val receiving: Boolean get() = devices.any { it.receiving }
+    val connectedCount: Int get() = devices.count { it.connected }
+    val canAddDevice: Boolean
+        get() = connectedCount < MAX_PAIRED_DEVICES &&
+            (connection == ConnectionPhase.READY || connection == ConnectionPhase.DISCONNECTED)
+    val canRetry: Boolean
+        get() = connection == ConnectionPhase.READY && selectionCount > 0 && !sending && !receiving && incoming == null
     val canStart: Boolean
-        get() = connection == ConnectionPhase.READY && !sending && !receiving && incomingCount == null
+        get() = canRetry && devices.any { it.connected && it.selected }
 
     val withdrawInvitationOnBackground: Boolean
         get() = when (connection) {
@@ -89,16 +121,52 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     private val mutableState = MutableStateFlow(BackupUiState())
     val state = mutableState.asStateFlow()
     private var selection: List<Uri> = emptyList()
+    private class Peer(
+        val id: Int,
+        val channel: PairingChannel,
+        val connection: LanConnection,
+        val session: BackupSession,
+        val bluetoothHost: AndroidInvitationHost?,
+    ) {
+        var incomingSlot: Closeable? = null
+        var outgoingAttempt: Any? = null
+        var outgoingJob: Job? = null
+        var outgoingSlot: Closeable? = null
+
+        fun cancelOutgoing() {
+            outgoingJob?.cancel()
+            outgoingJob = null
+            outgoingSlot?.close()
+            outgoingSlot = null
+        }
+
+        fun releaseIncoming() {
+            incomingSlot?.close()
+            incomingSlot = null
+        }
+    }
+
+    private class Consent(val offer: IncomingOffer, val decision: CompletableDeferred<Boolean> = CompletableDeferred())
+
+    private val peers = mutableMapOf<Int, Peer>()
+    private var nextDeviceId = 1
+    private val transferSlots = TransferSlots()
     private var connection: LanConnection? = null
-    private var session: BackupSession? = null
     private var active: Job? = null
     private var hosting: AndroidInvitationHost? = null
-    private var consent: CompletableDeferred<Boolean>? = null
+    private var consent: Consent? = null
+    private var incomingPeer: Peer? = null
     private val libraryRetries = MutableStateFlow(0L)
     private var loadedLibraryRevision: Long? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) { mutableHostSettings.value = hostSettingsStore.load() }
+    }
+
+    fun addDevice(replacing: Int? = null) {
+        if (!state.value.canAddDevice) return
+        if (replacing != null && state.value.devices.none { it.id == replacing && !it.connected }) return
+        mutableState.update { it.copy(connection = ConnectionPhase.DISCONNECTED, replacingDevice = replacing, message = null) }
     }
 
     fun publishInvitation(request: HostRequest) {
@@ -124,15 +192,15 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                     it.copy(connection = ConnectionPhase.CONFIRM, invitation = null, verificationCode = pairing.verificationCode)
                 }
             } catch (error: PairingException) {
-                if (hosting === invitation) disconnect(invitationFailure(request.channel, error.failure))
+                if (hosting === invitation) cancelPairing(invitationFailure(request.channel, error.failure))
             } catch (_: IOException) {
-                if (hosting === invitation) disconnect(invitationFailure(request.channel))
+                if (hosting === invitation) cancelPairing(invitationFailure(request.channel))
             } catch (_: GeneralSecurityException) {
-                if (hosting === invitation) disconnect("无法使用本机保存的设备身份或凭证。请重新输入中继访问密钥，或重试配对。")
+                if (hosting === invitation) cancelPairing("无法使用本机保存的设备身份或凭证。请重新输入中继访问密钥，或重试配对。")
             } catch (_: ProviderException) {
-                if (hosting === invitation) disconnect("无法使用本机安全存储，请重试配对。")
+                if (hosting === invitation) cancelPairing("无法使用本机安全存储，请重试配对。")
             } catch (_: SecurityException) {
-                if (hosting === invitation) disconnect(invitationFailure(request.channel))
+                if (hosting === invitation) cancelPairing(invitationFailure(request.channel))
             } finally {
                 if (accepted == null || accepted?.connection !== connection) withContext(NonCancellable + Dispatchers.IO) {
                     accepted?.connection?.close()
@@ -144,7 +212,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     private fun hostBluetoothInterrupted(invitation: AndroidInvitationHost) {
         viewModelScope.launch {
-            if (hosting === invitation && pendingInvitation) disconnect("附近配对已停止。请检查蓝牙，再重新创建邀请。")
+            if (hosting === invitation && pendingInvitation) cancelPairing("附近配对已停止。请检查蓝牙，再重新创建邀请。")
         }
     }
 
@@ -155,7 +223,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         }
 
     fun stopHosting() {
-        if (state.value.withdrawInvitationOnBackground) disconnect()
+        if (state.value.withdrawInvitationOnBackground) cancelPairing()
     }
 
     fun hostingPermissionDenied() = show("请允许使用附近设备，或通过局域网生成配对码。")
@@ -178,7 +246,8 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     fun stopHotspot() = hotspot.stop()
 
     fun findNearbyDevices() {
-        if (connection != null || hosting != null || state.value.searchingNearby) return
+        val current = state.value
+        if (current.connection !in setOf(ConnectionPhase.DISCONNECTED, ConnectionPhase.DISCOVERING) || current.searchingNearby) return
         active?.cancel()
         mutableState.update {
             it.copy(connection = ConnectionPhase.DISCOVERING, nearbyDevices = emptyList(), searchingNearby = true, message = null)
@@ -194,7 +263,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                 mutableState.update { it.copy(searchingNearby = false) }
             } catch (error: PairingException) {
                 ensureActive()
-                disconnect(error.failure.message)
+                cancelPairing(error.failure.message)
             }
         }
     }
@@ -205,7 +274,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     )
 
     fun stopNearbySearch() {
-        if (state.value.connection == ConnectionPhase.DISCOVERING) disconnect()
+        if (state.value.connection == ConnectionPhase.DISCOVERING) cancelPairing()
     }
 
     fun connectNearby(device: NearbyDevice) {
@@ -216,7 +285,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     }
 
     fun connect(code: String) {
-        if (connection != null || hosting != null) return
+        if (state.value.connection != ConnectionPhase.DISCONNECTED) return
         val invitation = try { LanInvitation.parse(code) } catch (error: PairingException) {
             show(error.failure.message)
             return
@@ -256,7 +325,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                     val message = if (nearby && error.failure in setOf(PairingFailure.INVALID_CODE, PairingFailure.EXPIRED)) {
                         "这次邀请已失效。请在对方设备上重新开启附近配对，再试一次。"
                     } else error.failure.message
-                    disconnect(message)
+                    cancelPairing(message)
                 }
             }
         }
@@ -264,137 +333,264 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun approve() {
         val current = connection ?: return
-        if (mutableState.value.connection != ConnectionPhase.CONFIRM) return
+        val pairing = state.value
+        if (pairing.connection != ConnectionPhase.CONFIRM) return
+        val channel = pairing.channel ?: return
         mutableState.update { it.copy(connection = ConnectionPhase.APPROVING, message = null) }
         active = viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { current.approve() }
                 if (current !== connection) return@launch
-                session = BackupSession(
+                val id = pairing.replacingDevice ?: nextDeviceId++
+                val pairHost = hosting
+                val retainedHost = pairHost?.takeIf { channel == PairingChannel.BLUETOOTH }
+                val session = BackupSession(
                     connection = current,
                     scope = viewModelScope,
                     library = files,
-                    onOffer = { count -> askToReceive(current, count) },
-                    onReceive = { update, finished ->
+                    onOffer = { count -> askToReceive(id, current, count) },
+                    onReceive = { progress, finished ->
                         viewModelScope.launch {
-                            if (current === connection) {
-                                mutableState.update { it.copy(incomingProgress = update, receiving = !finished) }
-                            }
+                            val peer = peers[id]?.takeIf { it.connection === current } ?: return@launch
+                            updatePeer(id) { it.copy(incomingProgress = progress, receiving = !finished) }
+                            if (finished) releaseIncoming(peer)
                         }
                     },
                     onDisconnected = {
                         viewModelScope.launch {
-                            if (current === connection) disconnect("连接已结束。请重新配对后重试。")
+                            if (peers[id]?.connection === current) disconnectPeer(id)
                         }
                     },
-                ).also {
-                    mutableState.update { state -> state.copy(connection = ConnectionPhase.READY, verificationCode = null) }
-                    it.start()
+                )
+                peers[id] = Peer(id, channel, current, session, retainedHost)
+                connection = null
+                hosting = null
+                active = null
+                mutableState.update { state ->
+                    val devices = if (pairing.replacingDevice == null) state.devices + PairedDevice(id, channel)
+                    else state.devices.map { if (it.id == id) it.copy(channel = channel, connected = true, selected = true) else it }
+                    state.copy(connection = ConnectionPhase.READY, channel = null, verificationCode = null, devices = devices, replacingDevice = null)
                 }
+                session.start()
+                if (pairHost != null && retainedHost == null) withContext(NonCancellable + Dispatchers.IO) { pairHost.close() }
             } catch (error: PairingException) {
                 if (current === connection) {
-                    val failure = if (error.failure == PairingFailure.NETWORK && state.value.channel == PairingChannel.BLUETOOTH) {
+                    val failure = if (error.failure == PairingFailure.NETWORK && channel == PairingChannel.BLUETOOTH) {
                         PairingFailure.BLUETOOTH
                     } else error.failure
-                    disconnect(failure.message)
+                    cancelPairing(failure.message)
                 }
             }
         }
     }
 
-    private suspend fun askToReceive(current: LanConnection, count: Int): Boolean = withContext(Dispatchers.Main) {
-        if (current !== connection || consent != null) return@withContext false
-        val decision = CompletableDeferred<Boolean>()
-        consent = decision
-        mutableState.update { it.copy(incomingCount = count, incomingProgress = null, outgoingProgress = null, interruptedProgress = null, message = null) }
-        try {
-            decision.await()
-        } finally {
-            if (consent === decision) {
-                consent = null
-                mutableState.update { it.copy(incomingCount = null) }
+    private suspend fun askToReceive(id: Int, current: LanConnection, count: Int): ReceiveDecision =
+        withContext(Dispatchers.Main) {
+            val peer = peers[id]?.takeIf { it.connection === current } ?: return@withContext ReceiveDecision.DECLINE
+            if (incomingPeer != null || state.value.devices.any { it.outgoing == OutgoingPhase.QUEUED }) {
+                return@withContext ReceiveDecision.BUSY
+            }
+            peer.incomingSlot = transferSlots.tryReserve(peer.channel) ?: return@withContext ReceiveDecision.BUSY
+            incomingPeer = peer
+            val request = Consent(IncomingOffer(id, count))
+            consent = request
+            updatePeer(id) { it.copy(incomingProgress = null, incomingInterrupted = false, incomingRejected = false) }
+            mutableState.update { it.copy(incoming = request.offer) }
+            var accepted = false
+            try {
+                accepted = request.decision.await()
+                if (accepted) ReceiveDecision.ACCEPT else ReceiveDecision.DECLINE
+            } finally {
+                if (!accepted) releaseIncoming(peer)
+                if (consent === request) {
+                    consent = null
+                    mutableState.update { it.copy(incoming = null) }
+                }
             }
         }
+
+    private fun releaseIncoming(peer: Peer) {
+        peer.releaseIncoming()
+        if (incomingPeer === peer) incomingPeer = null
     }
 
     fun decide(accepted: Boolean) {
         val current = consent ?: return
         consent = null
-        mutableState.update {
-            it.copy(incomingCount = null, receiving = accepted, message = if (accepted) null else "已拒绝本批照片。设备仍已配对。")
+        mutableState.update { it.copy(incoming = null) }
+        updatePeer(current.offer.peerId) {
+            it.copy(
+                receiving = accepted,
+                incomingProgress = if (accepted) BatchProgress(current.offer.count) else null,
+                incomingRejected = !accepted,
+            )
         }
-        current.complete(accepted)
+        current.decision.complete(accepted)
     }
 
     fun select(uris: List<Uri>) {
-        if (mutableState.value.sending || uris.isEmpty()) return
+        if (state.value.sending || uris.isEmpty()) return
         selection = uris.toList()
-        mutableState.update { it.copy(selectionCount = selection.size, outgoingProgress = null, retrying = false, message = null) }
+        mutableState.update { state ->
+            state.copy(selectionCount = selection.size, devices = state.devices.map { it.copy(outgoing = null, outgoingProgress = null) })
+        }
+    }
+
+    fun toggleRecipient(id: Int) = updatePeer(id) {
+        if (it.connected) it.copy(selected = !it.selected) else it
     }
 
     fun send() {
-        val current = connection ?: return
-        val sender = session ?: return
+        if (!state.value.canStart) return
+        sendTo(state.value.devices.filter { it.connected && it.selected }.mapNotNull { peers[it.id] })
+    }
+
+    fun retry(id: Int) {
+        val peer = peers[id] ?: return
+        if (state.value.canRetry && peer.outgoingAttempt == null) sendTo(listOf(peer))
+    }
+
+    private fun sendTo(targets: List<Peer>) {
         val selected = selection
-        if (!mutableState.value.canStart || selected.isEmpty()) return
-        mutableState.update { it.copy(sending = true, incomingProgress = null, outgoingProgress = null, interruptedProgress = null, message = null) }
-        active = viewModelScope.launch {
+        if (targets.isEmpty() || selected.isEmpty()) return
+        val attempt = Any()
+        targets.forEach { it.outgoingAttempt = attempt }
+        val ids = targets.mapTo(mutableSetOf()) { it.id }
+        mutableState.update { state ->
+            state.copy(devices = state.devices.map { device ->
+                if (device.id in ids) device.copy(outgoing = OutgoingPhase.QUEUED, outgoingProgress = BatchProgress(selected.size))
+                else device
+            })
+        }
+        viewModelScope.launch {
+            val prepare = { index: Int, checkActive: () -> Unit ->
+                files.prepare(application.contentResolver, selected[index], checkActive)
+            }
+            val batchContext = coroutineContext
+            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(selected.size, targets.size) { index ->
+                prepare(index, batchContext::ensureActive)
+            } else null
             try {
-                val result = sender.send(
-                    selected.size,
-                    prepare = { index, checkActive -> files.prepare(application.contentResolver, selected[index], checkActive) },
-                    onProgress = { progress ->
-                        viewModelScope.launch {
-                            if (current === connection) mutableState.update { it.copy(outgoingProgress = progress) }
+                supervisorScope {
+                    targets.forEach { peer ->
+                        val reader = snapshots?.reader()
+                        val worker = launch(start = CoroutineStart.UNDISPATCHED) {
+                            try {
+                                sendToPeer(peer, attempt, selected.size, reader?.let { it::acquire } ?: prepare)
+                            } finally {
+                                if (reader != null) withContext(NonCancellable + Dispatchers.IO) { reader.close() }
+                            }
                         }
-                    },
-                )
-                if (current !== connection) return@launch
-                mutableState.update {
-                    if (it.incomingCount != null || it.receiving) return@update it.copy(sending = false)
-                    when (result) {
-                        is SendResult.Completed -> it.copy(sending = false, outgoingProgress = result.progress)
-                        SendResult.Declined -> it.copy(sending = false, retrying = true, message = "接收端拒绝了本批。可以重发同一批。")
-                        SendResult.Busy -> it.copy(sending = false, retrying = true, message = "对方正在发起备份，请稍后重试这一批。")
+                        peer.outgoingJob = worker
                     }
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: IOException) {
-                if (current === connection) disconnect("连接已中断。重新配对后可以重发同一批。")
+            } finally {
+                if (snapshots != null) withContext(NonCancellable + Dispatchers.IO) { snapshots.close() }
             }
         }
     }
 
-    fun disconnect(message: String? = null) {
+    private suspend fun sendToPeer(peer: Peer, attempt: Any, count: Int, prepare: (Int, () -> Unit) -> PreparedPhoto) {
+        val slot = transferSlots.reserve(peer.channel)
+        try {
+            if (!isCurrentAttempt(peer, attempt)) return
+            peer.outgoingSlot = slot
+            updatePeer(peer.id) { it.copy(outgoing = OutgoingPhase.WAITING) }
+            val result = peer.session.send(count, prepare) { progress ->
+                viewModelScope.launch {
+                    if (isCurrentAttempt(peer, attempt)) updatePeer(peer.id) {
+                        it.copy(outgoing = OutgoingPhase.SENDING, outgoingProgress = progress)
+                    }
+                }
+            }
+            if (!isCurrentAttempt(peer, attempt)) return
+            peer.outgoingAttempt = null
+            peer.outgoingJob = null
+            updatePeer(peer.id) {
+                when (result) {
+                    is SendResult.Completed -> it.copy(outgoing = OutgoingPhase.COMPLETED, outgoingProgress = result.progress)
+                    SendResult.Declined -> it.copy(outgoing = OutgoingPhase.DECLINED)
+                    SendResult.Busy -> it.copy(outgoing = OutgoingPhase.BUSY)
+                }
+            }
+        } catch (error: CancellationException) {
+            if (isCurrentAttempt(peer, attempt)) disconnectPeer(peer.id)
+            throw error
+        } catch (_: Exception) {
+            if (isCurrentAttempt(peer, attempt)) disconnectPeer(peer.id)
+        } finally {
+            if (peer.outgoingSlot === slot) peer.outgoingSlot = null
+            slot.close()
+        }
+    }
+
+    private fun isCurrentAttempt(peer: Peer, attempt: Any): Boolean =
+        peers[peer.id] === peer && peer.outgoingAttempt === attempt
+
+    fun disconnectPeer(id: Int) {
+        val peer = peers.remove(id) ?: return
+        peer.cancelOutgoing()
+        if (consent?.offer?.peerId == id) {
+            consent?.decision?.complete(false)
+            consent = null
+            mutableState.update { it.copy(incoming = null) }
+        }
+        val last = peers.isEmpty()
+        mutableState.update { state ->
+            state.copy(
+                connection = if (last && state.connection == ConnectionPhase.READY) ConnectionPhase.DISCONNECTED else state.connection,
+                devices = state.devices.map { device ->
+                    if (device.id != id) device else device.copy(
+                        connected = false,
+                        selected = false,
+                        outgoing = if (device.outgoing?.running == true) OutgoingPhase.INTERRUPTED else device.outgoing,
+                        incomingInterrupted = device.receiving,
+                        receiving = false,
+                    )
+                },
+            )
+        }
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    peer.session.closeAndWait()
+                    peer.bluetoothHost?.close()
+                }
+            } finally {
+                releaseIncoming(peer)
+            }
+        }
+    }
+
+    fun cancelPairing(message: String? = null) {
         val closing = connection
         connection = null
         val closingHost = hosting
         hosting = null
-        val established = session
-        session = null
         active?.cancel()
         active = null
-        consent?.complete(false)
-        consent = null
         mutableState.update {
-            val interrupted = it.sending || it.receiving
-            BackupUiState(
-                selectionCount = selection.size,
-                photos = it.photos,
-                loadingLibrary = it.loadingLibrary,
-                libraryLoadFailed = it.libraryLoadFailed,
-                libraryMessage = it.libraryMessage,
-                retrying = it.retrying || it.sending,
-                interruptedProgress = if (interrupted) (it.outgoingProgress ?: it.incomingProgress) else it.interruptedProgress,
-                message = message ?: if (interrupted) "已断开连接。重新配对后可以重试这一批。" else null,
+            it.copy(
+                connection = if (peers.isEmpty() || message != null) ConnectionPhase.DISCONNECTED else ConnectionPhase.READY,
+                channel = null,
+                replacingDevice = it.replacingDevice.takeIf { message != null },
+                nearbyDevices = emptyList(),
+                invitation = null,
+                searchingNearby = false,
+                verificationCode = null,
+                message = message,
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            established?.close()
-            closing?.close()
-            closingHost?.close()
+        viewModelScope.launch {
+            withContext(NonCancellable + Dispatchers.IO) {
+                closing?.close()
+                closingHost?.close()
+            }
         }
+    }
+
+    private fun updatePeer(id: Int, change: (PairedDevice) -> PairedDevice) {
+        mutableState.update { state -> state.copy(devices = state.devices.map { if (it.id == id) change(it) else it }) }
     }
 
     suspend fun watchLibrary() {
@@ -451,7 +647,12 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         hosting?.close()
         // Closing the stream also unblocks the IO coroutine after the scope was cancelled.
         connection?.close()
-        session?.close()
+        peers.values.forEach { peer ->
+            peer.cancelOutgoing()
+            peer.session.close()
+            peer.bluetoothHost?.close()
+            peer.releaseIncoming()
+        }
     }
 
     private val PairingFailure.message: String
