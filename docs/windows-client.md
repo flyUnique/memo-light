@@ -47,7 +47,7 @@ scripts/test-relay.sh --windows
 
 JVM 测试与 macOS 桌面预览覆盖共享逻辑，Windows 验收仍需分别核对签名安装、目录选择、Windows 防火墙、网卡切换、DPI／键鼠、DPAPI、BLE 和实体 NFC 标签。Tailscale 在真实 Tailnet 单列验收，回环环境只验证协议与邀请寻址。使用公网中继的真实部署也单独记录。
 
-在 Windows 上解压便携验证 ZIP 后，双击 `Memolight.cmd`。便携包由 `:windows:stagePortableWindows` 和 `scripts/package-windows-portable.py` 组装，需要 x64 WinRT 助手及带 SHA-256 校验的 Temurin 21 Windows JRE ZIP。
+在 Windows 上解压便携验证 ZIP 后，双击 `Memolight.cmd`。便携包由 `:windows:stagePortableWindows` 和 `scripts/package-windows-portable.py` 组装，需要 x64 WinRT 助手及带 SHA-256 校验的 Temurin 21 Windows JRE ZIP。打包前核对启动器入口与应用 JAR 中的类，旧入口的构建产物需要重新暂存。
 
 ## 本地验证记录
 
@@ -62,3 +62,9 @@ JVM 测试与 macOS 桌面预览覆盖共享逻辑，Windows 验收仍需分别�
 用真实 TLS 回环验证从设置页接收批次邀请。提示出现时设置页和草稿仍在，点「查看接收请求」才进入工作台。拒收回执正常返回。离线指南按 430 和 1040 dp 窗口对应的阅读宽度分别渲染深浅色。六张配图等比适配，文档宽度符合视口，中文标题跳转可用。
 
 共享 JVM 协议、Windows JVM 测试、Android 单元测试与 APK 构建、Swift 测试和 Mac、iOS 两个 scheme 构建通过。Windows x64 便携验证包已重建并核对指南资源。Windows 11 真机的系统缩放、键鼠焦点和安装仍待验收。
+
+### 窗口缩放回归
+
+- 在 Apple Silicon Mac 的 Linux 容器中，以 Compose 桌面生产组件模拟 100% 和 150% 显示密度及两种外观。500 与 1030 dp 窗口来回切换时，设置页滚动偏移保持在当前可滚动范围内，已输入的五位端口值保留。端口框宽度为 128 dp，对应 128 和 192 渲染像素。
+- 实测 430、830 和 860 dp 的工作台内容区。生成、等待、复制反馈、确认与取消时，渠道摘要、配对区域和下方设备标题的位置保持一致。Windows 桌面及共享协议 JVM 测试通过。新版 x64 ZIP 的启动入口、JRE 和 13 项离线指南资源已核验，旧入口 JAR 的打包请求被拒绝。
+- 兼容环境的 x64 JRE 启动探测因 Rosetta 的 GDT 错误提前终止，引入 QEMU 加载器的探测也报告同一错误。光影拾记未进入运行。Windows 11 原生系统的显示缩放和外观切换仍待验证。 [Windows 显示缩放](https://support.microsoft.com/en-au/windows/hardware/display-graphics/change-your-screen-resolution-and-layout-in-windows) · [Windows 深浅色](https://support.microsoft.com/en-us/windows/experience/personalization/personalize-your-colors-in-windows)

@@ -5,13 +5,14 @@ import argparse
 import hashlib
 from pathlib import Path, PurePosixPath
 import struct
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 
-LAUNCHER = r"""@echo off
+MAIN_CLASS = "com.memolight.desktop.MainKt"
+LAUNCHER = rf"""@echo off
 setlocal
 set "APP_ROOT=%~dp0"
-start "" "%APP_ROOT%runtime\bin\javaw.exe" -Dfile.encoding=UTF-8 "-Dcompose.application.resources.dir=%APP_ROOT%app" -cp "%APP_ROOT%app\*" com.memolight.desktop.MainKt
+start "" "%APP_ROOT%runtime\bin\javaw.exe" -Dfile.encoding=UTF-8 "-Dcompose.application.resources.dir=%APP_ROOT%app" -cp "%APP_ROOT%app\*" {MAIN_CLASS}
 """
 
 
@@ -44,8 +45,16 @@ def main():
         if not is_x64_pe(stream.read(65536)):
             parser.error("expected x64 Bluetooth bridge")
     jars = sorted(args.app.glob("*.jar"))
-    if not (args.app / "windows.jar").is_file() or not any("awt-runtime-windows-x64" in item.name for item in jars):
+    app_jar = args.app / "windows.jar"
+    if not app_jar.is_file() or not any("awt-runtime-windows-x64" in item.name for item in jars):
         parser.error("expected the Windows desktop classpath")
+    try:
+        with ZipFile(app_jar) as app:
+            app.getinfo(MAIN_CLASS.replace(".", "/") + ".class")
+    except KeyError:
+        parser.error("Windows desktop JAR is missing the launcher class; run :windows:stagePortableWindows again")
+    except BadZipFile:
+        parser.error("invalid Windows desktop JAR")
 
     with ZipFile(args.runtime) as runtime:
         entries = [PurePosixPath(item.filename) for item in runtime.infolist() if not item.is_dir()]
