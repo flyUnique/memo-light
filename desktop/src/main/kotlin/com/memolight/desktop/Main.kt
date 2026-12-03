@@ -1,25 +1,25 @@
 package com.memolight.desktop
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,10 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -57,6 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 fun main() = application {
     val icon by produceState<BitmapPainter?>(null) {
         val bitmap = withContext(Dispatchers.IO) {
@@ -88,6 +92,7 @@ fun main() = application {
             RelayDraft(settings.relayHost, settings.relayPort)
         }
         val thumbnails = remember(settings.folder) { LibraryThumbnails() }
+        val settingsScroll = rememberScrollState()
         val selectFolder: () -> Unit = {
             scope.launch {
                 try {
@@ -115,50 +120,52 @@ fun main() = application {
             onDispose { frame.removeWindowListener(listener) }
         }
 
-        var linuxDark by remember { mutableStateOf<Boolean?>(null) }
-        LaunchedEffect(Unit) {
+        val appearance by produceState(LinuxAppearance()) {
             if (System.getProperty("os.name") == "Linux") {
-                linuxDarkAppearance().collect { linuxDark = it }
+                linuxAppearance().collect { value = it }
             }
         }
-        val useDark = linuxDark ?: isSystemInDarkTheme()
-        MaterialTheme(colorScheme = if (useDark) darkPalette else lightPalette) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                BoxWithConstraints {
-                    if (maxWidth >= 760.dp) {
-                        Row(Modifier.fillMaxSize()) {
-                            Column(
-                                Modifier.width(180.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface)
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+        val useDark = appearance.dark ?: isSystemInDarkTheme()
+        val density = LocalDensity.current
+        val fontScale = appearance.fontScale ?: density.fontScale
+        val pageContent: @Composable () -> Unit = {
+            DesktopPage(state, workspace, code, { code = it }, tailnet, relay, thumbnails, selectFolder, {
+                scope.launch { workspace.setSelection(choosePhotos(frame)) }
+            }, settingsScroll)
+        }
+        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+            MaterialTheme(colorScheme = if (useDark) darkPalette else lightPalette) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    BoxWithConstraints {
+                        if (maxWidth >= 760.dp) {
+                            Row(Modifier.fillMaxSize()) {
+                                Column(
+                                    Modifier.width(180.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface)
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    icon?.let { Image(it, null, Modifier.size(32.dp)) }
-                                    Text("光影拾记", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        Modifier.padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        icon?.let { Image(it, null, Modifier.size(32.dp)) }
+                                        Text("光影拾记", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    }
+                                    for (page in Page.entries) NavItem(page, state, workspace)
                                 }
-                                for (page in Page.entries) NavItem(page, state, workspace)
+                                Box(Modifier.weight(1f)) { pageContent() }
                             }
-                            Box(Modifier.weight(1f)) {
-                                DesktopPage(state, workspace, code, { code = it }, tailnet, relay, thumbnails, selectFolder, {
-                                    scope.launch { workspace.setSelection(choosePhotos(frame)) }
-                                })
-                            }
-                        }
-                    } else {
-                        Column {
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                .background(MaterialTheme.colorScheme.surface).padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                for (page in Page.entries) NavItem(page, state, workspace, compact = true)
-                            }
-                            Box(Modifier.weight(1f)) {
-                                DesktopPage(state, workspace, code, { code = it }, tailnet, relay, thumbnails, selectFolder, {
-                                    scope.launch { workspace.setSelection(choosePhotos(frame)) }
-                                })
+                        } else {
+                            Column {
+                                FlowRow(
+                                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    for (page in Page.entries) NavItem(page, state, workspace, compact = true)
+                                }
+                                Box(Modifier.weight(1f)) { pageContent() }
                             }
                         }
                     }
@@ -171,7 +178,7 @@ fun main() = application {
 @Composable
 private fun NavItem(page: Page, state: WorkspaceState, workspace: DesktopWorkspace, compact: Boolean = false) {
     val selected = state.page == page
-    val modifier = if (compact) Modifier.height(44.dp) else Modifier.fillMaxWidth().height(44.dp)
+    val modifier = if (compact) Modifier.heightIn(min = 44.dp) else Modifier.fillMaxWidth().heightIn(min = 44.dp)
     val shape = RoundedCornerShape(10.dp)
     if (selected) Button(
         { workspace.navigate(page) }, modifier, shape = shape,
@@ -192,6 +199,7 @@ internal fun DesktopPage(
     thumbnails: LibraryThumbnails,
     chooseFolder: () -> Unit,
     choosePhotos: () -> Unit,
+    settingsScroll: ScrollState,
 ) {
     Column(Modifier.fillMaxSize()) {
         val incoming = state.incoming
@@ -202,7 +210,7 @@ internal fun DesktopPage(
             when (state.page) {
                 Page.WORKBENCH -> WorkbenchPage(state, workspace, code, editCode, chooseFolder, choosePhotos)
                 Page.LIBRARY -> LibraryPage(state, workspace, thumbnails)
-                Page.SETTINGS -> SettingsPage(state, workspace, tailnet, relay, chooseFolder)
+                Page.SETTINGS -> SettingsPage(state, workspace, tailnet, relay, chooseFolder, settingsScroll)
                 Page.GUIDE -> GuidePage()
             }
         }

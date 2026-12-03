@@ -65,8 +65,8 @@ internal fun PairingCard(
     CardBlock {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val sideBySide = maxWidth >= 520.dp * fontScale
-            val minimum = if (sideBySide) 284.dp + 140.dp * (fontScale - 1f) else 346.dp + 190.dp * (fontScale - 1f)
+            val sideBySide = maxWidth >= maxOf(520.dp, 500.dp * fontScale)
+            val minimum = if (sideBySide) 240.dp + 110.dp * (fontScale - 1f) else 322.dp + 190.dp * (fontScale - 1f)
             Column(Modifier.fillMaxWidth().heightIn(min = minimum), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (pairing.phase) {
                     PairingPhase.ENTRY -> PairingEntry(pairing, state, workspace, code, editCode)

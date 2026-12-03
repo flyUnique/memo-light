@@ -12,9 +12,12 @@ import kotlinx.coroutines.launch
 
 private const val GNOME_INTERFACE = "org.gnome.desktop.interface"
 private const val COLOR_SCHEME = "color-scheme"
+private const val TEXT_SCALE = "text-scaling-factor"
 
-/** Skiko's Linux portal lookup in the bundled version needs an unversioned D-Bus development library. */
-internal fun linuxDarkAppearance(): Flow<Boolean?> = callbackFlow {
+internal data class LinuxAppearance(val dark: Boolean? = null, val fontScale: Float? = null)
+
+/** Watches GNOME appearance settings for the lifetime of the desktop window. */
+internal fun linuxAppearance(): Flow<LinuxAppearance> = callbackFlow {
     val monitor = try {
         appearanceProcess("monitor").start()
     } catch (_: IOException) {
@@ -23,9 +26,21 @@ internal fun linuxDarkAppearance(): Flow<Boolean?> = callbackFlow {
     }
     val watch = launch {
         try {
-            trySend(readAppearance())
+            var appearance = LinuxAppearance(
+                dark = parseColorScheme(readAppearanceSetting(COLOR_SCHEME)),
+                fontScale = parseTextScale(readAppearanceSetting(TEXT_SCALE)),
+            )
+            trySend(appearance)
             monitor.inputStream.bufferedReader().useLines { changes ->
-                changes.forEach { change -> trySend(parseAppearance(change.substringAfter(':'))) }
+                changes.forEach { change ->
+                    val value = change.substringAfter(':').trim()
+                    appearance = when (change.substringBefore(':')) {
+                        COLOR_SCHEME -> appearance.copy(dark = parseColorScheme(value))
+                        TEXT_SCALE -> appearance.copy(fontScale = parseTextScale(value))
+                        else -> return@forEach
+                    }
+                    trySend(appearance)
+                }
             }
         } catch (_: IOException) {
             // A missing desktop session or schema leaves Compose's default in effect.
@@ -39,23 +54,25 @@ internal fun linuxDarkAppearance(): Flow<Boolean?> = callbackFlow {
     }
 }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
-private fun readAppearance(): Boolean? {
-    val query = appearanceProcess("get").start()
+private fun readAppearanceSetting(key: String): String? {
+    val query = appearanceProcess("get", key).start()
     try {
         if (!query.waitFor(2, TimeUnit.SECONDS) || query.exitValue() != 0) return null
-        val output = query.inputStream.use { it.readNBytes(64).decodeToString() }
-        return parseAppearance(output)
+        return query.inputStream.use { it.readNBytes(64).decodeToString().trim() }
     } finally {
         query.destroy()
     }
 }
 
-private fun appearanceProcess(command: String): ProcessBuilder =
-    ProcessBuilder("gsettings", command, GNOME_INTERFACE, COLOR_SCHEME)
+private fun appearanceProcess(command: String, vararg keys: String): ProcessBuilder =
+    ProcessBuilder("gsettings", command, GNOME_INTERFACE, *keys)
         .redirectError(ProcessBuilder.Redirect.DISCARD)
 
-private fun parseAppearance(value: String): Boolean? = when (value.trim().removeSurrounding("'")) {
+private fun parseColorScheme(value: String?): Boolean? = when (value?.removeSurrounding("'")) {
     "prefer-dark" -> true
     "prefer-light" -> false
     else -> null
 }
+
+private fun parseTextScale(value: String?): Float? =
+    value?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }

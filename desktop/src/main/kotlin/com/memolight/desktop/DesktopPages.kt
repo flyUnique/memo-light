@@ -1,6 +1,7 @@
 package com.memolight.desktop
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,11 +11,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -65,13 +66,14 @@ internal fun SettingsPage(
     tailnet: TailnetDraft,
     relay: RelayDraft,
     chooseFolder: () -> Unit,
+    scroll: ScrollState,
 ) {
     val saved = state.settings
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.relayFeedback) {
         if (state.relayFeedback == "已保存公网中继") relay.key = ""
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageTitle("设置")
         CardBlock {
@@ -89,7 +91,7 @@ internal fun SettingsPage(
             TaskTitle("公网中继")
             OutlinedTextField(relay.host, { relay.host = it.take(255) }, Modifier.fillMaxWidth(),
                 label = { Text("中继服务器") }, singleLine = true, enabled = !state.savingRelay)
-            OutlinedTextField(relay.port, { relay.port = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(.5f),
+            OutlinedTextField(relay.port, { relay.port = it.filter(Char::isDigit).take(5) }, Modifier.width(128.dp),
                 label = { Text("TLS 端口") }, singleLine = true, enabled = !state.savingRelay)
             OutlinedTextField(relay.key, { relay.key = it.take(256) }, Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(),
                 label = { Text("中继访问密钥") }, singleLine = true, enabled = !state.savingRelay)
