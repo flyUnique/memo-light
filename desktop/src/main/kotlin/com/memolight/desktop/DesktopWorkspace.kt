@@ -37,7 +37,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -60,6 +59,7 @@ internal class DesktopWorkspace(
     private class Attempt(var job: Job? = null, var candidate: Candidate? = null)
     private class Peer(val id: Int, val channel: PairingChannel, val candidate: Candidate, val session: BackupSession) {
         var sending: Job? = null
+        var sendLease: Closeable? = null
         var receiveLease: Closeable? = null
         fun releaseReceive() {
             receiveLease?.close()
@@ -347,26 +347,14 @@ internal class DesktopWorkspace(
             it.copy(sending = true, status = "等待发送", canRetry = false, sent = BatchProgress(chosen.size))
         } }
         scope.launch {
-            val batchContext = coroutineContext
             val prepare = { index: Int, check: () -> Unit -> snapshotLibrary.prepare(chosen[index], check) }
-            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(chosen.size, targets.size) {
-                prepare(it, batchContext::ensureActive)
-            } else null
-            try {
-                supervisorScope {
-                    for (peer in targets) {
-                        val reader = snapshots?.reader()
-                        peer.sending = launch(start = CoroutineStart.UNDISPATCHED) {
-                            try {
-                                sendToPeer(peer, chosen.size, reader?.let { it::acquire } ?: prepare)
-                            } finally {
-                                if (reader != null) closeOffThread(reader)
-                            }
-                        }
+            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(chosen.size, prepare) else null
+            supervisorScope {
+                for (peer in targets) {
+                    peer.sending = launch(start = CoroutineStart.UNDISPATCHED) {
+                        sendToPeer(peer, chosen.size, snapshots?.let { it::acquire } ?: prepare)
                     }
                 }
-            } finally {
-                if (snapshots != null) closeOffThread(snapshots)
             }
         }
     }
@@ -375,6 +363,7 @@ internal class DesktopWorkspace(
         val lease = transferSlots.reserve(peer.channel)
         try {
             if (peers[peer.id] !== peer) return
+            peer.sendLease = lease
             updateDevice(peer.id) { it.copy(status = "等待接收端确认") }
             val result = peer.session.send(count, prepare) { progress ->
                 scope.launch {
@@ -399,6 +388,7 @@ internal class DesktopWorkspace(
         } catch (_: Exception) {
             if (peers[peer.id] === peer) disconnect(peer.id)
         } finally {
+            if (peer.sendLease === lease) peer.sendLease = null
             lease.close()
         }
     }
@@ -438,6 +428,8 @@ internal class DesktopWorkspace(
     fun disconnect(id: Int) {
         val peer = peers.remove(id) ?: return
         peer.sending?.cancel()
+        peer.sendLease?.close()
+        peer.sendLease = null
         if (consent?.incoming?.id == id) decide(false)
         updateDevice(id) { it.copy(connected = false, sending = false, receiving = false, selected = false,
             status = if (it.sending || it.receiving) "传输已中断" else "连接已断开", canRetry = it.sending || it.canRetry,

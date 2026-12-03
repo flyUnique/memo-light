@@ -127,6 +127,7 @@
     .folder-choices { display: grid; gap: 8px; }
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
     .access-card { display: grid; gap: 12px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+    .join-panel { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin-top: 16px; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
     .device-list { margin-bottom: 16px; }
     .device-list ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
@@ -401,22 +402,30 @@
     let folder = null;
     const demoKey = 'a6'.repeat(32);
     const profileFields = { tailscale: ['tailscaleHost'], relay: ['relayHost', 'port', 'accessKey'] };
-    const profileKey = channel => `memolight-demo-${channel}-v1`;
-    const savedSettings = { tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
-    const settingsMessages = { tailscale: '', relay: '' };
-    for (const [channel, fields] of Object.entries(profileFields)) {
-      try {
-        const raw = localStorage.getItem(profileKey(channel)) ?? localStorage.getItem('memolight-demo-settings-v1');
-        const preferences = JSON.parse(raw);
-        for (const field of fields) {
-          if (field === 'accessKey') savedSettings.accessKey = preferences?.hasDemoKey === true ? demoKey : '';
-          else if (typeof preferences?.[field] === 'string') savedSettings[field] = preferences[field];
+    const profiles = new Map();
+    const profileKey = (device, channel) => device === 'mac' ? `memolight-demo-${channel}-v1` : `memolight-demo-${device}-${channel}-v1`;
+    const profileDevice = side => side === 'mac' && state.phoneDemo ? 'phone-a' : side;
+    function preferences(side) {
+      const device = profileDevice(side);
+      if (profiles.has(device)) return profiles.get(device);
+      const savedSettings = { tailscaleHost: '', relayHost: '', port: '443', accessKey: '' };
+      for (const [channel, fields] of Object.entries(profileFields)) {
+        try {
+          const raw = localStorage.getItem(profileKey(device, channel))
+            ?? (device === 'mac' ? localStorage.getItem('memolight-demo-settings-v1') : null);
+          const stored = JSON.parse(raw);
+          for (const field of fields) {
+            if (field === 'accessKey') savedSettings.accessKey = stored?.hasDemoKey === true ? demoKey : '';
+            else if (typeof stored?.[field] === 'string') savedSettings[field] = stored[field];
+          }
+        } catch {
+          // A missing or unreadable profile leaves the other channel usable.
         }
-      } catch {
-        // A missing or unreadable profile leaves the other channel usable.
       }
+      const profile = { savedSettings, draft: { ...savedSettings }, settingsMessages: { tailscale: '', relay: '' } };
+      profiles.set(device, profile);
+      return profile;
     }
-    const draft = { ...savedSettings };
     let libraryStorageError;
     function readLibrary() {
       try {
@@ -441,7 +450,7 @@
     readLibrary();
     const state = {
       pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set(), extra: new Set() }, job: null,
-      selectedChannel: 'lan', activeChannel: null, nearby: false, nearbyExpired: false, phoneDemo: false, creatingInvite: false,
+      selectedChannel: 'lan', activeChannel: null, nearby: false, nearbyExpired: false, phoneDemo: false, creatingInvite: false, joinedFromMac: false,
       extraInvitation: null, extraPeer: null, extraFeedback: '', lastPrimaryChannel: null, repairingPrimary: false, groupJobs: new Map(),
       recipients: { mac: new Set(), phone: new Set(), extra: new Set() },
       device: matchMedia('(max-width: 640px)').matches ? 'phone' : 'mac',
@@ -490,22 +499,23 @@
 
     function renderNav(side) {
       const destinations = [['work', side === 'mac' && !state.phoneDemo ? '工作台' : '备份', 'grid'], ['library', '备份库', 'photos']];
-      if (side === 'mac') destinations.push(['settings', '设置', 'settings']);
+      destinations.push(['settings', '设置', 'settings']);
       destinations.push(['guide', '使用指南', 'guide']);
       return destinations.map(([tab, name, graphic]) => `
         <button type="button" data-action="tab" data-value="${side}-${tab}" aria-label="${name}" title="${name}" aria-pressed="${state.tabs[side] === tab}">${icon(graphic)}<span>${name}</span>${tab === 'library' && recordsFor(side).size ? ` <span class="device-nav-count">${recordsFor(side).size}</span>` : ''}</button>
       `).join('');
     }
 
-    function settingsPage() {
+    function settingsPage(side) {
+      const mac = side === 'mac' && !state.phoneDemo;
       const field = (name, label, placeholder, type = 'text', constraints = '') =>
         `<label>${label}<input type="${type}" data-setting="${name}" placeholder="${placeholder}" autocomplete="off" spellcheck="false" ${constraints}></label>`;
       const profile = (channel, fields, hint = '') => {
         const label = channels[channel];
         const saveLabel = channel === 'tailscale' ? '保存 Tailscale' : '保存公网中继';
         const discardLabel = channel === 'tailscale' ? '放弃 Tailscale 修改' : '放弃公网中继修改';
-        return `<section class="access-card" data-profile="${channel}" aria-labelledby="${channel}-title">
-          <h2 id="${channel}-title" class="card-title">${label}</h2><div class="access-fields">${fields}</div>
+        return `<section class="access-card" data-profile="${channel}" aria-labelledby="${side}-${channel}-title">
+          <h2 id="${side}-${channel}-title" class="card-title">${label}</h2><div class="access-fields">${fields}</div>
           ${hint ? '<p class="hint">' + hint + '</p>' : ''}
           <div class="settings-actions">${action(saveLabel, 'save-settings', channel)}
             ${action('放弃修改', 'discard-settings', channel, 'secondary', '', false, discardLabel)}
@@ -513,11 +523,11 @@
       };
       return `<div class="settings-page">
         ${state.activeChannel ? '<p class="hint">修改的参数从下一次生成配对码时生效。</p>' : ''}
-        ${profile('tailscale', field('tailscaleHost', state.phoneDemo ? '此设备的 Tailscale 地址' : '此 Mac 的 Tailscale 地址', '100.64.0.2'))}
+        ${profile('tailscale', field('tailscaleHost', mac ? '此 Mac 的 Tailscale 地址' : '此设备的 Tailscale 地址', '100.64.0.2'))}
         ${profile('relay', field('relayHost', '中继服务器', 'relay.example.org')
           + field('port', 'TLS 端口', '443', 'number', 'min="1" max="65535"')
           + field('accessKey', '中继访问密钥', '64 位十六进制演示值', 'password', 'maxlength="64"'), '演示只记录是否已填写密钥。')}
-        ${state.phoneDemo ? '' : `<section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
+        ${!mac ? '' : `<section class="access-card"><div class="access-heading"><h2 class="card-title">Mac 接收文件夹</h2>
           ${action(folder ? '更改文件夹' : '选择文件夹', 'choose-folder', '', 'secondary', 'folder', !canChooseFolder())}</div>
           <p>${folderLabel()}</p><p class="hint">选择后立即生效。</p></section>`}</div>`;
     }
@@ -542,7 +552,7 @@
       return '';
     }
 
-    function draftIssue(channel) {
+    function draftIssue(channel, { draft, savedSettings }) {
       const empty = channel === 'tailscale' ? !draft.tailscaleHost.trim()
         : !draft.relayHost.trim() && !draft.accessKey && ['443', '', savedSettings.port].includes(draft.port);
       return empty ? '' : settingsIssue(channel, draft);
@@ -550,9 +560,11 @@
 
     function checkAccessSettings() {
       for (const card of document.querySelectorAll('[data-profile]')) {
+        const profile = preferences(card.closest('[data-side]').dataset.side);
+        const { draft, savedSettings, settingsMessages } = profile;
         const channel = card.dataset.profile;
         const changed = profileFields[channel].some(field => draft[field] !== savedSettings[field]);
-        const issue = changed ? draftIssue(channel) : '';
+        const issue = changed ? draftIssue(channel, profile) : '';
         card.querySelector('[data-action="save-settings"]').disabled = !changed || Boolean(issue);
         card.querySelector('[data-action="discard-settings"]').disabled = !changed;
         card.querySelector('[role="status"]').textContent = issue || settingsMessages[channel];
@@ -579,8 +591,8 @@
 
     function macPairing() {
       const retry = hasInterruptedBatch();
-      const heading = state.phoneDemo ? (retry ? '重新连接另一台手机' : '创建配对邀请') : (retry ? '重新连接手机' : '连接手机');
-      const guidance = settingsIssue(state.selectedChannel, savedSettings);
+      const heading = retry ? '重新连接设备' : state.phoneDemo ? '创建配对邀请' : '连接设备';
+      const guidance = settingsIssue(state.selectedChannel, preferences('mac').savedSettings);
       const detail = guidance ? (state.selectedChannel === 'tailscale' ? '尚未配置 Tailscale 地址。' : '尚未配置公网中继参数。') : (retry ? '已完成的照片已保留。重新配对后，可以重试同一批照片。'
         : { lan: state.phoneDemo ? '两台手机可加入同一 Wi-Fi 或 Android 本地热点。在另一台手机扫描配对码。'
             : '两台设备可加入同一 Wi-Fi。Mac 和 iPhone 也可在附近通过 Wi-Fi 直连。',
@@ -603,12 +615,25 @@
       const active = `<div>${panels[step]}</div>`;
       const inactive = Object.entries(panels).filter(([key]) => key !== step)
         .map(([, panel]) => `<div inert>${panel}</div>`).join('');
-      return `<div class="pair-slot">${active}${inactive}</div>${pairingFeedback()}`;
+      const join = state.phoneDemo ? '' : `<section class="access-card join-panel" aria-labelledby="mac-join-title">
+        <h2 id="mac-join-title" class="card-title">加入配对</h2>
+        <div class="action-row">
+          ${action('使用配对码连接', 'mac-join', 'code', 'secondary', 'pair', state.pairing !== 'offline')}
+          ${action('查找附近设备', 'mac-join', 'nearby', 'secondary', 'pair', state.pairing !== 'offline')}
+        </div></section>`;
+      return `<div class="pair-slot">${active}${inactive}</div>${join}${pairingFeedback()}`;
     }
 
     function macPairingTicket(scanned, nearby) {
       const confirmed = state.approvals.has('mac');
       const channel = state.activeChannel ?? state.selectedChannel;
+      if (scanned && state.joinedFromMac) {
+        const confirm = confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'secondary', 'arrow')
+          : action(nearby ? '核对一致并确认配对' : '确认配对', 'pair', 'mac', 'primary', 'check');
+        return phonePanel(confirmed ? '等待手机确认' : '确认配对',
+          nearby ? nearbyVerificationDetails(channel) : '通过局域网连接手机。两端确认后都可以选择照片发送。', 'pair',
+          `<div class="action-row">${confirm}${action('取消配对', 'disconnect', '', 'secondary')}</div>`);
+      }
       if (nearby) {
         const button = scanned
           ? (confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'secondary', 'arrow')
@@ -739,7 +764,7 @@
       if (invite.phase === 'choose') {
         const options = Object.entries(channels).map(([key, label]) =>
           `<button type="button" data-action="add-channel" data-value="${key}" aria-pressed="${invite.channel === key}">${label}</button>`).join('');
-        const issue = settingsIssue(invite.channel, savedSettings);
+        const issue = settingsIssue(invite.channel, preferences(invite.owner).savedSettings);
         const bluetooth = invite.channel === 'bluetooth';
         heading = '添加设备';
         detail = `选择本次接入渠道。<br><span class="access-options" role="group" aria-label="接入渠道">${options}</span>${issue ? `<br>${issue}` : ''}`;
@@ -791,7 +816,7 @@
       } else if (job.phase === 'running') {
         actions = action('模拟断网', 'remove-peer', location, 'text-button');
       } else if (sending && connected && ['declined', 'interrupted', 'busy'].includes(job.phase)) {
-        actions = action('重试这一批', 'group-retry', key, 'secondary', 'refresh', hasPendingGroupSend(job.sender), `重试发给 ${deviceLabel(job.target)} 的这一批`);
+        actions = action('重试这一批', 'group-retry', key, 'secondary', 'refresh', hasOppositeBatch(job), `重试发给 ${deviceLabel(job.target)} 的这一批`);
       } else if (!sending && job.phase === 'done') {
         actions = action('打开备份库', 'tab', job.target + '-library', 'secondary', 'folder');
       }
@@ -803,6 +828,14 @@
     function groupReceive(side) {
       const incoming = [...state.groupJobs.values()].filter(job => job.target === side && !['queued', 'busy'].includes(job.phase));
       return incoming.length ? `<section class="stage group-batches"><h3>接收照片</h3>${incoming.map(job => groupResult(job, false)).join('')}</section>` : '';
+    }
+
+    function pendingRequest(side) {
+      if (state.tabs[side] === 'work') return '';
+      const groupRequest = [...state.groupJobs.values()].some(job => job.target === side && job.phase === 'review');
+      const request = groupRequest ? action('查看接收请求', 'group-jump', side, 'primary')
+        : state.job?.phase === 'review' && receiver() === side ? action('查看接收请求', 'jump', side + '-accept', 'primary') : '';
+      return request ? `<div class="pending-request">${request}</div>` : '';
     }
 
     function photoPicker(side, group = false) {
@@ -987,24 +1020,20 @@
       scenario.disabled = state.pairing !== 'offline' || hasInterruptedBatch() || state.extraPeer?.connected || Boolean(state.extraInvitation);
       byId('mac-nav').hidden = !onHost;
       byId('phone-nav').hidden = onHost;
-      byId('phone-body').hidden = onHost || reading;
       byId('mac-nav').innerHTML = renderNav('mac');
       byId('phone-nav').dataset.side = phoneSide;
       byId('phone-nav').innerHTML = renderNav(phoneSide);
-      const groupRequest = [...state.groupJobs.values()].some(job => job.target === 'mac' && job.phase === 'review');
-      const request = groupRequest ? action('查看接收请求', 'group-jump', 'mac', 'primary')
-        : state.job?.phase === 'review' && receiver() === 'mac' ? action('查看接收请求', 'jump', 'mac-accept', 'primary') : '';
-      const pending = state.tabs.mac !== 'work' && request ? `<div class="pending-request">${request}</div>` : '';
+      const pending = pendingRequest(side);
       function connectedWork(side) {
         const devices = pairedDevices(side);
         const invite = extraPairingPanel(side);
         const grouped = group || side === 'extra';
         const receive = grouped ? groupReceive(side) : '';
         const batch = grouped ? photoPicker(side, true) : batchWorkspace(side);
-        if (side === 'mac' && !state.phoneDemo) return devices + invite + receive + batch;
         if (!grouped && state.job && receiver() === side && ['review', 'running'].includes(state.job.phase)) {
           return batch + devices + invite;
         }
+        if (side === 'mac' && !state.phoneDemo) return receive + devices + invite + batch;
         return `${receive}${invite}<div class="mobile-workbench">${devices}<div>${batch}</div></div>`;
       }
       const hostInvite = extraPairingPanel('mac');
@@ -1015,16 +1044,21 @@
         : workspaceSummary() + (paired() || group ? connectedWork('mac') : hostInvite || macPairing());
       byId('mac-content').setAttribute('aria-label', `${deviceLabel('mac')} 工作区`);
       byId('mac-content').hidden = !onHost || (reading && !pending);
-      byId('mac-content').innerHTML = pending + (state.tabs.mac === 'guide' ? '' : state.tabs.mac === 'library' ? libraryView('mac')
-        : state.tabs.mac === 'settings' ? settingsPage() : hostWork);
-      for (const input of document.querySelectorAll('[data-setting]')) input.value = draft[input.dataset.setting];
-      checkAccessSettings();
+      byId('mac-content').innerHTML = (onHost ? pending : '') + (state.tabs.mac === 'guide' ? '' : state.tabs.mac === 'library' ? libraryView('mac')
+        : state.tabs.mac === 'settings' ? settingsPage('mac') : hostWork);
       const phoneBody = byId('phone-body');
       phoneBody.dataset.side = phoneSide;
       phoneBody.setAttribute('aria-label', `${deviceLabel(phoneSide)} 工作区`);
-      phoneBody.innerHTML = state.tabs[phoneSide] === 'library' ? libraryView(phoneSide)
+      phoneBody.hidden = onHost || (reading && !pending);
+      phoneBody.innerHTML = (onHost ? '' : pending) + (state.tabs[phoneSide] === 'guide' ? ''
+        : state.tabs[phoneSide] === 'library' ? libraryView(phoneSide)
+        : state.tabs[phoneSide] === 'settings' ? settingsPage(phoneSide)
         : phoneSide === 'extra' ? (state.extraInvitation ? extraPairingPanel('extra') : connectedWork('extra'))
-        : paired() || group ? connectedWork('phone') : extraPairingPanel('phone') || phonePairing();
+        : paired() || group ? connectedWork('phone') : extraPairingPanel('phone') || phonePairing());
+      for (const input of document.querySelectorAll('[data-setting]')) {
+        input.value = preferences(input.closest('[data-side]').dataset.side).draft[input.dataset.setting];
+      }
+      checkAccessSettings();
       if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
           !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
@@ -1063,6 +1097,7 @@
       state.activeChannel = null;
       state.nearby = false;
       state.nearbyExpired = false;
+      state.joinedFromMac = false;
       state.code = '';
       state.approvals.clear();
     }
@@ -1072,7 +1107,7 @@
         return nearby ? '#phone-body [data-action="discover-nearby"][data-value=""]'
           : '#phone-body [data-action="jump"][data-value="mac-code"]';
       }
-      if (settingsIssue(state.selectedChannel, savedSettings)) return '#mac-content [data-action="channel"][aria-pressed="true"]';
+      if (settingsIssue(state.selectedChannel, preferences('mac').savedSettings)) return '#mac-content [data-action="channel"][aria-pressed="true"]';
       const value = nearby && state.selectedChannel === 'lan' ? 'nearby' : '';
       return `#mac-content [data-action="make-code"][data-value="${value}"]`;
     }
@@ -1140,8 +1175,6 @@
 
     function openReview(side, ids) {
       state.job = { sender: side, ids: [...ids], index: 0, added: 0, skipped: 0, phase: 'review', lostAck: false };
-      state.tabs.phone = 'work';
-      if (state.phoneDemo) state.tabs[receiver()] = 'work';
       announce(`请在 ${deviceLabel(receiver(), side)} 确认接收。`);
     }
 
@@ -1173,6 +1206,11 @@
       return [...state.groupJobs.values()].some(job => job.sender === side && groupBusy(job));
     }
 
+    function hasOppositeBatch(job) {
+      const opposite = state.groupJobs.get(groupKey(job.target, job.sender));
+      return Boolean(opposite && groupBusy(opposite));
+    }
+
     function selectedRecipients(side) {
       if (hasPendingGroupSend(side)) return [];
       const jobs = [...state.groupJobs.values()];
@@ -1200,7 +1238,6 @@
           continue;
         }
         job.phase = 'review';
-        if (job.target !== 'mac' || state.phoneDemo) state.tabs[job.target] = 'work';
         active.push(job);
       }
       if (active.some(job => job.phase === 'running')) {
@@ -1333,13 +1370,15 @@
 
     document.body.addEventListener('input', (event) => {
       const name = event.target.dataset.setting;
-      const channel = event.target.closest('[data-profile]')?.dataset.profile;
+      const card = event.target.closest('[data-profile]');
+      const channel = card?.dataset.profile;
       if (!channel || !profileFields[channel].includes(name)) return;
+      const { draft, settingsMessages } = preferences(card.closest('[data-side]').dataset.side);
       draft[name] = event.target.value;
       settingsMessages[channel] = '';
       if (name === 'relayHost' || name === 'port') {
         draft.accessKey = '';
-        document.querySelector('[data-setting="accessKey"]').value = draft.accessKey;
+        card.querySelector('[data-setting="accessKey"]').value = draft.accessKey;
       }
       checkAccessSettings();
     });
@@ -1400,25 +1439,29 @@
             announce(`当前连接使用${channels[state.activeChannel]}，下次配对使用${channels[value]}。`);
           }
           break;
-        case 'discard-settings':
+        case 'discard-settings': {
+          const { draft, savedSettings, settingsMessages } = preferences(side);
           for (const field of profileFields[value]) draft[field] = savedSettings[field];
           settingsMessages[value] = '';
-          focus = `[data-profile="${value}"] input`;
+          focus = `${pane} [data-profile="${value}"] input`;
           break;
+        }
         case 'save-settings': {
-          if (draftIssue(value)) return;
+          const profile = preferences(side);
+          const { draft, savedSettings, settingsMessages } = profile;
+          if (draftIssue(value, profile)) return;
           const next = value === 'tailscale' ? { tailscaleHost: draft.tailscaleHost.trim().toLowerCase() } : {
             relayHost: draft.relayHost.trim().toLowerCase(),
             port: String(Number(draft.relayHost.trim() && draft.port || 443)), accessKey: draft.accessKey ? demoKey : ''
           };
-          const { accessKey, ...preferences } = next;
-          if (value === 'relay') preferences.hasDemoKey = Boolean(accessKey);
-          try { localStorage.setItem(profileKey(value), JSON.stringify(preferences)); }
+          const { accessKey, ...persistedFields } = next;
+          if (value === 'relay') persistedFields.hasDemoKey = Boolean(accessKey);
+          try { localStorage.setItem(profileKey(profileDevice(side), value), JSON.stringify(persistedFields)); }
           catch { settingsMessages[value] = '浏览器无法保存设置，请检查本地存储。'; break; }
           Object.assign(savedSettings, next);
           Object.assign(draft, next);
           settingsMessages[value] = '已保存。';
-          focus = `[data-profile="${value}"] input`;
+          focus = `${pane} [data-profile="${value}"] input`;
           break;
         }
         case 'retry-library':
@@ -1451,9 +1494,35 @@
           break;
         }
         case 'make-code':
-          if (hasSession() || settingsIssue(state.selectedChannel, savedSettings)) return;
+          if (hasSession() || settingsIssue(state.selectedChannel, preferences('mac').savedSettings)) return;
           makeCode(value === 'nearby');
           focus = state.nearby ? '[data-action="jump"][data-value="phone-nearby"]' : '[data-action="copy-code"]';
+          break;
+        case 'mac-join':
+          if (state.pairing !== 'offline') return;
+          if (value === 'nearby') {
+            showModal('查找附近设备', `<p>选择另一台设备发出的邀请。</p><div class="action-row">${action('连接附近的手机 · 局域网', 'mac-connect', 'nearby')}</div>`);
+          } else {
+            showModal('使用配对码连接', `<p>将另一台设备的配对码粘贴到这里。演示配对码为 824619。</p>
+              <label>配对码 <input id="demo-join-code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+              <p id="demo-join-feedback" role="status"></p><div class="action-row">
+              ${action('连接设备', 'mac-connect', 'code')}</div>`);
+            byId('demo-join-code').focus();
+          }
+          return;
+        case 'mac-connect':
+          if (state.pairing !== 'offline') return;
+          if (value === 'code' && byId('demo-join-code').value.trim() !== '824619') {
+            byId('demo-join-feedback').textContent = '配对码无效，请检查后重试。';
+            return;
+          }
+          modal.close();
+          state.activeChannel = 'lan';
+          state.pairing = 'scanned';
+          state.nearby = value === 'nearby';
+          state.joinedFromMac = true;
+          announce('已找到设备，请在两端确认配对。');
+          focus = '#mac-content [data-action="pair"][data-value="mac"]';
           break;
         case 'copy-code':
           if (state.pairing === 'code') void copyCode(button);
@@ -1465,7 +1534,7 @@
           state.tabs[side] = 'work';
           if (state.phoneDemo && (value === 'mac-code' || value === 'mac-nearby')) state.creatingInvite = true;
           focus = value === 'mac-accept' && needsFolder() ? '#mac-content [data-action="choose-folder"]'
-            : value === 'mac-code' && settingsIssue(state.selectedChannel, savedSettings)
+            : value === 'mac-code' && settingsIssue(state.selectedChannel, preferences('mac').savedSettings)
               ? '#mac-content [data-action="channel"][aria-pressed="true"]' : selector;
           break;
         }
@@ -1526,7 +1595,7 @@
           state.extraInvitation.channel = value;
           break;
         case 'extra-make-code':
-          if (state.extraInvitation?.phase !== 'choose' || settingsIssue(state.extraInvitation.channel, savedSettings)) return;
+          if (state.extraInvitation?.phase !== 'choose' || settingsIssue(state.extraInvitation.channel, preferences(state.extraInvitation.owner).savedSettings)) return;
           startExtraInvitation(value === 'nearby');
           focus = '.extra-invitation [data-action="group-jump"]';
           break;
@@ -1602,8 +1671,7 @@
         case 'group-retry': {
           const job = state.groupJobs.get(value);
           const connection = job && connections(side).find(({ target }) => target === job.target);
-          if (!job || job.sender !== side || !connection || hasPendingGroupSend(side) || !['declined', 'interrupted', 'busy'].includes(job.phase)) return;
-          if (state.groupJobs.has(groupKey(job.target, side)) && groupBusy(state.groupJobs.get(groupKey(job.target, side)))) return;
+          if (!job || job.sender !== side || !connection || hasOppositeBatch(job) || !['declined', 'interrupted', 'busy'].includes(job.phase)) return;
           offerGroup(side, job.target, job.ids, connection.channel);
           scheduleGroup();
           announce(`请在 ${deviceLabel(job.target)} 确认接收。`);

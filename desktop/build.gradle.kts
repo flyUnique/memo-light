@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -88,6 +89,12 @@ compose.desktop {
                 upgradeUuid = "93197bd2-b6d5-4cf8-a4ef-5401e4029531"
             }
         }
+    }
+}
+
+tasks.withType<AbstractJPackageTask>().configureEach {
+    if (targetFormat == TargetFormat.Deb) {
+        freeArgs.addAll("--linux-package-deps", "heif-thumbnailer,libheif-plugin-libde265")
     }
 }
 

@@ -64,6 +64,29 @@ export struct TransferCounts {
 }
 
 @Component
+export struct LibraryThumbnail {
+  @Prop uri: string = '';
+  @Prop format: string = '';
+  @State private visible: boolean = false;
+  @State private failed: boolean = false;
+
+  build() {
+    Stack() {
+      if (this.visible && !this.failed) {
+        Image(this.uri)
+          .width('100%').height('100%').objectFit(ImageFit.Cover)
+          .sourceSize({ width: 360, height: 240 }).autoResize(true).syncLoad(false)
+          .onError(() => { this.failed = true; });
+      } else {
+        Text(this.format).fontColor($r('app.color.muted')).fontSize(13);
+      }
+    }.width('100%').height(136).borderRadius(8).clip(true)
+      .backgroundColor($r('app.color.canvas'))
+      .onVisibleAreaChange([0], (_visible: boolean, ratio: number) => { this.visible = ratio > 0; });
+  }
+}
+
+@Component
 export struct RecipientCard {
   @ObjectLink device: RecipientView;
   @Prop editable: boolean = false;
@@ -75,6 +98,7 @@ export struct RecipientCard {
   disconnect: (id: number) => void = () => {};
   reconnect: (id: number) => void = () => {};
   remove: (id: number) => void = () => {};
+  openLibrary: () => void = () => {};
 
   build() {
     Column({ space: 8 }) {
@@ -107,11 +131,21 @@ export struct RecipientCard {
         }
       }.width('100%');
       if (this.device.progress !== undefined) {
+        Text(this.device.outgoing ? '发送进度' : '发送结果').fontSize(13).fontColor($r('app.color.muted'));
         TransferCounts({ progress: this.device.progress });
       }
-      if (this.device.connected && this.device.canRetry && this.retryAvailable) {
-        WorkbenchAction({ label: '重试这一批', available: this.editable,
+      if (this.device.connected && this.device.canRetry) {
+        WorkbenchAction({ label: '重试这一批', available: this.retryAvailable,
           onPress: () => { this.retry(this.device.id); } });
+      }
+      if (this.device.receiveStatus.length > 0) {
+        Text(this.device.receiveStatus).fontSize(13).fontColor($r('app.color.ink'));
+        if (this.device.receiveProgress !== undefined) {
+          TransferCounts({ progress: this.device.receiveProgress, receiving: true });
+          if (!this.device.receiving && this.device.receiveProgress.stored + this.device.receiveProgress.skipped > 0) {
+            WorkbenchAction({ label: '打开备份库', onPress: this.openLibrary });
+          }
+        }
       }
     }.width('100%').alignItems(HorizontalAlign.Start);
   }

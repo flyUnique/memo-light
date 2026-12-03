@@ -1,19 +1,20 @@
-import type { PreparedPhoto } from '../protocol/Session';
+import type { PhotoDescriptor, PhotoReader, PreparedPhoto } from '../protocol/Session';
 
 class SnapshotEntry {
-  readonly pending: Set<number>;
+  readonly borrowers = new Set<number>();
   readonly photo: Promise<PreparedPhoto>;
+  readers = 0;
 
-  constructor(photo: Promise<PreparedPhoto>, recipients: Set<number>) {
-    this.photo = photo;
-    this.pending = new Set(recipients);
+  constructor(prepare: (borrowers: Set<number>) => Promise<PreparedPhoto>) {
+    this.photo = Promise.resolve().then(() => prepare(this.borrowers));
   }
 }
 
-/** Owns one snapshot per selection index and gives each recipient a fresh reader. */
+/** Shares a snapshot while a recipient prepares or reads that selection index. */
 export class BatchSnapshots {
   private readonly recipients: Set<number>;
   private readonly entries = new Map<number, SnapshotEntry>();
+  private readonly descriptors = new Map<number, PhotoDescriptor>();
   private readonly prepare: (index: number, cancelled: () => boolean) => Promise<PreparedPhoto>;
   private readonly isConnected: (recipient: number) => boolean;
 
@@ -28,40 +29,94 @@ export class BatchSnapshots {
     if (!this.recipients.has(recipient)) {
       throw new Error('Recipient closed');
     }
-    let entry = this.entries.get(index);
-    if (entry === undefined) {
-      entry = new SnapshotEntry(this.prepare(index, () => this.hasNoConnectedRecipient()), this.recipients);
-      this.entries.set(index, entry);
+    const entry = this.entries.get(index) ?? new SnapshotEntry((borrowers: Set<number>) =>
+      this.prepareSnapshot(index, () => this.hasNoConnectedBorrower(borrowers)));
+    this.entries.set(index, entry);
+    if (entry.borrowers.has(recipient)) throw new Error('Recipient already holds this photo');
+    entry.borrowers.add(recipient);
+    try {
+      const photo = await entry.photo;
+      if (!entry.borrowers.has(recipient)) throw new Error('Recipient closed');
+      let held = true;
+      return {
+        descriptor: photo.descriptor,
+        open: async () => {
+          if (!held) throw new Error('Snapshot lease closed');
+          return await this.open(index, entry, photo, recipient);
+        },
+        dispose: async () => {
+          if (!held) return;
+          held = false;
+          await this.release(index, entry, recipient);
+        }
+      };
+    } catch (error) {
+      await this.release(index, entry, recipient);
+      throw error as Error;
     }
-    const photo = await entry.photo;
-    return {
-      descriptor: photo.descriptor,
-      open: () => photo.open(),
-      dispose: () => this.release(index, recipient)
-    };
   }
 
   async withdraw(recipient: number): Promise<void> {
     if (!this.recipients.delete(recipient)) {
       return;
     }
-    for (const index of Array.from(this.entries.keys())) {
-      await this.release(index, recipient);
-    }
+    const releases: Promise<void>[] = [];
+    this.entries.forEach((entry: SnapshotEntry, index: number) => {
+      releases.push(this.release(index, entry, recipient));
+    });
+    await Promise.all(releases);
   }
 
-  private hasNoConnectedRecipient(): boolean {
-    for (const recipient of this.recipients) {
+  private hasNoConnectedBorrower(borrowers: Set<number>): boolean {
+    for (const recipient of borrowers) {
       if (this.isConnected(recipient)) return false;
     }
     return true;
   }
 
-  private async release(index: number, recipient: number): Promise<void> {
-    const entry = this.entries.get(index);
-    if (entry === undefined || !entry.pending.delete(recipient) || entry.pending.size !== 0) {
-      return;
+  private async prepareSnapshot(index: number, cancelled: () => boolean): Promise<PreparedPhoto> {
+    const photo = await this.prepare(index, cancelled);
+    const first = this.descriptors.get(index);
+    if (cancelled() || (first !== undefined &&
+      (first.digest !== photo.descriptor.digest || first.byteCount !== photo.descriptor.byteCount))) {
+      await photo.dispose();
+      throw new Error('Selected photo unavailable');
     }
+    if (first === undefined) this.descriptors.set(index, photo.descriptor);
+    return photo;
+  }
+
+  private async open(index: number, entry: SnapshotEntry, photo: PreparedPhoto, recipient: number): Promise<PhotoReader> {
+    if (!entry.borrowers.has(recipient)) throw new Error('Snapshot lease closed');
+    entry.readers++;
+    try {
+      const reader = await photo.open();
+      let open = true;
+      return {
+        read: (maxBytes: number) => reader.read(maxBytes),
+        close: async () => {
+          if (!open) return;
+          open = false;
+          try { await reader.close(); } finally { await this.releaseReader(index, entry); }
+        }
+      };
+    } catch (error) {
+      await this.releaseReader(index, entry);
+      throw error as Error;
+    }
+  }
+
+  private async releaseReader(index: number, entry: SnapshotEntry): Promise<void> {
+    entry.readers--;
+    await this.discardIfUnused(index, entry);
+  }
+
+  private async release(index: number, entry: SnapshotEntry, recipient: number): Promise<void> {
+    if (entry.borrowers.delete(recipient)) await this.discardIfUnused(index, entry);
+  }
+
+  private async discardIfUnused(index: number, entry: SnapshotEntry): Promise<void> {
+    if (entry.borrowers.size !== 0 || entry.readers !== 0) return;
     this.entries.delete(index);
     const photo = await entry.photo.catch(() => undefined);
     if (photo !== undefined) {

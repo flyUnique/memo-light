@@ -26,26 +26,26 @@ struct BackupModelTests {
         model.startPairing()
         #expect(model.invitation == nil && !model.isBusy)
         model.settingsDraft.tailscaleHost = " 100.67.1.2 "
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         #expect(model.selectedChannel == .tailscale && model.pairingGuidance == nil)
         model.settingsDraft.relayHost = "relay.example.com"
         let testKey = String(repeating: "A0", count: 32)
         model.settingsDraft.relayAccessKey = testKey
-        model.refreshSavedParameters()
+        await model.refreshSavedParameters()
         #expect(model.hasSettingsChanges(for: .relay))
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(!model.hasSettingsChanges(for: .relay) && model.settingsFeedback(for: .relay) == "已保存。")
         model.selectChannel(.relay)
         #expect(model.pairingGuidance == nil && !model.hasSettingsChanges(for: .relay))
         model.settingsDraft.relayPort = "70000"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(model.settingsFeedback(for: .relay)?.contains("TLS 端口") == true)
         #expect(model.pairingGuidance == nil)
-        model.discardSettings(for: .relay)
+        await model.discardSettings(for: .relay)
         model.settingsDraft.relayHost = "other.example.com"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
-        model.discardSettings(for: .relay)
+        await model.discardSettings(for: .relay)
 
         let reopened = settings.makeModel()
         await reopened.load()
@@ -61,7 +61,7 @@ struct BackupModelTests {
     func libraryRefreshKeepsTheConnectionNoticeAndRecoversAfterRetry() async throws {
         let model = settings.makeModel()
         defer { model.closeWindow() }
-        model.useBackupFolder(settings.directory)
+        await model.useBackupFolder(settings.directory)
         let folder = try #require(model.folder)
         await model.refresh()
         let corruptRecord = folder.appendingPathComponent(String(repeating: "a", count: 64))
@@ -85,9 +85,9 @@ struct BackupModelTests {
         model.settingsDraft.relayPort = "8443"
         #expect(model.settingsValidationMessage(for: .tailscale) == nil)
         #expect(model.settingsValidationMessage(for: .relay)?.contains("密钥") == true)
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         let relayError = try #require(model.settingsFeedback(for: .relay))
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         #expect(model.settingsFeedback(for: .relay) == relayError)
         #expect(model.settingsDraft.relayHost == "relay.example.com" && model.hasSettingsChanges(for: .relay))
         model.selectChannel(.relay)
@@ -102,26 +102,26 @@ struct BackupModelTests {
         #expect(model.settingsValidationMessage(for: .tailscale) != nil)
         #expect(model.settingsValidationMessage(for: .relay) == nil)
         #expect(model.pairingGuidance != nil)
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(model.settingsFeedback(for: .relay) == "已保存。" && model.pairingGuidance == nil)
         #expect(model.settingsDraft.tailscaleHost == "invalid" && model.hasSettingsChanges(for: .tailscale))
         model.settingsDraft.relayHost = "new.example.com"
         #expect(model.settingsDraft.relayAccessKey.isEmpty)
-        model.discardSettings(for: .tailscale)
+        await model.discardSettings(for: .tailscale)
         #expect(model.settingsDraft.tailscaleHost == "mac.test.ts.net" && model.hasSettingsChanges(for: .relay))
         model.settingsDraft.tailscaleHost = ""
-        model.discardSettings(for: .relay)
+        await model.discardSettings(for: .relay)
         #expect(model.settingsDraft.relayHost == "relay.example.com" && model.settingsDraft.tailscaleHost.isEmpty)
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         #expect(!model.hasSettingsChanges(for: .tailscale) && model.pairingGuidance == nil)
 
         model.settingsDraft.relayHost = ""
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(model.settingsDraft == PairingChannelForm())
         model.settingsDraft.relayPort = "8123"
         #expect(model.settingsValidationMessage(for: .relay) != nil)
         model.settingsDraft.relayPort = ""
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(model.settingsDraft.relayPort == "443")
     }
 
@@ -138,18 +138,18 @@ struct BackupModelTests {
         second.settingsDraft.relayHost = "other.example.org"
         second.settingsDraft.relayAccessKey = String(repeating: "b2", count: 32)
         second.settingsDraft.tailscaleHost = "mac.test.ts.net"
-        first.saveSettings(for: .relay)
-        second.saveSettings(for: .tailscale)
-        first.refreshSavedParameters()
+        await first.saveSettings(for: .relay)
+        await second.saveSettings(for: .tailscale)
+        await first.refreshSavedParameters()
         #expect(first.selectedChannel == .tailscale && first.pairingGuidance == nil)
         #expect(first.settingsDraft.tailscaleHost == "mac.test.ts.net")
         #expect(second.settingsFeedback(for: .tailscale) == "已保存。")
         #expect(second.settingsDraft.relayHost == "other.example.org")
-        second.saveSettings(for: .relay)
+        await second.saveSettings(for: .relay)
         #expect(second.settingsFeedback(for: .relay)?.contains("窗口") == true)
         #expect(second.settingsDraft.relayHost == "other.example.org")
         second.settingsDraft.tailscaleHost = "100.70.80.4"
-        second.discardSettings(for: .relay)
+        await second.discardSettings(for: .relay)
         #expect(second.settingsDraft.relayHost == "first.example.org" && !second.hasSettingsChanges(for: .relay))
         #expect(second.settingsDraft.tailscaleHost == "100.70.80.4" && second.hasSettingsChanges(for: .tailscale))
         let reopened = settings.makeModel()
@@ -161,10 +161,10 @@ struct BackupModelTests {
     func restoringSettingsWithoutTheProtectionKeyKeepsTheFolderAndAllowsRecovery() async throws {
         let first = settings.makeModel()
         await first.load()
-        first.useBackupFolder(settings.directory)
+        await first.useBackupFolder(settings.directory)
         first.settingsDraft.relayHost = "relay.example.com"
         first.settingsDraft.relayAccessKey = String(repeating: "19", count: 32)
-        first.saveSettings(for: .relay)
+        await first.saveSettings(for: .relay)
         let restoredSettings = try TestSettings()
         try FileManager.default.copyItem(at: settings.databaseURL, to: restoredSettings.databaseURL)
         let restored = restoredSettings.makeModel()
@@ -175,12 +175,12 @@ struct BackupModelTests {
         #expect(restored.pairingGuidance?.contains("密钥") == true)
         restored.settingsDraft.tailscaleHost = "other.ts.net"
         #expect(restored.settingsValidationMessage(for: .tailscale) == nil)
-        restored.saveSettings(for: .tailscale)
+        await restored.saveSettings(for: .tailscale)
         #expect(restored.relayKeyUnavailable)
         restored.selectChannel(.localNetwork)
         #expect(restored.pairingGuidance == nil)
         restored.settingsDraft.relayAccessKey = String(repeating: "2b", count: 32)
-        restored.saveSettings(for: .relay)
+        await restored.saveSettings(for: .relay)
         #expect(!restored.relayKeyUnavailable)
         restored.selectChannel(.relay)
         #expect(restored.pairingGuidance == nil)
@@ -194,13 +194,13 @@ struct BackupModelTests {
         await second.load()
         second.settingsDraft.tailscaleHost = "100.70.2.3"
         first.settingsDraft.tailscaleHost = "100.69.1.2"
-        first.saveSettings(for: .tailscale)
+        await first.saveSettings(for: .tailscale)
         second.selectChannel(.tailscale)
-        second.refreshSavedParameters()
+        await second.refreshSavedParameters()
         #expect(second.hasSettingsChanges(for: .tailscale))
-        second.saveSettings(for: .tailscale)
+        await second.saveSettings(for: .tailscale)
         #expect(second.settingsFeedback(for: .tailscale)?.contains("窗口") == true)
-        second.discardSettings(for: .tailscale)
+        await second.discardSettings(for: .tailscale)
         #expect(!second.hasSettingsChanges(for: .tailscale))
         #expect(try second.settingsDraft.route(for: .tailscale) == .tailscale(host: "100.69.1.2"))
         #expect(first.selectedChannel == .localNetwork && second.selectedChannel == .tailscale)
@@ -260,7 +260,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.21.8"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         model.selectChannel(.tailscale)
         try #require(model.pairingGuidance == nil)
         model.startPairing()
@@ -332,7 +332,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.1"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         model.selectChannel(.tailscale)
         model.startPairing()
         try await waitUntil { model.invitation != nil }
@@ -364,7 +364,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.4"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         model.startPairing()
         try await waitUntil { await gate.isPaused }
         model.selectChannel(.tailscale)
@@ -394,7 +394,7 @@ struct BackupModelTests {
         model.settingsDraft.relayHost = "localhost"
         model.settingsDraft.relayPort = String(port)
         model.settingsDraft.relayAccessKey = key
-        model.saveSettings(for: .relay)
+        await model.saveSettings(for: .relay)
         #expect(model.selectedChannel == .localNetwork)
         model.selectChannel(.relay)
         model.startPairing()
@@ -419,14 +419,14 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         await model.load()
         model.settingsDraft.tailscaleHost = "100.70.80.2"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         model.selectChannel(.tailscale)
         model.startPairing()
         try await waitUntil { model.invitation != nil }
         let old = try #require(model.invitation)
-        model.refreshSavedParameters()
+        await model.refreshSavedParameters()
         model.settingsDraft.tailscaleHost = "100.70.80.3"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         #expect(model.settingsFeedback(for: .tailscale) == "已保存。" && old == model.invitation)
         let peer = try await LANSession.connect(invitation: old, relayTrustAnchor: nil, tailscaleLoopbackTest: true)
         try await waitUntil { model.hasSession }
@@ -501,7 +501,7 @@ struct BackupModelTests {
         let base = settings.directory
         let other = base.appendingPathComponent("other", isDirectory: true)
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        model.useBackupFolder(base)
+        await model.useBackupFolder(base)
         let authorized = try #require(model.folder)
 
         let (server, peer) = try await connect()
@@ -511,7 +511,7 @@ struct BackupModelTests {
         try await waitUntil { model.isReady }
         let offer = Task { try await peer.beginBatch(count: 1) }
         try await waitUntil { model.incomingCount == 1 }
-        model.useBackupFolder(other)
+        await model.useBackupFolder(other)
         #expect(model.folder == authorized)
         #expect(!FileManager.default.fileExists(atPath: other.appendingPathComponent("Memolight").path))
         model.closeWindow()
@@ -557,10 +557,10 @@ struct BackupModelTests {
         #expect(model.notice?.contains("本机配置") == true)
         #expect(settings.preferences.data(forKey: "backupFolder") == bookmark)
         model.settingsDraft.tailscaleHost = "100.69.1.2"
-        model.saveSettings(for: .tailscale)
+        await model.saveSettings(for: .tailscale)
         #expect(model.selectedChannel == .localNetwork)
         #expect(model.notice?.contains("本机配置") == true)
-        model.useBackupFolder(settings.directory)
+        await model.useBackupFolder(settings.directory)
         #expect(model.folder == nil)
         #expect(model.notice?.contains("本机配置") == true)
         #expect(try Data(contentsOf: settings.databaseURL) == invalid)
@@ -577,7 +577,7 @@ struct BackupModelTests {
         try await waitUntil { await review.offeredCount == 1 }
         active.selectChannel(.tailscale)
         active.settingsDraft.tailscaleHost = "100.69.1.2"
-        active.saveSettings(for: .tailscale)
+        await active.saveSettings(for: .tailscale)
         #expect(active.settingsFeedback(for: .tailscale) == "已保存。")
         #expect(active.selectedChannel == .tailscale && active.activeChannel == .localNetwork)
         #expect(active.isAwaitingAcceptance && active.selectionCount == 1)
@@ -600,7 +600,7 @@ struct BackupModelTests {
         let otherSettings = try TestSettings()
         let mac = settings.makeModel()
         let phone = otherSettings.makeModel()
-        phone.useBackupFolder(otherSettings.directory)
+        await phone.useBackupFolder(otherSettings.directory)
         let (server, peer) = try await connect()
         mac.setSession(server)
         phone.setSession(peer)
@@ -632,10 +632,10 @@ struct BackupModelTests {
 
         phone.send()
         try await waitUntil { mac.incomingCount == 1 }
-        #expect(mac.canChooseFolder && !mac.canSend && phone.incomingProgress == nil)
+        #expect(mac.canChooseFolder && !mac.canSend && phone.incomingProgress?.stored == 1)
         mac.decideIncoming(true)
         #expect(mac.incomingCount == 1 && mac.folder == nil && !mac.isReceivingBatch)
-        mac.useBackupFolder(settings.directory)
+        await mac.useBackupFolder(settings.directory)
         #expect(mac.incomingCount == 1 && mac.folder != nil)
         mac.decideIncoming(true)
         #expect(mac.progress == nil && !mac.canChooseFolder)
@@ -645,7 +645,7 @@ struct BackupModelTests {
 
         mac.send()
         try await waitUntil { phone.incomingCount == 1 }
-        #expect(mac.incomingProgress == nil)
+        #expect(mac.incomingProgress?.stored == 1)
         phone.decideIncoming(true)
         try await waitUntil { mac.sendPhase == .finished && phone.canSend }
         #expect(mac.progress?.skipped == 1 && phone.records.count == 1)
@@ -741,6 +741,82 @@ struct BackupModelTests {
         #expect(try await retry == false)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_BONJOUR"] == "1"))
+    func pastedInvitationsAddAndReplaceTheSelectedPeer() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        model.pairingCode = "无效的配对码"
+        model.join(model.pairingCode)
+        #expect(model.pairingCode == "无效的配对码" && model.notice != nil)
+
+        func joinHost() async throws -> LANSession {
+            let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: true)
+            let accepting = Task { try await host.accept() }
+            defer { accepting.cancel() }
+            model.pairingCode = "  " + host.invitation.qrPayload + "\n"
+            model.join(model.pairingCode)
+            try await waitUntil { model.hasPendingPeer && !model.isBusy }
+            #expect(model.pairingCode.isEmpty)
+            let remote = try await accepting.value
+            model.approve()
+            try await remote.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in false })
+            try await waitUntil { !model.hasPendingPeer && model.isReady }
+            return remote
+        }
+
+        let first = try await joinHost()
+        model.beginAddingDevice()
+        let second = try await joinHost()
+        let peerIDs = model.peers.map(\.id)
+        #expect(peerIDs.count == 2)
+        let replaced = try #require(peerIDs.last)
+        model.disconnectPeer(replaced)
+        model.retryPeer(replaced)
+        let replacement = try await joinHost()
+        #expect(model.peers.map(\.id) == peerIDs && model.peers.allSatisfy(\.isConnected))
+        await first.disconnect()
+        await second.disconnect()
+        await replacement.disconnect()
+    }
+
+    @Test
+    func threePeersShareTransferSlotsAndRetainIndependentReceipts() async throws {
+        let receiver = settings.makeModel()
+        await receiver.useBackupFolder(settings.directory)
+        defer { receiver.closeWindow() }
+        let first = try await pairSender(receiver) { _ in false }
+        receiver.beginAddingDevice()
+        let second = try await pairSender(receiver) { _ in false }
+        try await waitUntil { receiver.peers.count == 2 }
+        receiver.beginAddingDevice()
+        let third = try await pairSender(receiver) { _ in false }
+        try await waitUntil { receiver.peers.count == 3 }
+
+        async let firstOffer = first.beginBatch(count: 1)
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(true)
+        #expect(try await firstOffer)
+        async let secondOffer = second.beginBatch(count: 2)
+        try await waitUntil { receiver.incomingCount == 2 }
+        await #expect(throws: LANError.sessionBusy) { try await third.beginBatch(count: 3) }
+        receiver.decideIncoming(true)
+        #expect(try await secondOffer)
+        await #expect(throws: LANError.sessionBusy) { try await third.beginBatch(count: 3) }
+        try await first.finishBatch(failed: 1)
+        let firstID = receiver.peers[0].id
+        try await waitUntil { receiver.incomingResult(for: firstID)?.isFinished == true }
+
+        async let thirdOffer = third.beginBatch(count: 3)
+        try await waitUntil { receiver.incomingCount == 3 }
+        receiver.decideIncoming(false)
+        #expect(try await thirdOffer == false)
+        try await second.finishBatch(failed: 2)
+        let secondID = receiver.peers[1].id
+        try await waitUntil { receiver.incomingResult(for: secondID)?.isFinished == true }
+        #expect(receiver.incomingResult(for: firstID)?.failed == 1)
+        #expect(receiver.incomingResult(for: secondID)?.failed == 2)
+    }
+
     @Test
     func disconnectingARecipientReleasesItsSlotWhileAnOriginalIsStillLoading() async throws {
         let sender = settings.makeModel()
@@ -772,6 +848,49 @@ struct BackupModelTests {
         try await waitUntil { !sender.isRunning }
         #expect(sender.peers.map(\.phase) == [.failed, .declined, .declined])
         for reader in readers { await reader.disconnect() }
+    }
+
+    @Test
+    func aDeclinedPeerCanQueueRetryWhileTwoOthersAwaitAcceptance() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let firstReview = BatchReview()
+        let secondReview = BatchReview()
+        let thirdReview = BatchReview()
+        let first = try await pairSender(model) { await firstReview.decide($0) }
+        model.beginAddingDevice()
+        let second = try await pairSender(model) { await secondReview.decide($0) }
+        try await waitUntil { model.peers.count == 2 }
+        model.beginAddingDevice()
+        let third = try await pairSender(model) { await thirdReview.decide($0) }
+        try await waitUntil { model.peers.count == 3 }
+        model.select(items: [SourceItemID("one")], source: DelayedSource())
+        model.send()
+        try await waitUntil {
+            let firstCount = await firstReview.offeredCount
+            let secondCount = await secondReview.offeredCount
+            return firstCount == 1 && secondCount == 1
+        }
+        let secondID = model.peers[1].id
+        await secondReview.decline()
+        try await waitUntil { await thirdReview.offeredCount == 1 }
+        #expect(model.peers.map(\.phase) == [.awaitingAcceptance, .declined, .awaitingAcceptance])
+        let canRetry = model.canRetryPeer(secondID)
+        try #require(canRetry)
+        model.retryPeer(secondID)
+        #expect(model.peers[1].phase == .queued)
+        #expect(!model.canRetryPeer(secondID))
+        #expect(await secondReview.offerCount == 1)
+        await firstReview.decline()
+        try await waitUntil { await secondReview.offerCount == 2 }
+        try await waitUntil { model.peers[1].phase == .declined }
+        #expect(model.peers[2].phase == .awaitingAcceptance)
+        await thirdReview.decline()
+        try await waitUntil { !model.isRunning }
+        #expect(model.peers.map(\.phase) == [.declined, .declined, .declined])
+        await first.disconnect()
+        await second.disconnect()
+        await third.disconnect()
     }
 
     @Test
@@ -816,8 +935,8 @@ struct BackupModelTests {
         let sender = settings.makeModel()
         let first = firstSettings.makeModel()
         let second = secondSettings.makeModel()
-        first.useBackupFolder(firstSettings.directory)
-        second.useBackupFolder(secondSettings.directory)
+        await first.useBackupFolder(firstSettings.directory)
+        await second.useBackupFolder(secondSettings.directory)
         defer { sender.closeWindow(); first.closeWindow(); second.closeWindow() }
 
         var recipientIDs: [UUID] = []
@@ -962,10 +1081,12 @@ private struct TestTimeout: Error {}
 
 private actor BatchReview {
     private(set) var offeredCount: Int?
+    private(set) var offerCount = 0
     private let decisions = AsyncStream<Bool>.makeStream()
 
     func decide(_ count: Int) async -> Bool {
         offeredCount = count
+        offerCount += 1
         var iterator = decisions.stream.makeAsyncIterator()
         return await iterator.next() ?? false
     }

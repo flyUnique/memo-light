@@ -13,7 +13,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.UncheckedIOException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.DigestOutputStream
 import java.security.MessageDigest
@@ -32,7 +34,30 @@ internal class PhotoFiles(
     val libraryChanges = LIBRARY_CHANGES.asStateFlow()
     private var inventory: Pair<Long, List<LibraryPhoto>>? = null
 
+    fun reclaimIdleStaging(now: Long = System.currentTimeMillis()) = synchronized(SWEPT_LIBRARIES) {
+        // Every writer in this process passes through this sweep before creating its first stage.
+        // A fresh stage may be left by a recently interrupted process. Give it the full grace period.
+        if (!SWEPT_LIBRARIES.add(root.absolutePath)) return@synchronized
+        val cutoff = now - STAGING_GRACE_MILLIS
+        cache.listFiles().orEmpty().filter { ORIGINAL_STAGE.matches(it.name) }.forEach { entry ->
+            if (Files.isRegularFile(entry.toPath(), NOFOLLOW_LINKS) && entry.lastModified() in 1..cutoff) entry.delete()
+        }
+        root.listFiles().orEmpty().filter { RECEIVE_STAGE.matches(it.name) }.forEach { entry ->
+            if (Files.isDirectory(entry.toPath(), NOFOLLOW_LINKS) && entry.lastModified() in 1..cutoff) {
+                try {
+                    Files.walk(entry.toPath()).use { paths ->
+                        paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                    }
+                } catch (_: IOException) {
+                    // A leftover stage is invisible to the inventory and can be reclaimed on a later launch.
+                } catch (_: UncheckedIOException) {
+                }
+            }
+        }
+    }
+
     fun prepare(resolver: ContentResolver, uri: Uri, checkActive: () -> Unit): PreparedPhoto {
+        reclaimIdleStaging()
         val snapshot = try { File.createTempFile("original-", ".part", cache) }
         catch (_: IOException) { throw PhotoException(PhotoFailure.STORAGE) }
         var handedOff = false
@@ -84,6 +109,7 @@ internal class PhotoFiles(
     }
 
     override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean {
+        reclaimIdleStaging()
         val stage = try {
             Files.createDirectories(root.toPath())
             Files.createTempDirectory(root.toPath(), ".pending-").toFile()
@@ -176,5 +202,9 @@ internal class PhotoFiles(
         // All workspaces in this Android process share the private destination.
         val PUBLISH_LOCK = Any()
         val LIBRARY_CHANGES = MutableStateFlow(0L)
+        val SWEPT_LIBRARIES = mutableSetOf<String>()
+        val ORIGINAL_STAGE = Regex("original-[0-9]+\\.part")
+        val RECEIVE_STAGE = Regex("\\.pending-[0-9]+")
+        const val STAGING_GRACE_MILLIS = 24 * 60 * 60 * 1000L
     }
 }

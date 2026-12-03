@@ -105,7 +105,8 @@ class LanInvitation internal constructor(
             }
         }
 
-        internal fun tailnetAddress(host: String): InetAddress {
+        /** Checks a numeric Tailscale address without performing a DNS lookup. */
+        fun tailnetAddress(host: String): InetAddress {
             val literal = hostLiteral(host)
             val address = numericAddress(literal) ?: invalid()
             if (!isTailnet(address.address, ':' in literal)) invalid()
@@ -114,9 +115,13 @@ class LanInvitation internal constructor(
 
         internal fun relayDestination(host: String, port: Int, ticket: ByteArray): Destination.Relay {
             if (port !in 1..65535) invalid()
+            return Destination.Relay(relayHost(host), port, ticket)
+        }
+
+        /** Normalizes a relay endpoint name or address without contacting the server. */
+        fun relayHost(host: String): String {
             val literal = hostLiteral(host)
-            val name = if (numericAddress(literal) != null) literal else dnsName(literal)
-            return Destination.Relay(name, port, ticket)
+            return if (numericAddress(literal) != null) literal else dnsName(literal)
         }
 
         private fun hostLiteral(raw: String): String {

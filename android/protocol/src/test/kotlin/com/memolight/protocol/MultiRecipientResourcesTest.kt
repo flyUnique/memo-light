@@ -19,44 +19,75 @@ import kotlin.test.assertTrue
 
 class MultiRecipientResourcesTest {
     @Test
-    fun `recipients share preparation and close independent readers`() {
+    fun `overlapping recipients share preparation until both borrows close`() {
         val original = File.createTempFile("shared-photo", ".part").apply { writeText("photo") }
         var prepares = 0
-        SharedPhotoSnapshots(2, recipients = 2) { index ->
+        val snapshots = SharedPhotoSnapshots(2) { index, _ ->
             prepares++
             if (index == 1) throw PhotoException(PhotoFailure.SOURCE)
             PreparedPhoto(BackupPhoto("a".repeat(64), original.length(), "sample.jpg"), original)
-        }.use { snapshots ->
-            val first = snapshots.reader()
-            val second = snapshots.reader()
-            first.acquire(0) {}.use { photo ->
+        }
+        try {
+            snapshots.acquire(0) {}.use { photo ->
                 assertEquals("photo", photo.open().use { it.readBytes().decodeToString() })
-            }
-            assertTrue(original.exists())
-            second.acquire(0) {}.use { photo ->
-                assertEquals("photo", photo.open().use { it.readBytes().decodeToString() })
+                snapshots.acquire(0) {}.use { other ->
+                    assertEquals("photo", other.open().use { it.readBytes().decodeToString() })
+                }
+                assertTrue(original.exists())
             }
             assertFalse(original.exists())
-            listOf(first, second).forEach { reader ->
-                assertEquals(PhotoFailure.SOURCE, assertFailsWith<PhotoException> { reader.acquire(1) {} }.failure)
-                reader.close()
-            }
-            assertEquals(2, prepares)
+            repeat(2) { assertEquals(PhotoFailure.SOURCE, assertFailsWith<PhotoException> { snapshots.acquire(1) {} }.failure) }
+            assertEquals(3, prepares)
+        } finally {
+            original.delete()
         }
     }
 
     @Test
-    fun `an untouched recipient retiring releases a snapshot already consumed by the other`() {
-        val original = File.createTempFile("shared-photo", ".part").apply { writeText("photo") }
-        SharedPhotoSnapshots(1, recipients = 2) {
-            PreparedPhoto(BackupPhoto("a".repeat(64), original.length(), "sample.jpg"), original)
-        }.use { snapshots ->
-            val first = snapshots.reader()
-            val declined = snapshots.reader()
-            first.acquire(0) {}.close()
-            assertTrue(original.exists())
-            declined.close()
-            assertFalse(original.exists())
+    fun `lagging and queued recipients do not retain consumed snapshots`() {
+        val staging = kotlin.io.path.createTempDirectory("shared-photos").toFile()
+        var prepares = 0
+        var peak = 0L
+        try {
+            val snapshots = SharedPhotoSnapshots(24) { index, _ ->
+                val original = File.createTempFile("shared-photo", ".part", staging)
+                original.outputStream().use { it.write(ByteArray(1024 * 1024)) }
+                prepares++
+                peak = maxOf(peak, staging.listFiles().orEmpty().sumOf(File::length))
+                PreparedPhoto(BackupPhoto("a".repeat(64), original.length(), "sample-$index.jpg"), original)
+            }
+            // One recipient stalls on the first photo while another completes its batch.
+            snapshots.acquire(0) {}.use {
+                repeat(24) { snapshots.acquire(it) {}.close() }
+                assertEquals(1024L * 1024L, staging.listFiles().orEmpty().sumOf(File::length))
+                assertEquals(24, prepares)
+            }
+            assertEquals(0, staging.listFiles().orEmpty().size)
+            // The third recipient only starts after the first two release their slots.
+            repeat(24) { snapshots.acquire(it) {}.close() }
+            assertEquals(48, prepares)
+            assertEquals(2L * 1024 * 1024, peak)
+            assertEquals(0, staging.listFiles().orEmpty().size)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a changed original cannot be sent to a late recipient in the same batch`() {
+        val staging = kotlin.io.path.createTempDirectory("changed-photo").toFile()
+        var digest = "a".repeat(64)
+        val snapshots = SharedPhotoSnapshots(1) { _, _ ->
+            val file = File.createTempFile("shared-photo", ".part", staging).apply { writeText("photo") }
+            PreparedPhoto(BackupPhoto(digest, file.length(), "photo.jpg"), file)
+        }
+        try {
+            snapshots.acquire(0) {}.close()
+            digest = "b".repeat(64)
+            assertEquals(PhotoFailure.SOURCE, assertFailsWith<PhotoException> { snapshots.acquire(0) {} }.failure)
+            assertEquals(0, staging.listFiles().orEmpty().size)
+        } finally {
+            staging.deleteRecursively()
         }
     }
 

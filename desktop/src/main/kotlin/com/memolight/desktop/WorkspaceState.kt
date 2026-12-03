@@ -79,5 +79,6 @@ internal data class WorkspaceState(
     val canSend: Boolean get() = canChoose && selectedCount > 0 && sendTargets.isNotEmpty()
 
     fun canRetry(device: DeviceState): Boolean =
-        canChoose && selectedCount > 0 && device.connected && !device.receiving && device.canRetry && incoming?.id != device.id
+        selectedCount > 0 && device.connected && !device.sending && !device.receiving &&
+            device.canRetry && incoming?.id != device.id
 }

@@ -34,21 +34,37 @@ final class BackupModel {
     var hasPendingPeer: Bool { session != nil }
     var canAddDevice: Bool { canModifyPeers && connections.count < 8 }
     var reconnectingPeerName: String? { peers.first { $0.id == reconnectingPeerID }?.name }
+    var shownIncomingPeerID: UUID? {
+        incomingDecision?.peerID ?? peers.first { activeReceipts.contains($0.id) }?.id ?? activeReceipts.first
+    }
     var incomingPeerName: String? {
-        peers.first { $0.id == incomingPeerID }?.name
-            ?? (incomingPeerID != nil && incomingPeerID == pendingPeerID ? "设备 \(nextPeerNumber)" : nil)
+        peers.first { $0.id == shownIncomingPeerID }?.name
+            ?? (shownIncomingPeerID != nil && shownIncomingPeerID == pendingPeerID ? "设备 \(nextPeerNumber)" : nil)
+    }
+
+    private struct Delivery {
+        let id: UUID
+        let peerID: UUID
+        let channel: PairingChannel
+        let items: [SourceItemID]
+        let source: any PhotoSource
+        let shared: BackupRunner.SharedSelection?
     }
 
     private var connections: [UUID: PeerConnection] = [:]
     private var pendingPeerID: UUID?
     private var reconnectingPeerID: UUID?
-    private var incomingPeerID: UUID?
     private var nextPeerNumber = 1
-    private var sendTask: Task<Void, Never>?
-    private var sendingBatchID: UUID?
     private var legacyTarget: UUID?
-    private var activeDeliveries: [UUID: (channel: PairingChannel, task: Task<Void, Never>)] = [:]
-    private var deliveryEvents: AsyncStream<UUID>.Continuation?
+    private var queuedDeliveries: [Delivery] = []
+    private var activeDeliveries: [UUID: (delivery: Delivery, task: Task<Void, Never>)] = [:]
+    private var lastDeliveries: [UUID: UUID] = [:]
+    private var activeReceipts: Set<UUID> = []
+    private var receipts: [UUID: LANBatchUpdate] = [:]
+    private var receiptPhotos: [UUID: PhotoTransferProgress] = [:]
+    private var lastReceiptPeerID: UUID?
+    private var retrySelections: [UUID: (items: [SourceItemID], source: any PhotoSource)] = [:]
+
     var singleRecipientProgressID: UUID? {
         guard peers.count == 1, progress != nil, sendPhase == .sending || sendPhase == .finished else { return nil }
         return legacyTarget
@@ -59,17 +75,24 @@ final class BackupModel {
     }
 
     private(set) var progress: BackupProgress?
-    private(set) var incomingProgress: LANBatchUpdate?
+    var incomingProgress: LANBatchUpdate? {
+        (shownIncomingPeerID ?? lastReceiptPeerID).flatMap { receipts[$0] }
+    }
+    func incomingResult(for peerID: UUID) -> LANBatchUpdate? { receipts[peerID] }
+    func incomingPhoto(for peerID: UUID) -> PhotoTransferProgress? { receiptPhotos[peerID] }
+    func isReceiving(from peerID: UUID) -> Bool { activeReceipts.contains(peerID) }
     private(set) var outgoingPhotoProgress: PhotoTransferProgress?
-    private(set) var incomingPhotoProgress: PhotoTransferProgress?
+    var incomingPhotoProgress: PhotoTransferProgress? { shownIncomingPeerID.flatMap { receiptPhotos[$0] } }
     private(set) var incomingCount: Int?
     private(set) var sendPhase = SendPhase.selecting
     var isAwaitingAcceptance: Bool { sendPhase == .awaitingAcceptance }
-    var isRunning: Bool { sendingBatchID != nil }
+    var isRunning: Bool { !queuedDeliveries.isEmpty || !activeDeliveries.isEmpty }
     private(set) var records: [BackupRecord] = []
     private(set) var libraryReadError: String?
     private var inventoryTask: Task<Void, Never>?
-    var isLoadingLibrary: Bool { inventoryTask != nil }
+    private var hasLoadedInventory = false
+    private var libraryRequest: UUID?
+    var isLoadingLibrary: Bool { libraryRequest != nil || inventoryTask != nil }
     private(set) var notice: String?
     var pairingCode = ""
     private(set) var invitation: LANInvitation?
@@ -82,7 +105,7 @@ final class BackupModel {
     }
     var nearbyVerificationCode: String? { session?.nearbyVerificationCode }
     private var releaseNearby: (() -> Void)?
-    private(set) var isReceivingBatch = false
+    var isReceivingBatch: Bool { !activeReceipts.isEmpty }
     var canSend: Bool { isReady && canModifyPeers }
     var canSendToSelection: Bool { canSend && peers.contains { $0.isConnected && $0.isSelected } }
     var isReady: Bool { peers.contains { $0.isConnected } }
@@ -154,6 +177,9 @@ final class BackupModel {
         }
     }
 
+    private let configurationIO = ConfigurationIO()
+    private var configurationEpoch = UUID()
+    private var changingProfiles: Set<SavedConnectionSettings.Profile> = []
     private var host: LANHost?
     private let storeOverride: LocalConfigurationStore?
     private let startHost: @Sendable (BackupAccessRoute, String) async throws -> LANHost
@@ -224,147 +250,166 @@ final class BackupModel {
     }
 
     func load() async {
-        #if os(macOS)
-        do { try readPreferences() }
+        do { try await readPreferences() }
         catch { report(error, fallback: "无法读取本机设置，请重试。") }
-        #else
-        if library == nil {
-            do { try openAppLibrary() }
-            catch { report(error, fallback: "无法准备备份库。请检查设备存储空间后重试。") }
-        }
+        #if os(iOS)
+        if library == nil { await openAppLibrary() }
         #endif
-        await refresh()
+        await refresh(force: false)
     }
 
-    #if os(macOS)
-    private func restoreFolder(_ bookmark: Data) throws {
-        var stale = false
-        let url = try URL(
-            resolvingBookmarkData: bookmark, options: .withSecurityScope,
-            relativeTo: nil, bookmarkDataIsStale: &stale
-        )
-        try setFolder(url, saveBookmark: stale)
-        if !stale { currentBookmark = bookmark }
-    }
-    #endif
-
-    private func readPreferences(discarding discardedProfile: SavedConnectionSettings.Profile? = nil) throws {
+    private func readPreferences(discarding profile: SavedConnectionSettings.Profile? = nil) async throws {
+        let epoch = configurationEpoch
+        let store = try configurationStore
         #if os(macOS)
         let legacy = legacyPreferences.data(forKey: "backupFolder")
-        let configuration = try configurationStore.configuration(importingLegacyBookmark: legacy)
-        if legacy != nil { legacyPreferences.removeObject(forKey: "backupFolder") }
         #else
-        let configuration = try configurationStore.configuration()
+        let legacy: Data? = nil
+        #endif
+        let configuration = try await configurationIO.perform {
+            try store.configuration(importingLegacyBookmark: legacy)
+        }
+        guard epoch == configurationEpoch, !Task.isCancelled else { return }
+        #if os(macOS)
+        if let legacy, legacyPreferences.data(forKey: "backupFolder") == legacy {
+            legacyPreferences.removeObject(forKey: "backupFolder")
+        }
         #endif
         savedParameters = PairingChannelForm(configuration)
         relayKeyUnavailable = configuration.relayKeyUnavailable
-        for profile in SavedConnectionSettings.Profile.allCases {
-            // A dirty draft keeps its original snapshot so a concurrent edit stays detectable.
-            if profile == discardedProfile || draftBaselines[profile] == nil || !hasDraftChanges(for: profile) {
-                draftBaselines[profile] = configuration
-                settingsDraft.replace(profile, with: savedParameters)
+        for item in SavedConnectionSettings.Profile.allCases {
+            // A dirty draft keeps its original snapshot so conflicts remain detectable.
+            if item == profile || draftBaselines[item] == nil || !hasDraftChanges(for: item) {
+                draftBaselines[item] = configuration
+                settingsDraft.replace(item, with: savedParameters)
             }
         }
         #if os(macOS)
-        // Receive authorization stays with the current session until it ends.
-        guard !connectionInProgress else { return }
-        if let bookmark = configuration.folderBookmark, library == nil || currentBookmark != bookmark {
-            do {
-                try restoreFolder(bookmark)
-                folderSettingsError = nil
-            } catch {
-                replaceLibrary(with: nil)
-                currentBookmark = nil
-                report(error, fallback: "无法打开已保存的接收位置，请重新选择文件夹。")
-                folderSettingsError = notice
+        // The connected session keeps its receive authorization until it ends.
+        if !connectionInProgress, libraryRequest == nil, let bookmark = configuration.folderBookmark,
+           library == nil || currentBookmark != bookmark {
+            await openLibrary(fallback: "无法打开已保存的接收位置，请重新选择文件夹。") {
+                var stale = false
+                let base = try URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
+                                   relativeTo: nil, bookmarkDataIsStale: &stale)
+                let opened = try BackupLibraryAccess(base: base)
+                let current = stale ? try base.bookmarkData(options: .withSecurityScope) : bookmark
+                if stale { try store.setFolderBookmark(current) }
+                return (opened, current)
             }
         }
         #endif
     }
 
-    func refreshSavedParameters() {
-        do {
-            try readPreferences()
-        } catch {
+    func refreshSavedParameters() async {
+        do { try await readPreferences() }
+        catch {
             let message = (error as? BackupError)?.errorDescription ?? "无法读取本机设置，请重试。"
             for profile in SavedConnectionSettings.Profile.allCases { profileFeedback[profile] = message }
         }
     }
 
-    func discardSettings(for channel: PairingChannel) {
-        guard let profile = channel.storedProfile else { return }
+    func isChangingSettings(for channel: PairingChannel) -> Bool {
+        channel.storedProfile.map { changingProfiles.contains($0) } ?? false
+    }
+
+    func discardSettings(for channel: PairingChannel) async {
+        guard let profile = channel.storedProfile, changingProfiles.insert(profile).inserted else { return }
+        let epoch = configurationEpoch
+        defer { if epoch == configurationEpoch { changingProfiles.remove(profile) } }
         do {
-            try readPreferences(discarding: profile)
-            profileFeedback[profile] = nil
+            try await readPreferences(discarding: profile)
+            if epoch == configurationEpoch { profileFeedback[profile] = nil }
         } catch {
-            profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法读取本机设置，请重试。"
+            if epoch == configurationEpoch {
+                profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法读取本机设置，请重试。"
+            }
         }
     }
 
-    func saveSettings(for channel: PairingChannel) {
-        guard let profile = channel.storedProfile else { return }
+    func saveSettings(for channel: PairingChannel) async {
+        guard let profile = channel.storedProfile, changingProfiles.insert(profile).inserted else { return }
+        let epoch = configurationEpoch
+        defer { if epoch == configurationEpoch { changingProfiles.remove(profile) } }
         do {
             guard let baseline = draftBaselines[profile] else {
                 throw BackupError.storage("无法读取本机配置，请重试。")
             }
             let settings = try settingsDraft.settings(for: profile, updating: baseline.connectionSettings)
-            try configurationStore.setBackupPreferences(connectionSettings: settings, for: profile, replacing: baseline)
-            try readPreferences(discarding: profile)
-            profileFeedback[profile] = "已保存。"
+            let store = try configurationStore
+            try await configurationIO.perform {
+                try store.setBackupPreferences(connectionSettings: settings, for: profile, replacing: baseline)
+            }
+            guard epoch == configurationEpoch else { return }
+            try await readPreferences(discarding: profile)
+            if epoch == configurationEpoch { profileFeedback[profile] = "已保存。" }
         } catch {
-            profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
+            if epoch == configurationEpoch {
+                profileFeedback[profile] = (error as? LocalizedError)?.errorDescription ?? "无法保存本机设置，请重试。"
+            }
         }
     }
 
     #if os(macOS)
-    var canChooseFolder: Bool { !connectionInProgress || (incomingCount != nil && library == nil) }
+    var canChooseFolder: Bool { libraryRequest == nil && (!connectionInProgress || (incomingCount != nil && library == nil)) }
 
-    func useBackupFolder(_ base: URL) {
+    func useBackupFolder(_ base: URL) async {
         guard canChooseFolder else { return }
         do {
-            try setFolder(base)
-            folderSettingsError = nil
+            let store = try configurationStore
+            await openLibrary(fallback: "无法打开选定的备份位置。请检查目录权限和剩余空间。") {
+                let opened = try BackupLibraryAccess(base: base)
+                let bookmark = try base.bookmarkData(options: .withSecurityScope)
+                try store.setFolderBookmark(bookmark)
+                return (opened, bookmark)
+            }
         } catch {
-            report(error, fallback: "无法打开选定的备份位置。请检查目录权限和剩余空间。")
+            report(error, fallback: "无法保存备份位置。请检查目录权限和剩余空间。")
             folderSettingsError = notice
         }
     }
     #else
-    private func openAppLibrary() throws {
-        let base = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )
-        try setFolder(base)
+    private func openAppLibrary() async {
+        await openLibrary(fallback: "无法准备备份库。请检查设备存储空间后重试。") {
+            let base = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            )
+            return (try BackupLibraryAccess(base: base), nil)
+        }
     }
     #endif
 
-    private func setFolder(_ base: URL, saveBookmark: Bool = true) throws {
-        let opened = try BackupLibraryAccess(base: base)
-        #if os(macOS)
-        if saveBookmark {
-            let bookmark = try base.bookmarkData(options: .withSecurityScope)
-            try configurationStore.setFolderBookmark(bookmark)
+    private func openLibrary(
+        fallback: String, prepare: @escaping @Sendable () throws -> (BackupLibraryAccess, Data?)
+    ) async {
+        guard libraryRequest == nil else { return }
+        let id = UUID()
+        libraryRequest = id
+        defer { if id == libraryRequest { libraryRequest = nil } }
+        do {
+            let (opened, bookmark) = try await configurationIO.perform(prepare)
+            guard id == libraryRequest, !Task.isCancelled else { return }
+            #if os(macOS)
             currentBookmark = bookmark
+            folderSettingsError = nil
+            #endif
+            replaceLibrary(with: opened)
+        } catch {
+            guard id == libraryRequest, !Task.isCancelled else { return }
+            report(error, fallback: fallback)
+            #if os(macOS)
+            folderSettingsError = notice
+            #endif
         }
-        #endif
-        replaceLibrary(with: opened)
-        notice = nil
     }
 
     func select(items: [SourceItemID], source: any PhotoSource) {
         guard canSend else { return }
-        if incomingProgress?.isFinished == true { incomingProgress = nil }
         self.source = source
         itemIDs = items
         progress = nil
         sendPhase = .selecting
         notice = nil
-        for index in peers.indices {
-            peers[index].phase = .idle
-            peers[index].progress = nil
-            peers[index].photoProgress = nil
-            peers[index].message = nil
-        }
     }
 
     func beginAddingDevice() {
@@ -381,6 +426,9 @@ final class BackupModel {
     func removePeer(_ id: UUID) {
         guard canModifyPeers, connections[id] == nil else { return }
         peers.removeAll { $0.id == id }
+        receipts[id] = nil
+        lastDeliveries[id] = nil
+        retrySelections[id] = nil
         if legacyTarget == id {
             legacyTarget = nil
             progress = nil
@@ -399,35 +447,17 @@ final class BackupModel {
         } else if !hasSession {
             notice = nil
         }
-        #if os(iOS)
-        guard channel.storedProfile != nil else { return }
-        #endif
-        do { try readPreferences() }
-        catch { report(error, fallback: "无法读取本机设置，请重试。") }
     }
 
     func startPairing(nearby: NearbyPublication? = nil) {
         guard canStartPairing else { return }
+        if let pairingGuidance {
+            notice = pairingGuidance
+            return
+        }
         let channel = selectedChannel
         if channel == .bluetooth && nearby == nil { return }
         let publication = channel.storedProfile == nil ? nearby : nil
-        let route: BackupAccessRoute?
-        do {
-            #if os(macOS)
-            try readPreferences()
-            #else
-            if channel.storedProfile != nil { try readPreferences() }
-            #endif
-            if let pairingGuidance {
-                notice = pairingGuidance
-                return
-            }
-            route = try savedParameters.route(for: channel)
-        } catch {
-            report(error, fallback: "无法读取此渠道的接入参数。")
-            return
-        }
-        let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
         pairingChannel = channel
         isBusy = true
         isHostingInvitation = true
@@ -440,6 +470,16 @@ final class BackupModel {
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
+                let route: BackupAccessRoute?
+                do {
+                    if channel.storedProfile != nil { try await readPreferences() }
+                    guard operation == current, !Task.isCancelled else { return }
+                    if let guidance = pairingGuidance { throw BackupError.storage(guidance) }
+                    route = try savedParameters.route(for: channel)
+                } catch {
+                    throw BackupError.storage((error as? LocalizedError)?.errorDescription ?? "无法读取此渠道的接入参数。")
+                }
+                let accessKey = channel == .relay ? savedParameters.relayAccessKey : ""
                 let newHost: LANHost
                 if let route {
                     newHost = try await startHost(route, accessKey)
@@ -614,24 +654,29 @@ final class BackupModel {
         return connections.first { $0.value.session === connection }?.key
     }
 
-    private func confirmIncoming(_ count: Int, on connection: LANSession) async -> LANBatchDecision {
-        guard let peerID = peerID(for: connection) else { return .decline }
-        guard incomingDecision == nil, !isReceivingBatch else { return .busy }
-        // A return offer on this link already follows its prior batch's wire acknowledgment.
-        let outgoing = peers.filter { $0.id != peerID && ($0.phase == .awaitingAcceptance || $0.phase == .sending) }
-        let channel = peers.first { $0.id == peerID }?.channel ?? pairingChannel
-        guard outgoing.count < 2, !peers.contains(where: { $0.phase == .queued }),
-              channel != .bluetooth || !outgoing.contains(where: { $0.channel == .bluetooth }) else {
-            return .busy
+    private func hasTransferSlot(channel: PairingChannel, excluding peerID: UUID? = nil) -> Bool {
+        var claimed = activeDeliveries.mapValues { $0.delivery.channel }
+        for id in activeReceipts {
+            claimed[id] = peers.first { $0.id == id }?.channel ?? pairingChannel
         }
+        if let waiting = incomingDecision?.peerID {
+            claimed[waiting] = peers.first { $0.id == waiting }?.channel ?? pairingChannel
+        }
+        if let peerID { claimed[peerID] = nil }
+        return claimed.count < 2 && (channel != .bluetooth || !claimed.values.contains(.bluetooth))
+    }
+
+    private func confirmIncoming(_ count: Int, on connection: LANSession) async -> LANBatchDecision {
+        guard let peerID = peerID(for: connection),
+              let channel = peers.first(where: { $0.id == peerID })?.channel ?? pairingChannel else { return .decline }
+        // A return offer follows the preceding batch acknowledgement on this link.
+        guard incomingDecision == nil, hasTransferSlot(channel: channel, excluding: peerID) else { return .busy }
         let id = UUID()
         return await withTaskCancellationHandler {
             guard !Task.isCancelled else { return .decline }
             return await withCheckedContinuation { continuation in
-                incomingPeerID = peerID
                 incomingDecision = (id, peerID, continuation)
                 incomingCount = count
-                incomingProgress = nil
                 if peers.count <= 1 || legacyTarget == peerID {
                     latestBatchID = id
                     if sendPhase == .finished {
@@ -648,47 +693,57 @@ final class BackupModel {
 
     func decideIncoming(_ accepted: Bool, matching id: UUID? = nil) {
         guard let incomingDecision, id == nil || id == incomingDecision.id else { return }
+        let peerID = incomingDecision.peerID
         if accepted {
-            let receiver = connections[incomingDecision.peerID]?.receiver
-                ?? (incomingDecision.peerID == pendingPeerID ? batchReceiver : nil)
+            let receiver = connections[peerID]?.receiver ?? (peerID == pendingPeerID ? batchReceiver : nil)
             guard let library, let receiver else { return }
             receiver.library = library
-            isReceivingBatch = true
-        } else {
-            incomingPeerID = nil
+            activeReceipts.insert(peerID)
+            receipts[peerID] = nil
+            lastReceiptPeerID = peerID
         }
         self.incomingDecision = nil
         incomingCount = nil
         incomingDecision.continuation.resume(returning: accepted ? .accept : .decline)
+        launchDeliveries()
     }
 
     private func updateIncoming(_ update: LANBatchUpdate, on connection: LANSession) {
-        guard let peerID = peerID(for: connection), incomingPeerID == peerID else { return }
-        incomingProgress = update
+        guard let peerID = peerID(for: connection), activeReceipts.contains(peerID) else { return }
+        receipts[peerID] = update
         if update.isFinished {
-            incomingPhotoProgress = nil
-            isReceivingBatch = false
+            receiptPhotos[peerID] = nil
+            activeReceipts.remove(peerID)
             (connections[peerID]?.receiver ?? batchReceiver)?.library = nil
             if update.stored > 0 { startInventoryRefresh(afterWrite: true) }
+            launchDeliveries()
         }
     }
 
     private func updateIncomingPhoto(_ update: PhotoTransferProgress?, on connection: LANSession) {
-        guard let peerID = peerID(for: connection), incomingPeerID == peerID, isReceivingBatch else { return }
-        incomingPhotoProgress = update
+        guard let peerID = peerID(for: connection), activeReceipts.contains(peerID) else { return }
+        receiptPhotos[peerID] = update
     }
 
     func send() {
-        guard canSendToSelection else { return }
-        startSending(to: peers.filter { $0.isConnected && $0.isSelected })
+        guard canSendToSelection, let source, !itemIDs.isEmpty else { return }
+        enqueue(peers.filter { $0.isConnected && $0.isSelected }, items: itemIDs, source: source)
+    }
+
+    func canRetryPeer(_ id: UUID) -> Bool {
+        peers.contains { $0.id == id && $0.isConnected }
+            && retrySelections[id] != nil && incomingDecision?.peerID != id
+            && !isReceiving(from: id) && activeDeliveries[id] == nil
+            && !queuedDeliveries.contains { $0.peerID == id }
     }
 
     func retryPeer(_ id: UUID) {
-        guard canModifyPeers, let peer = peers.first(where: { $0.id == id }) else { return }
+        guard let peer = peers.first(where: { $0.id == id }) else { return }
         if peer.isConnected {
-            startSending(to: [peer])
+            guard canRetryPeer(id), let selection = retrySelections[id] else { return }
+            enqueue([peer], items: selection.items, source: selection.source)
         } else {
-            guard connections.count < 8 else { return }
+            guard canAddDevice else { return }
             selectChannel(peer.channel)
             reconnectingPeerID = id
             isPairingAdditionalDevice = true
@@ -696,77 +751,53 @@ final class BackupModel {
         }
     }
 
-    private func startSending(to targets: [Peer]) {
-        guard let source, !targets.isEmpty, !itemIDs.isEmpty else { return }
-        let items = itemIDs
+    private func enqueue(_ targets: [Peer], items: [SourceItemID], source: any PhotoSource) {
         let id = UUID()
-        sendingBatchID = id
-        latestBatchID = id
-        legacyTarget = targets.count == 1 ? targets.first?.id : nil
-        incomingProgress = nil
-        progress = legacyTarget == nil ? nil : BackupProgress(total: items.count)
-        outgoingPhotoProgress = nil
-        sendPhase = .awaitingAcceptance
-        notice = nil
+        if !isRunning {
+            latestBatchID = id
+            legacyTarget = targets.count == 1 ? targets.first?.id : nil
+            progress = legacyTarget == nil ? nil : BackupProgress(total: items.count)
+            outgoingPhotoProgress = nil
+            sendPhase = .awaitingAcceptance
+            notice = nil
+        }
         let targetIDs = Set(targets.map(\.id))
+        let shared = targets.count > 1 ? BackupRunner.SharedSelection(source: source, recipients: targetIDs) : nil
         for index in peers.indices where targetIDs.contains(peers[index].id) {
+            let peerID = peers[index].id
+            retrySelections[peerID] = (items, source)
+            lastDeliveries[peerID] = id
             peers[index].phase = .queued
             peers[index].progress = BackupProgress(total: items.count)
             peers[index].photoProgress = nil
             peers[index].message = nil
+            queuedDeliveries.append(Delivery(id: id, peerID: peerID, channel: peers[index].channel,
+                                             items: items, source: source, shared: shared))
         }
-
-        let shared = targets.count > 1 ? BackupRunner.SharedSelection(source: source, recipients: targetIDs) : nil
-        let events = AsyncStream<UUID>.makeStream()
-        deliveryEvents = events.continuation
-        sendTask = Task { [self] in
-            await withTaskCancellationHandler {
-                await scheduleDeliveries(targets, batchID: id, items: items, source: source, shared: shared, events: events)
-                finishSendingBatch(id)
-                await shared?.close()
-            } onCancel: {
-                Task { await shared?.close() }
-            }
-        }
+        launchDeliveries()
     }
 
-    private func scheduleDeliveries(
-        _ targets: [Peer], batchID: UUID, items: [SourceItemID], source: any PhotoSource,
-        shared: BackupRunner.SharedSelection?,
-        events: (stream: AsyncStream<UUID>, continuation: AsyncStream<UUID>.Continuation)
-    ) async {
-        var remaining = targets
-        var completed = events.stream.makeAsyncIterator()
-        while !Task.isCancelled && sendingBatchID == batchID {
-            while activeDeliveries.count < 2, let index = remaining.firstIndex(where: { target in
-                target.channel != .bluetooth || !activeDeliveries.values.contains { $0.channel == .bluetooth }
-            }) {
-                let target = remaining.remove(at: index)
-                guard let connection = connections[target.id]?.session,
-                      let peerIndex = activeDelivery(target.id, on: connection, batchID: batchID) else { continue }
-                peers[peerIndex].phase = .awaitingAcceptance
-                let worker = Task {
-                    await deliver(to: target.id, on: connection, batchID: batchID, items: items,
-                                  source: source, shared: shared)
-                    events.continuation.yield(target.id)
-                }
-                activeDeliveries[target.id] = (target.channel, worker)
+    private func launchDeliveries() {
+        while let index = queuedDeliveries.firstIndex(where: {
+            incomingDecision?.peerID != $0.peerID && !activeReceipts.contains($0.peerID) && hasTransferSlot(channel: $0.channel)
+        }) {
+            let delivery = queuedDeliveries.remove(at: index)
+            let id = delivery.peerID
+            guard let connection = connections[id]?.session, let peerIndex = peers.firstIndex(where: { $0.id == id }) else {
+                continue
             }
-            guard !activeDeliveries.isEmpty, let recipient = await completed.next(), sendingBatchID == batchID else { break }
-            activeDeliveries.removeValue(forKey: recipient)
-            await shared?.withdraw(recipient)
+            peers[peerIndex].phase = .awaitingAcceptance
+            let worker = Task { [self] in
+                await deliver(to: id, on: connection, batchID: delivery.id, items: delivery.items,
+                              source: delivery.source, shared: delivery.shared)
+                await delivery.shared?.withdraw(id)
+                guard activeDeliveries[id]?.delivery.id == delivery.id else { return }
+                activeDeliveries[id] = nil
+                if !isRunning && legacyTarget == nil { sendPhase = .finished }
+                launchDeliveries()
+            }
+            activeDeliveries[id] = (delivery, worker)
         }
-    }
-
-    private func finishSendingBatch(_ id: UUID) {
-        guard sendingBatchID == id else { return }
-        sendingBatchID = nil
-        for delivery in activeDeliveries.values { delivery.task.cancel() }
-        activeDeliveries.removeAll()
-        deliveryEvents?.finish()
-        deliveryEvents = nil
-        sendTask = nil
-        if legacyTarget == nil { sendPhase = .finished }
     }
 
     private func deliver(
@@ -783,7 +814,7 @@ final class BackupModel {
                 return
             }
             peers[index].phase = .sending
-            sendPhase = .sending
+            if legacyTarget == peerID || legacyTarget == nil { sendPhase = .sending }
             let onPhoto: PhotoProgressObserver = { [weak self] update in
                 await self?.updateOutgoingPhoto(update, peerID: peerID, on: connection, batchID: batchID)
             }
@@ -820,7 +851,8 @@ final class BackupModel {
     }
 
     private func activeDelivery(_ peerID: UUID, on connection: LANSession, batchID: UUID) -> Int? {
-        guard sendingBatchID == batchID, connections[peerID]?.session === connection else { return nil }
+        guard activeDeliveries[peerID]?.delivery.id == batchID,
+              connections[peerID]?.session === connection else { return nil }
         return peers.firstIndex { $0.id == peerID }
     }
 
@@ -845,7 +877,7 @@ final class BackupModel {
             index = active
         } else {
             // The disconnect monitor can reach the workbench before the sender drains its verified replies.
-            guard update.interrupted, latestBatchID == batchID, connections[peerID] == nil,
+            guard update.interrupted, lastDeliveries[peerID] == batchID, connections[peerID] == nil,
                   let failed = peers.firstIndex(where: { $0.id == peerID && $0.phase == .failed && !$0.isConnected }),
                   let previous = peers[failed].progress, update.total == previous.total,
                   update.completed >= previous.completed else { return }
@@ -902,12 +934,10 @@ final class BackupModel {
     }
 
     private func clearIncoming(from peerID: UUID?) -> BackupLibraryAccess? {
-        guard let peerID, incomingPeerID == peerID else { return nil }
-        let receivingLibrary = isReceivingBatch ? library : nil
-        decideIncoming(false)
-        incomingPeerID = nil
-        isReceivingBatch = false
-        incomingPhotoProgress = nil
+        guard let peerID else { return nil }
+        let receivingLibrary = activeReceipts.remove(peerID) == nil ? nil : library
+        receiptPhotos[peerID] = nil
+        if incomingDecision?.peerID == peerID { decideIncoming(false) }
         return receivingLibrary
     }
 
@@ -942,15 +972,13 @@ final class BackupModel {
             peers[index].message = message
         }
         if !isReady { notice = message }
-        if let sendingBatchID {
-            // Closing a peer cannot interrupt an original provider blocked before its first read.
-            activeDeliveries[id]?.task.cancel()
-            deliveryEvents?.yield(id)
-            if !peers.contains(where: { $0.phase == .queued || $0.phase == .awaitingAcceptance || $0.phase == .sending }) {
-                sendTask?.cancel()
-                finishSendingBatch(sendingBatchID)
-            }
+        // The provider may still be waiting on an original after the wire closes.
+        if let active = activeDeliveries.removeValue(forKey: id) {
+            active.task.cancel()
+            Task { await active.delivery.shared?.withdraw(id) }
         }
+        queuedDeliveries.removeAll { $0.peerID == id }
+        launchDeliveries()
         Task {
             await peer.session.disconnect()
             if let receivingLibrary, library === receivingLibrary {
@@ -967,6 +995,9 @@ final class BackupModel {
     #if os(macOS)
     func closeWindow() {
         disconnect()
+        configurationEpoch = UUID()
+        libraryRequest = nil
+        changingProfiles.removeAll()
         profileFeedback.removeAll()
         draftBaselines.removeAll()
         currentBookmark = nil
@@ -984,10 +1015,12 @@ final class BackupModel {
         library = opened
         records = []
         libraryReadError = nil
+        hasLoadedInventory = false
         startInventoryRefresh()
     }
 
-    func refresh() async {
+    func refresh(force: Bool = true) async {
+        if !force, hasLoadedInventory, inventoryTask == nil { return }
         await startInventoryRefresh()?.value
     }
 
@@ -1004,6 +1037,7 @@ final class BackupModel {
                 let inventory = try await library.repository.list()
                 guard !Task.isCancelled, let self, self.library === library else { return }
                 records = inventory.records
+                hasLoadedInventory = true
                 libraryReadError = inventory.unreadableCount > 0
                     ? "备份库中有 \(inventory.unreadableCount) 张照片无法读取。请检查存储位置后重试。" : nil
             } catch {
@@ -1014,6 +1048,13 @@ final class BackupModel {
         }
         inventoryTask = scan
         return scan
+    }
+}
+
+// SQLite and folder preparation can block. This actor serializes a window's I/O off the main actor.
+private actor ConfigurationIO {
+    func perform<Value: Sendable>(_ operation: @Sendable () throws -> Value) rethrows -> Value {
+        try operation()
     }
 }
 

@@ -1,8 +1,10 @@
+import BackupLAN
 import SwiftUI
 
 struct BackupDevicesView: View {
     let model: BackupModel
     let showsPairing: Bool
+    let openLibrary: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -80,11 +82,37 @@ struct BackupDevicesView: View {
             if peer.isConnected && model.singleRecipientProgressID != peer.id && canRetry(peer) {
                 Button("重试这一批") { model.retryPeer(peer.id) }
                     .buttonStyle(.bordered)
-                    .disabled(!model.canSend)
+                    .disabled(!model.canRetryPeer(peer.id))
                     .accessibilityLabel("重试 \(peer.name) 的这一批")
+            }
+            if let receipt = model.incomingResult(for: peer.id) {
+                let running = model.isReceiving(from: peer.id)
+                if !running || model.shownIncomingPeerID != peer.id {
+                    receivingResult(receipt, peer: peer, running: running)
+                }
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func receivingResult(_ receipt: LANBatchUpdate, peer: BackupModel.Peer, running: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let title = if running { "正在接收照片" }
+                        else if !receipt.isFinished { "接收已中断" }
+                        else if receipt.failed > 0 { "接收完成，有照片备份失败" }
+                        else { "接收完成" }
+            Text(title).font(.subheadline.weight(.semibold))
+            if running {
+                CurrentPhotoProgress(progress: model.incomingPhoto(for: peer.id), receiving: true,
+                                     batchHasPendingPhotos: receipt.pending > 0)
+                BackupProgressBar(completed: receipt.completed, total: receipt.total)
+            }
+            BackupCounters(stored: receipt.stored, skipped: receipt.skipped,
+                           pending: receipt.pending, failed: receipt.failed)
+            if !running && receipt.stored > 0 {
+                Button("打开备份库", action: openLibrary).buttonStyle(.bordered)
+            }
+        }
     }
 
     private func deviceSummary(for peer: BackupModel.Peer) -> some View {
@@ -146,7 +174,7 @@ struct BackupDevicesView: View {
 
     private func isTransferring(_ peer: BackupModel.Peer) -> Bool {
         peer.phase == .awaitingAcceptance || peer.phase == .sending
-            || (model.isReceivingBatch && (model.peers.count == 1 || model.incomingPeerName == peer.name))
+            || model.isReceiving(from: peer.id)
     }
 
     private func status(for peer: BackupModel.Peer) -> String {

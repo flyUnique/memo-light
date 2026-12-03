@@ -5,6 +5,8 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Radios;
+using Windows.Storage;
+using Windows.Storage.FileProperties;
 
 internal static class Program
 {
@@ -22,6 +24,8 @@ internal static class Program
         try
         {
             using var initialize = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+            if (args is ["thumbnail", var source, var destination])
+                return await WriteThumbnail(source, destination, initialize.Token);
             var adapter = await BluetoothAdapter.GetDefaultAsync().AsTask(initialize.Token);
             if (adapter is null || !adapter.IsLowEnergySupported) return 3;
             var radio = await adapter.GetRadioAsync().AsTask(initialize.Token);
@@ -51,6 +55,19 @@ internal static class Program
             // Do not place radio addresses, payloads or system diagnostic strings on stdout.
             return 3;
         }
+    }
+
+    private static async Task<int> WriteThumbnail(string source, string destination, CancellationToken token)
+    {
+        var photo = await StorageFile.GetFileFromPathAsync(source).AsTask(token);
+        using var thumbnail = await photo.GetThumbnailAsync(ThumbnailMode.SingleItem, 384, ThumbnailOptions.None)
+            .AsTask(token);
+        if (thumbnail is null || thumbnail.Type != ThumbnailType.Image || thumbnail.Size is 0 or > 2 * 1024 * 1024)
+            return 3;
+        using var input = thumbnail.AsStreamForRead();
+        await using var output = new FileStream(destination, FileMode.Truncate, FileAccess.Write, FileShare.None);
+        await input.CopyToAsync(output, token);
+        return 0;
     }
 
     private readonly record struct Address(ulong Mac, BluetoothAddressType Type, bool Transfer);

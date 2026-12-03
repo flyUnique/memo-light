@@ -1,4 +1,3 @@
-#if os(iOS)
 import BackupLAN
 import CoreBluetooth
 import Foundation
@@ -368,4 +367,3 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
         }
     }
 }
-#endif

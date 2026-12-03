@@ -6,7 +6,7 @@ import { BackupWorkspace, RecipientView, WorkspaceView } from '../backup/BackupW
 import { HostRoute, routeName } from '../backup/ChannelHost';
 import { NearbyDevice } from '../nearby/NearbyBluetooth';
 import { NfcCancelled, NfcTags } from '../nearby/NfcTags';
-import { RecipientCard, TransferCounts, WorkbenchAction } from './BackupComponents';
+import { LibraryThumbnail, RecipientCard, WorkbenchAction } from './BackupComponents';
 import { canScanInvitations, scanInvitation } from './CameraScanner';
 import { LibraryPhoto } from '../storage/PhotoStorage';
 import { SIDE_NAVIGATION_WIDTH, usesWideLayout } from './WindowLayout';
@@ -23,6 +23,7 @@ struct Index {
   @State private previewVisible: boolean = false;
   @State private routeIndex: number = 0;
   @State private scanning: boolean = false;
+  @State private inviteSeconds: number = 0;
   @State private nfcAvailable: boolean = false;
   @State private nfcBusy: boolean = false;
   @State private tailnetDraft: string = '';
@@ -41,20 +42,21 @@ struct Index {
   @State private savedRelayPort: string = '443';
   @StorageLink('memolightForeground') @Watch('foregroundChanged') private foreground: boolean = true;
   private pickerEpoch: number = 0;
+  private inviteTimer?: number;
   private context?: common.UIAbilityContext;
   private readonly nfc = new NfcTags();
   private workspace?: BackupWorkspace;
+  private readonly workbenchScroll = new Scroller();
   private readonly guide = new webview.WebviewController();
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     this.context = context;
     this.workspace = new BackupWorkspace(context, (state: WorkspaceView) => {
-      if (state.incomingCount !== undefined && this.state.incomingCount === undefined) {
-        this.previewVisible = false;
-        this.tab = 0;
-      }
+      const incoming = state.incomingCount !== undefined && this.state.incomingCount === undefined;
       this.state = state;
+      this.updateInviteClock();
+      if (incoming && this.tab === 0 && !this.previewVisible) this.workbenchScroll.scrollEdge(Edge.Top);
     });
     this.workspace.load();
     this.nfcAvailable = this.nfc.available();
@@ -64,8 +66,40 @@ struct Index {
   aboutToDisappear(): void {
     this.workspace?.close();
     this.nfc.cancel();
+    if (this.inviteTimer !== undefined) clearTimeout(this.inviteTimer);
+    this.inviteTimer = undefined;
     this.pickerEpoch++;
     this.code = '';
+  }
+
+  private updateInviteClock(): void {
+    if (this.state.invitation === undefined) {
+      if (this.inviteTimer !== undefined) clearTimeout(this.inviteTimer);
+      this.inviteTimer = undefined;
+      return;
+    }
+    this.tickInviteClock();
+    if (this.inviteTimer === undefined) {
+      this.inviteTimer = setTimeout(() => {
+        this.inviteTimer = undefined;
+        this.updateInviteClock();
+      }, 1000);
+    }
+  }
+
+  private tickInviteClock(): void {
+    const invitation = this.state.invitation;
+    if (invitation !== undefined) this.inviteSeconds = Math.max(0, Math.ceil(invitation.expiresAt - Date.now() / 1000));
+  }
+
+  private showIncoming(): void {
+    this.previewVisible = false;
+    this.tab = 0;
+    this.workbenchScroll.scrollEdge(Edge.Top);
+  }
+
+  private async confirmPairing(): Promise<void> {
+    if (await this.workspace?.approve()) this.code = '';
   }
 
   private foregroundChanged(): void {
@@ -262,7 +296,7 @@ struct Index {
           Text('请在两端确认，以允许双方发送照片。').fontSize(14).fontColor($r('app.color.muted'));
         }
         WorkbenchAction({ label: this.state.verification.length > 0 ? '核对一致并确认配对' : '确认配对',
-          prominent: true, available: !this.state.connecting, onPress: () => { this.workspace?.approve(); } });
+          prominent: true, available: !this.state.connecting, onPress: () => { this.confirmPairing(); } });
       } else if (this.state.invitation !== undefined) {
         Text(this.state.invitation.label.length > 0 ? '等待附近设备' : '等待连接')
           .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
@@ -273,13 +307,15 @@ struct Index {
           QRCode(this.state.invitation.code).width(208).height(208).color(Color.Black).backgroundColor(Color.White);
           WorkbenchAction({ label: '复制配对码', prominent: true, onPress: () => { this.copyInvite(); } });
         }
-        Text('单次邀请有效期为两分钟。').fontSize(13).fontColor($r('app.color.muted'));
+        Text(`配对邀请剩余 ${this.inviteSeconds} 秒`).fontSize(13).fontColor($r('app.color.muted'));
       } else {
         Text(this.state.replacing !== undefined ? `重新配对设备 ${this.state.replacing}` : '连接设备')
           .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-        this.createInvitation();
-        Divider().color($r('app.color.outline'));
-        Text('加入配对邀请').fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
+        if (canScanInvitations()) {
+          WorkbenchAction({ label: this.scanning ? '正在扫码…' : '扫描配对码', prominent: this.code.trim().length === 0,
+            available: this.canEdit() && !this.scanning && !this.nfcBusy,
+            onPress: () => { this.scan(); } });
+        }
         TextInput({ placeholder: '粘贴配对码', text: this.code })
           .maxLength(1024)
           .backgroundColor($r('app.color.canvas'))
@@ -290,16 +326,10 @@ struct Index {
           label: this.state.connecting ? '正在连接…' : '连接设备',
           prominent: this.code.trim().length > 0,
           available: this.code.trim().length > 0 && this.canEdit() && !this.scanning && !this.nfcBusy && this.connected() < 8,
-          onPress: () => {
-            const code = this.code;
-            this.code = '';
-            this.workspace?.join(code);
-          }
+          onPress: () => { this.workspace?.join(this.code); }
         });
-        if (canScanInvitations()) {
-          WorkbenchAction({ label: this.scanning ? '正在扫码…' : '扫描配对码', available: this.canEdit() &&
-            !this.scanning && !this.nfcBusy, onPress: () => { this.scan(); } });
-        }
+        Divider().color($r('app.color.outline'));
+        this.createInvitation();
         this.nearbyActions();
       }
       if (this.connected() > 0 || this.state.connecting || this.state.confirming ||
@@ -332,7 +362,7 @@ struct Index {
       }
       WorkbenchAction({
         label: this.route() === 'bluetooth' ? '开始蓝牙配对' : '生成配对码',
-        prominent: true,
+        prominent: !canScanInvitations() && this.code.trim().length === 0,
         available: this.canCreate(),
         onPress: () => { this.workspace?.host(this.route()); }
       });
@@ -376,18 +406,18 @@ struct Index {
           WorkbenchAction({ label: '确认接收', prominent: true, onPress: () => { this.workspace?.decideIncoming(true); } });
           WorkbenchAction({ label: '拒绝本批', onPress: () => { this.workspace?.decideIncoming(false); } });
         }.width('100%');
-      } else {
-        Text(this.state.receiving ? '正在接收照片' : (this.state.receiveInterrupted ? '接收已中断' : '接收结果'))
-          .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-        if (this.state.receivedProgress !== undefined) {
-          TransferCounts({ progress: this.state.receivedProgress, receiving: true });
-          if (!this.state.receiving && this.state.receivedProgress.stored + this.state.receivedProgress.skipped > 0) {
-            WorkbenchAction({ label: '打开备份库', onPress: () => { this.tab = 1; } });
-          }
-        }
       }
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.panel')).borderRadius(16);
+  }
+
+  @Builder
+  incomingReminder() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+      Text(`设备 ${this.state.incomingDevice} 请求发送照片`).fontColor($r('app.color.ink')).fontSize(14);
+      WorkbenchAction({ label: '查看接收请求', compact: true, onPress: () => { this.showIncoming(); } });
+    }.padding(8).width('100%').backgroundColor($r('app.color.panel')).borderRadius(12);
   }
 
   @Builder
@@ -407,13 +437,14 @@ struct Index {
           device: device,
           editable: this.canEdit() && !this.state.pairing,
           reconnectAvailable: this.canEdit() && this.connected() < 8,
-          retryAvailable: this.state.selectedPhotos > 0,
+          retryAvailable: this.state.incomingDevice !== device.id && !device.receiving && !device.outgoing,
           removeAvailable: this.canEdit() && this.state.replacing !== device.id,
           setSelected: (id: number, selected: boolean) => { this.workspace?.setRecipientSelected(id, selected); },
           retry: (id: number) => { this.workspace?.sendSelected(id); },
           disconnect: (id: number) => { this.workspace?.disconnect(id); },
           reconnect: (id: number) => { this.workspace?.beginPairing(id); },
-          remove: (id: number) => { this.workspace?.remove(id); }
+          remove: (id: number) => { this.workspace?.remove(id); },
+          openLibrary: () => { this.tab = 1; }
         });
       }, (device: RecipientView) => String(device.id) + '-' + String(device.connectionKey));
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
@@ -440,7 +471,7 @@ struct Index {
 
   @Builder
   workbench() {
-    Scroll() {
+    Scroll(this.workbenchScroll) {
       Column({ space: 14 }) {
         Text('备份').fontSize(29).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (this.state.notice.length > 0) {
@@ -448,7 +479,7 @@ struct Index {
             .fontSize(14).fontColor($r('app.color.ink')).padding(12)
             .width('100%').backgroundColor($r('app.color.panel')).borderRadius(12);
         }
-        if (this.state.incomingCount !== undefined || this.state.receiving || this.state.receivedProgress !== undefined) {
+        if (this.state.incomingCount !== undefined) {
           this.incoming();
         }
         if (this.state.pairing) {
@@ -477,11 +508,14 @@ struct Index {
           WorkbenchAction({ label: '重新载入', prominent: false, available: true, onPress: () => { this.workspace?.refreshLibrary(); } });
         } else if (this.state.library.length === 0) {
           Text('完成备份后，收到的照片会显示在这里。').fontColor($r('app.color.muted'));
-        } else {
+        }
+        if (this.state.library.length > 0) {
           GridRow({ columns: this.wide ? 2 : 1, gutter: 12 }) {
             ForEach(this.state.library.slice(0, this.libraryLimit), (photo: LibraryPhoto) => {
               GridCol() {
                 Column({ space: 6 }) {
+                  LibraryThumbnail({ uri: photo.uri, format: photo.fileExtension === 'jpg' ? 'JPEG' :
+                    photo.fileExtension.toUpperCase() });
                   Text(photo.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
                   Text(`${Math.ceil(photo.byteCount / 1024)} KB`).fontSize(12).fontColor($r('app.color.muted'));
                   WorkbenchAction({ label: '预览照片', prominent: false, available: true, onPress: () => {
@@ -506,6 +540,9 @@ struct Index {
   @Builder
   previewSheet() {
     Column({ space: 12 }) {
+      if (this.state.incomingCount !== undefined) {
+        this.incomingReminder();
+      }
       if (this.preview !== undefined) {
         Text(this.preview.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
         Image(this.preview.uri).width('100%').layoutWeight(1).objectFit(ImageFit.Contain);
@@ -575,6 +612,9 @@ struct Index {
       Row() {
         Text('光影拾记').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
       }.padding({ left: 16, right: 16, top: 12, bottom: 6 }).width('100%');
+      if (this.tab !== 0 && !this.previewVisible && this.state.incomingCount !== undefined) {
+        Column() { this.incomingReminder(); }.width('100%').padding({ left: 16, right: 16, bottom: 4 });
+      }
       Tabs({ barPosition: this.wide ? BarPosition.Start : BarPosition.End, index: this.tab }) {
         TabContent() { this.workbench(); }.tabBar('备份');
         TabContent() { this.libraryPage(); }.tabBar('备份库');

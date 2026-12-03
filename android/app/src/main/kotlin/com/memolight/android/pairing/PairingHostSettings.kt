@@ -3,6 +3,7 @@ package com.memolight.android.pairing
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.memolight.protocol.PairingChannel
 import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
@@ -21,6 +22,28 @@ internal data class PairingHostSettings(
 ) {
     fun hasRelayKey(host: String, port: Int?): Boolean =
         relayKeySaved && relayHost.equals(host.trim(), ignoreCase = true) && relayPort == port
+
+    fun request(channel: PairingChannel): HostRequest? = when (channel) {
+        PairingChannel.LAN, PairingChannel.BLUETOOTH -> HostRequest(channel)
+        PairingChannel.TAILSCALE -> tailnetAddress.takeIf(String::isNotBlank)?.let {
+            HostRequest(channel, tailnetAddress = it)
+        }
+        PairingChannel.RELAY -> if (relayHost.isNotBlank() && relayKeySaved) {
+            HostRequest(channel, relayHost = relayHost, relayPort = relayPort)
+        } else null
+    }
+}
+
+internal data class TailnetSettingsDraft(val address: String = "", val saving: Boolean = false, val message: String? = null)
+
+internal data class RelaySettingsDraft(
+    val host: String = "",
+    val port: String = "443",
+    val accessKey: String = "",
+    val saving: Boolean = false,
+    val message: String? = null,
+) {
+    val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1..65535 }
 }
 
 /** Keeps the relay credential encrypted under a separate app-owned key. */

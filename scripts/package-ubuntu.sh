@@ -36,6 +36,9 @@ packages=("$repo"/desktop/build/compose/binaries/main/deb/*.deb)
 package="${packages[0]}"
 [[ "$(dpkg-deb --field "$package" Package)" == memolight ]] || fail '安装包名称应为 memolight。'
 [[ "$(dpkg-deb --field "$package" Architecture)" == amd64 ]] || fail '安装包架构应为 amd64。'
+package_dependencies="$(dpkg-deb --field "$package" Depends)"
+[[ "$package_dependencies" == *heif-thumbnailer* && "$package_dependencies" == *libheif-plugin-libde265* ]] ||
+    fail '安装包缺少 HEIC 缩略图依赖。'
 
 staging="$(mktemp -d)"
 trap 'rm -rf -- "$staging"' EXIT

@@ -17,6 +17,8 @@ import com.memolight.android.pairing.NearbyDevice
 import com.memolight.android.pairing.PairingHostSettings
 import com.memolight.android.pairing.PairingHostSettingsStore
 import com.memolight.android.pairing.PublishedInvitation
+import com.memolight.android.pairing.RelaySettingsDraft
+import com.memolight.android.pairing.TailnetSettingsDraft
 import com.memolight.protocol.SharedPhotoSnapshots
 import com.memolight.protocol.TransferSlots
 import com.memolight.protocol.BackupSession
@@ -115,10 +117,21 @@ internal data class BackupUiState(
     val canAddDevice: Boolean
         get() = connectedCount < MAX_PAIRED_DEVICES &&
             (connection == ConnectionPhase.READY || connection == ConnectionPhase.DISCONNECTED)
-    val canRetry: Boolean
-        get() = connection == ConnectionPhase.READY && selectionCount > 0 && !sending && !receiving && incoming == null
     val canStart: Boolean
-        get() = canRetry && devices.any { it.connected && it.selected }
+        get() {
+            val targets = devices.filter { it.connected && it.selected }
+            return connection == ConnectionPhase.READY && selectionCount > 0 && !sending &&
+                targets.isNotEmpty() && targets.all { isIdle(it) }
+        }
+
+    fun canRetry(id: Int): Boolean = selectionCount > 0 && devices.any {
+        it.id == id && isIdle(it) && it.outgoing != null
+    }
+
+    fun canReviewIncoming(id: Int): Boolean = incoming == null && devices.any { it.id == id && isIdle(it) }
+
+    private fun isIdle(device: PairedDevice): Boolean =
+        device.connected && !device.receiving && device.outgoing?.running != true && incoming?.peerId != device.id
 
     val withdrawInvitationOnBackground: Boolean
         get() = when (connection) {
@@ -141,7 +154,10 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     val state = mutableState.asStateFlow()
     // Pairing drafts stay in memory across Activity recreation.
     var manualPairingCode by mutableStateOf("")
-    var relayAccessKey by mutableStateOf("")
+    var tailnetDraft by mutableStateOf(TailnetSettingsDraft())
+        private set
+    var relayDraft by mutableStateOf(RelaySettingsDraft())
+        private set
     var pendingHostPermission: HostRequest? = null
     private var selection: List<Uri> = emptyList()
     private var pendingExport: LibraryPhoto? = null
@@ -155,13 +171,9 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         var incomingSlot: Closeable? = null
         var outgoingAttempt: Any? = null
         var outgoingJob: Job? = null
-        var outgoingSlot: Closeable? = null
-
         fun cancelOutgoing() {
             outgoingJob?.cancel()
             outgoingJob = null
-            outgoingSlot?.close()
-            outgoingSlot = null
         }
 
         fun releaseIncoming() {
@@ -179,18 +191,108 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     private var active: Job? = null
     private var hosting: AndroidInvitationHost? = null
     private var consent: Consent? = null
-    private var incomingPeer: Peer? = null
     private val libraryRetries = MutableStateFlow(0L)
     private var loadedLibraryRevision: Long? = null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { mutableHostSettings.value = hostSettingsStore.load() }
+        viewModelScope.launch(Dispatchers.IO) { files.reclaimIdleStaging() }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { hostSettingsStore.load() }
+            tailnetDraft = TailnetSettingsDraft(saved.tailnetAddress)
+            relayDraft = RelaySettingsDraft(saved.relayHost, saved.relayPort.toString())
+            mutableHostSettings.value = saved
+        }
     }
 
     fun clearPairingDrafts() {
         manualPairingCode = ""
-        relayAccessKey = ""
         pendingHostPermission = null
+    }
+
+    fun clearPairingMessage() = mutableState.update { it.copy(message = null) }
+
+    fun editTailnet(address: String) {
+        if (!tailnetDraft.saving && address.length <= 64) tailnetDraft = TailnetSettingsDraft(address)
+    }
+
+    fun editRelay(host: String = relayDraft.host, port: String = relayDraft.port, key: String = relayDraft.accessKey) {
+        if (!relayDraft.saving && host.length <= 253 && port.length <= 5 && port.all { it in '0'..'9' } && key.length <= 64) {
+            relayDraft = RelaySettingsDraft(host, port, key)
+        }
+    }
+
+    fun discardTailnet() = editTailnet(hostSettings.value?.tailnetAddress.orEmpty())
+
+    fun discardRelay() {
+        val saved = hostSettings.value ?: return
+        editRelay(saved.relayHost, saved.relayPort.toString(), "")
+    }
+
+    fun saveTailnet() {
+        val draft = tailnetDraft
+        if (draft.saving) return
+        val address = draft.address.trim()
+        if (address.isNotEmpty()) {
+            try { LanInvitation.tailnetAddress(address) } catch (_: PairingException) {
+                tailnetDraft = draft.copy(message = "请输入本机的 Tailscale IPv4 或 IPv6 地址。")
+                return
+            }
+        }
+        tailnetDraft = draft.copy(saving = true, message = null)
+        viewModelScope.launch {
+            tailnetDraft = if (persistSettings { hostSettingsStore.saveTailnet(address) }) {
+                mutableHostSettings.update { it?.copy(tailnetAddress = address) }
+                TailnetSettingsDraft(address, message = "已保存 Tailscale 设置。")
+            } else draft.copy(message = "无法保存 Tailscale 设置，请重试。")
+        }
+    }
+
+    fun saveRelay() {
+        val draft = relayDraft
+        val saved = hostSettings.value ?: return
+        if (draft.saving) return
+        val port = draft.portNumber
+        val host = try { LanInvitation.relayHost(draft.host) } catch (_: PairingException) {
+            relayDraft = draft.copy(message = "请输入有效的中继服务器地址。")
+            return
+        }
+        if (port == null) {
+            relayDraft = draft.copy(message = "请输入 1 到 65535 之间的 TLS 端口。")
+            return
+        }
+        // Previously saved hosts may use brackets or a trailing dot. Keep their credential
+        // binding if the user is still editing the same endpoint.
+        val sameEndpoint = saved.hasRelayKey(draft.host, port) || saved.hasRelayKey(host, port)
+        if (draft.accessKey.isEmpty() && sameEndpoint) {
+            relayDraft = RelaySettingsDraft(saved.relayHost, saved.relayPort.toString(), message = "已保存公网中继设置。")
+            return
+        }
+        if (!AndroidInvitationHost.RELAY_KEY.matches(draft.accessKey)) {
+            relayDraft = draft.copy(message = "请输入此中继服务器的 64 位十六进制访问密钥。")
+            return
+        }
+        relayDraft = draft.copy(saving = true, message = null)
+        viewModelScope.launch {
+            relayDraft = if (persistSettings { hostSettingsStore.saveRelay(host, port, draft.accessKey) }) {
+                mutableHostSettings.update { it?.copy(relayHost = host, relayPort = port, relayKeySaved = true) }
+                RelaySettingsDraft(host, port.toString(), message = "已保存公网中继设置。")
+            } else draft.copy(message = "无法保存公网中继设置，请重试。")
+        }
+    }
+
+    private suspend fun persistSettings(save: () -> Unit): Boolean = withContext(Dispatchers.IO) {
+        try {
+            save()
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: GeneralSecurityException) {
+            false
+        } catch (_: ProviderException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     fun addDevice(replacing: Int? = null) {
@@ -210,9 +312,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         active = viewModelScope.launch {
             var accepted: HostedPairing? = null
             try {
-                val published = withContext(Dispatchers.IO) {
-                    invitation.start(viewModelScope).also { mutableHostSettings.value = hostSettingsStore.load() }
-                }
+                val published = withContext(Dispatchers.IO) { invitation.start(viewModelScope) }
                 ensureActive()
                 mutableState.update { it.copy(connection = ConnectionPhase.WAITING_FOR_DEVICE, invitation = published) }
                 withContext(Dispatchers.IO) { accepted = invitation.accept() }
@@ -227,7 +327,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             } catch (_: IOException) {
                 if (hosting === invitation) cancelPairing(invitationFailure(request.channel))
             } catch (_: GeneralSecurityException) {
-                if (hosting === invitation) cancelPairing("无法使用本机保存的设备身份或凭证。请重新输入中继访问密钥，或重试配对。")
+                if (hosting === invitation) cancelPairing("无法使用本机保存的设备身份或凭证。请检查设置后重试配对。")
             } catch (_: ProviderException) {
                 if (hosting === invitation) cancelPairing("无法使用本机安全存储，请重试配对。")
             } catch (_: SecurityException) {
@@ -318,7 +418,6 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun connect(code: String) {
         if (state.value.connection != ConnectionPhase.DISCONNECTED) return
-        manualPairingCode = ""
         val invitation = try { LanInvitation.parse(code) } catch (error: PairingException) {
             show(error.failure.message)
             return
@@ -386,7 +485,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                         viewModelScope.launch {
                             val peer = peers[id]?.takeIf { it.connection === current } ?: return@launch
                             updatePeer(id) { it.copy(incomingProgress = progress, receiving = !finished) }
-                            if (finished) releaseIncoming(peer)
+                            if (finished) peer.releaseIncoming()
                         }
                     },
                     onDisconnected = {
@@ -399,6 +498,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                 connection = null
                 hosting = null
                 active = null
+                clearPairingDrafts()
                 mutableState.update { state ->
                     val devices = if (pairing.replacingDevice == null) state.devices + PairedDevice(id, channel)
                     else state.devices.map { if (it.id == id) it.copy(channel = channel, connected = true, selected = true) else it }
@@ -420,21 +520,17 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     private suspend fun askToReceive(id: Int, current: LanConnection, count: Int): ReceiveDecision =
         withContext(Dispatchers.Main) {
             val peer = peers[id]?.takeIf { it.connection === current } ?: return@withContext ReceiveDecision.DECLINE
-            if (incomingPeer != null || state.value.devices.any { it.outgoing == OutgoingPhase.QUEUED }) {
-                return@withContext ReceiveDecision.BUSY
-            }
+            if (!state.value.canReviewIncoming(id)) return@withContext ReceiveDecision.BUSY
             peer.incomingSlot = transferSlots.tryReserve(peer.channel) ?: return@withContext ReceiveDecision.BUSY
-            incomingPeer = peer
             val request = Consent(IncomingOffer(id, count))
             consent = request
-            updatePeer(id) { it.copy(incomingProgress = null, incomingInterrupted = false, incomingRejected = false) }
             mutableState.update { it.copy(incoming = request.offer) }
             var accepted = false
             try {
                 accepted = request.decision.await()
                 if (accepted) ReceiveDecision.ACCEPT else ReceiveDecision.DECLINE
             } finally {
-                if (!accepted) releaseIncoming(peer)
+                if (!accepted) peer.releaseIncoming()
                 if (consent === request) {
                     consent = null
                     mutableState.update { it.copy(incoming = null) }
@@ -442,21 +538,18 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             }
         }
 
-    private fun releaseIncoming(peer: Peer) {
-        peer.releaseIncoming()
-        if (incomingPeer === peer) incomingPeer = null
-    }
-
-    fun decide(accepted: Boolean) {
-        val current = consent ?: return
+    fun decide(offer: IncomingOffer, accepted: Boolean) {
+        val current = consent?.takeIf { it.offer === offer } ?: return
         consent = null
-        mutableState.update { it.copy(incoming = null) }
-        updatePeer(current.offer.peerId) {
-            it.copy(
-                receiving = accepted,
-                incomingProgress = if (accepted) BatchProgress(current.offer.count) else null,
-                incomingRejected = !accepted,
-            )
+        mutableState.update { state ->
+            state.copy(incoming = null, devices = state.devices.map { device ->
+                if (device.id != offer.peerId) device else device.copy(
+                    receiving = accepted,
+                    incomingProgress = if (accepted) BatchProgress(offer.count) else device.incomingProgress,
+                    incomingInterrupted = !accepted && device.incomingInterrupted,
+                    incomingRejected = !accepted,
+                )
+            })
         }
         current.decision.complete(accepted)
     }
@@ -482,7 +575,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun retry(id: Int) {
         val peer = peers[id] ?: return
-        if (state.value.canRetry && peer.outgoingAttempt == null) sendTo(listOf(peer))
+        if (state.value.canRetry(id) && peer.outgoingAttempt == null) sendTo(listOf(peer))
     }
 
     private fun sendTo(targets: List<Peer>) {
@@ -505,26 +598,13 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             val prepare = { index: Int, checkActive: () -> Unit ->
                 files.prepare(application.contentResolver, selected[index], checkActive)
             }
-            val batchContext = coroutineContext
-            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(selected.size, targets.size) { index ->
-                prepare(index, batchContext::ensureActive)
-            } else null
-            try {
-                supervisorScope {
-                    targets.forEach { peer ->
-                        val reader = snapshots?.reader()
-                        val worker = launch(start = CoroutineStart.UNDISPATCHED) {
-                            try {
-                                sendToPeer(peer, attempt, selected.size, reader?.let { it::acquire } ?: prepare)
-                            } finally {
-                                if (reader != null) withContext(NonCancellable + Dispatchers.IO) { reader.close() }
-                            }
-                        }
-                        peer.outgoingJob = worker
+            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(selected.size, prepare) else null
+            supervisorScope {
+                targets.forEach { peer ->
+                    peer.outgoingJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                        sendToPeer(peer, attempt, selected.size, snapshots?.let { it::acquire } ?: prepare)
                     }
                 }
-            } finally {
-                if (snapshots != null) withContext(NonCancellable + Dispatchers.IO) { snapshots.close() }
             }
         }
     }
@@ -533,7 +613,6 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         val slot = transferSlots.reserve(peer.channel)
         try {
             if (!isCurrentAttempt(peer, attempt)) return
-            peer.outgoingSlot = slot
             updatePeer(peer.id) { it.copy(outgoing = OutgoingPhase.WAITING) }
             val result = peer.session.send(count, prepare) { progress ->
                 viewModelScope.launch {
@@ -556,7 +635,6 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         } catch (_: Exception) {
             if (isCurrentAttempt(peer, attempt)) disconnectPeer(peer.id)
         } finally {
-            if (peer.outgoingSlot === slot) peer.outgoingSlot = null
             slot.close()
         }
     }
@@ -581,7 +659,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                         connected = false,
                         selected = false,
                         outgoing = if (device.outgoing?.running == true) OutgoingPhase.INTERRUPTED else device.outgoing,
-                        incomingInterrupted = device.receiving,
+                        incomingInterrupted = device.incomingInterrupted || device.receiving,
                         receiving = false,
                     )
                 },
@@ -594,13 +672,13 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                     peer.bluetoothHost?.close()
                 }
             } finally {
-                releaseIncoming(peer)
+                peer.releaseIncoming()
             }
         }
     }
 
     fun cancelPairing(message: String? = null) {
-        clearPairingDrafts()
+        if (message == null) clearPairingDrafts()
         val closing = connection
         connection = null
         val closingHost = hosting

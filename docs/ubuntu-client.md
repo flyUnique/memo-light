@@ -36,7 +36,7 @@ scripts/package-ubuntu.sh
 sudo apt install ./dist/memolight_0.1.0_amd64.deb
 ```
 
-安装包携带 Java 运行时和离线图文指南。安装后可从应用菜单启动 Memolight，也可运行 `/opt/memolight/bin/Memolight`，打开的窗口标题为「光影拾记」。文件夹选择优先使用 Zenity，文件管理器通过系统默认关联打开。可按设备补充系统能力。
+安装包携带 Java 运行时和离线图文指南，并声明 HEIC 缩略图的解码依赖。安装后可从应用菜单启动 Memolight，也可运行 `/opt/memolight/bin/Memolight`，打开的窗口标题为「光影拾记」。文件夹选择优先使用 Zenity，文件管理器通过系统默认关联打开。可按设备补充系统能力。
 
 | 用途 | Ubuntu 软件包 |
 | --- | --- |
@@ -44,6 +44,7 @@ sudo apt install ./dist/memolight_0.1.0_amd64.deb
 | NFC 读写 | `pcscd`、`libpcsclite1` 和读卡器所需驱动 |
 | 文件管理器、目录选择和中文字体 | `xdg-utils`、`zenity`、`fonts-noto-cjk` |
 | GNOME 深浅色与文字缩放 | `gsettings-desktop-schemas` |
+| HEIC 图库缩略图 | `heif-thumbnailer` 和 `libheif-plugin-libde265` |
 
 ## 验证
 

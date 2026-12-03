@@ -16,7 +16,10 @@ const NOT_FOUND = 13900002
 const ALREADY_EXISTS = 13900015
 const FORMAT_MARKER = '1\n'
 const MAX_PHOTO_SELECTION = 500
+const RECOVERY_AGE_SECONDS = 24 * 60 * 60
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/
+const STAGE_FILES = new Set<string>(['payload', 'marker', 'metadata.json', 'photo.jpg', 'photo.png', 'photo.heic'])
+const activeStages = new Set<string>()
 const PRIVATE_READ = fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW | fileIo.OpenMode.NONBLOCK
 const PRIVATE_WRITE = fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.NOFOLLOW
 
@@ -81,17 +84,44 @@ async function closeFile(file: fileIo.File | undefined): Promise<void> {
   }
 }
 
+async function createStage(template: string): Promise<string> {
+  const stage = await fileIo.mkdtemp(template)
+  activeStages.add(stage)
+  return stage
+}
+
 async function removeStage(path: string): Promise<void> {
   try {
     for (const name of await fileIo.listFile(path)) {
-      if (name === 'payload' || name === 'marker' || name === 'metadata.json' || name === 'photo.jpg'
-        || name === 'photo.png' || name === 'photo.heic') {
+      if (STAGE_FILES.has(name)) {
         await fileIo.unlink(path + '/' + name)
       }
     }
     await fileIo.rmdir(path)
   } catch {
     // A committed stage was renamed out of this path; other cleanup errors leave only private staging data.
+  } finally {
+    activeStages.delete(path)
+  }
+}
+
+async function recoverStages(root: string, pattern: RegExp): Promise<void> {
+  const cutoff = Date.now() / 1000 - RECOVERY_AGE_SECONDS
+  for (const name of await fileIo.listFile(root)) {
+    if (!pattern.test(name)) continue
+    const path = root + '/' + name
+    if (activeStages.has(path)) continue
+    const directory = await status(path)
+    if (directory === undefined || !directory.isDirectory() || directory.mtime >= cutoff) continue
+    let idle = true
+    for (const file of await fileIo.listFile(path)) {
+      const info = await status(path + '/' + file)
+      if (!STAGE_FILES.has(file) || info === undefined || !info.isFile() || info.mtime >= cutoff) {
+        idle = false
+        break
+      }
+    }
+    if (idle && !activeStages.has(path)) await removeStage(path)
   }
 }
 
@@ -373,7 +403,9 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
   private root: string
   private cache: string
   private initialization: Promise<void> | undefined
+  private originalRecovery: Promise<void> | undefined
   private inventory: LibraryPhoto[] | undefined
+  private inventoryRead: Promise<void> | undefined
   private inventoryEpoch: number = 0
 
   constructor(filesDir: string, cacheDir: string) {
@@ -382,9 +414,14 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
   }
 
   async prepare(uri: string, cancelled: () => boolean = () => false): Promise<PreparedPhoto> {
+    if (this.originalRecovery === undefined) {
+      this.originalRecovery = recoverStages(this.cache, /^\.original-[A-Za-z0-9]{6}$/).catch(() => {})
+    }
+    await this.originalRecovery
+    if (cancelled()) throw new PhotoError('sourceUnavailable')
     let stage: string
     try {
-      stage = await fileIo.mkdtemp(this.cache + '/.original-XXXXXX')
+      stage = await createStage(this.cache + '/.original-XXXXXX')
     } catch {
       throw new PhotoError('storage')
     }
@@ -475,7 +512,7 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
     let stage: string | undefined
     let file: fileIo.File | undefined
     try {
-      stage = await fileIo.mkdtemp(this.root + '/.pending-XXXXXX')
+      stage = await createStage(this.root + '/.pending-XXXXXX')
       file = await fileIo.open(stage + '/payload', PRIVATE_WRITE)
       return new StagedIncomingPhoto(photo, stage, file,
         (directory: string, descriptor: PhotoDescriptor): Promise<boolean> => this.finishStagedPhoto(directory, descriptor))
@@ -493,10 +530,19 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
 
   async list(): Promise<LibraryPhoto[]> {
     await this.ensureReady()
-    if (this.inventory !== undefined) {
-      return this.inventory
+    while (this.inventory === undefined) {
+      if (this.inventoryRead === undefined) {
+        const epoch = this.inventoryEpoch
+        this.inventoryRead = this.scanInventory().then((records: LibraryPhoto[]) => {
+          if (this.inventoryEpoch === epoch) this.inventory = records
+        }).finally(() => { this.inventoryRead = undefined })
+      }
+      await this.inventoryRead
     }
-    const epoch = this.inventoryEpoch
+    return this.inventory
+  }
+
+  private async scanInventory(): Promise<LibraryPhoto[]> {
     const records: LibraryPhoto[] = []
     for (const id of await fileIo.listFile(this.root)) {
       if (!DIGEST_PATTERN.test(id)) {
@@ -517,10 +563,6 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
       }
     }
     records.sort((a: LibraryPhoto, b: LibraryPhoto): number => a.displayName.localeCompare(b.displayName))
-    if (this.inventoryEpoch !== epoch) {
-      return await this.list()
-    }
-    this.inventory = records
     return records
   }
 
@@ -622,7 +664,7 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
       }
       const marker = this.root + '/.memolight-format'
       if (await status(marker) === undefined) {
-        const stage = await fileIo.mkdtemp(this.root + '/.pending-XXXXXX')
+        const stage = await createStage(this.root + '/.pending-XXXXXX')
         try {
           await writeDurably(stage + '/marker', encode(FORMAT_MARKER))
           await this.publishIfAbsent(stage + '/marker', marker)
@@ -633,6 +675,7 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
       if (await readMetadata(marker, FORMAT_MARKER.length) !== FORMAT_MARKER) {
         throw new PhotoError('incompatibleLibrary')
       }
+      await recoverStages(this.root, /^\.pending-[A-Za-z0-9]{6}$/).catch(() => {})
     } catch (error) {
       if (error instanceof PhotoError) {
         throw new PhotoError('incompatibleLibrary')

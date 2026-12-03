@@ -75,6 +75,7 @@ struct WorkspaceSettingsView: View {
             }
             profileActions(for: .tailscale)
         }
+        .disabled(model.isChangingSettings(for: .tailscale))
         .backupPanel()
     }
 
@@ -102,6 +103,7 @@ struct WorkspaceSettingsView: View {
             }
             profileActions(for: .relay)
         }
+        .disabled(model.isChangingSettings(for: .relay))
         .backupPanel()
     }
 
@@ -120,11 +122,11 @@ struct WorkspaceSettingsView: View {
         let feedback = validation ?? model.settingsFeedback(for: channel)
         let identifier = channel.rawValue.capitalized
         return HStack(spacing: 12) {
-            Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { model.saveSettings(for: channel) }
+            Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { Task { await model.saveSettings(for: channel) } }
                 .backupPrimaryAction()
                 .disabled(!changed || validation != nil)
                 .accessibilityIdentifier("save" + identifier)
-            Button("放弃修改") { model.discardSettings(for: channel) }
+            Button("放弃修改") { Task { await model.discardSettings(for: channel) } }
                 .disabled(!changed)
                 .accessibilityLabel(channel == .tailscale ? "放弃 Tailscale 修改" : "放弃公网中继修改")
                 .accessibilityIdentifier("discard" + identifier)
@@ -165,7 +167,25 @@ struct WorkspaceSettingsView: View {
 #else
 import SwiftUI
 
-struct MobileConnectionSettings: View {
+struct WorkspaceSettingsView: View {
+    let model: BackupModel
+
+    var body: some View {
+        if model.isReady || model.activeChannel != nil {
+            Text("修改的参数从下一次生成配对码时生效。")
+                .font(.callout).foregroundStyle(BackupPalette.muted)
+        }
+        ForEach([PairingChannel.tailscale, .relay], id: \.self) { channel in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(channel.title).font(.headline).accessibilityAddTraits(.isHeader)
+                MobileConnectionSettings(model: model, channel: channel)
+            }
+            .backupPanel()
+        }
+    }
+}
+
+private struct MobileConnectionSettings: View {
     @Bindable var model: BackupModel
     let channel: PairingChannel
 
@@ -204,6 +224,7 @@ struct MobileConnectionSettings: View {
                 Text(message).foregroundStyle(validation == nil ? BackupPalette.ink : BackupPalette.warning)
             }
         }
+        .disabled(model.isChangingSettings(for: channel))
         .font(.callout)
         .textFieldStyle(.roundedBorder)
         .textInputAutocapitalization(.never)
@@ -211,10 +232,10 @@ struct MobileConnectionSettings: View {
     }
 
     @ViewBuilder private func actions(changed: Bool, valid: Bool) -> some View {
-        Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { model.saveSettings(for: channel) }
+        Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { Task { await model.saveSettings(for: channel) } }
             .backupPrimaryAction()
             .disabled(!changed || !valid)
-        Button("放弃修改") { model.discardSettings(for: channel) }
+        Button("放弃修改") { Task { await model.discardSettings(for: channel) } }
             .buttonStyle(.bordered)
             .disabled(!changed)
     }

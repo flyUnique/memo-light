@@ -1,11 +1,7 @@
 import SwiftUI
 
 enum WorkspaceSection: CaseIterable, Identifiable {
-    case work, library
-    #if os(macOS)
-    case settings
-    #endif
-    case guide
+    case work, library, settings, guide
 
     var id: Self { self }
 
@@ -13,10 +9,10 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         switch self {
         #if os(macOS)
         case .work: "工作台"
-        case .settings: "设置"
         #else
         case .work: "备份"
         #endif
+        case .settings: "设置"
         case .library: "备份库"
         case .guide: "使用指南"
         }
@@ -27,9 +23,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         case .work: "workspace"
         case .library: "library"
         case .guide: "userGuide"
-        #if os(macOS)
         case .settings: "settings"
-        #endif
         }
     }
 
@@ -38,9 +32,7 @@ enum WorkspaceSection: CaseIterable, Identifiable {
         case .work: "rectangle.grid.2x2"
         case .library: "photo.on.rectangle.angled"
         case .guide: "book"
-        #if os(macOS)
         case .settings: "gearshape"
-        #endif
         }
     }
 

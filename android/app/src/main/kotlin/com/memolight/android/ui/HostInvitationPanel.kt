@@ -15,17 +15,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,14 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.memolight.android.backup.BackupViewModel
-import com.memolight.android.pairing.AndroidInvitationHost
 import com.memolight.android.pairing.HostRequest
 import com.memolight.android.pairing.PairingHostSettings
 import com.memolight.android.pairing.PublishedInvitation
@@ -54,18 +50,14 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HostChannelPicker(
-    settings: PairingHostSettings,
+    settings: PairingHostSettings?,
+    message: String?,
     model: BackupViewModel,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     var channel by rememberSaveable { mutableStateOf(PairingChannel.LAN) }
-    var address by rememberSaveable { mutableStateOf(settings.tailnetAddress) }
-    var relayHost by rememberSaveable { mutableStateOf(settings.relayHost) }
-    var relayPort by rememberSaveable { mutableStateOf(settings.relayPort.toString()) }
-    val relayKey = model.relayAccessKey
-    val port = relayPort.toIntOrNull()?.takeIf { it in 1..65535 }
-    val savedRelayKey = settings.hasRelayKey(relayHost, port)
+    val request = (settings ?: PairingHostSettings()).request(channel)
     val permissions = remember { nearbyHostPermissions() }
     val allowed = { permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -88,64 +80,29 @@ internal fun HostChannelPicker(
             Text("创建配对邀请", style = MaterialTheme.typography.titleLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PairingChannel.entries.forEach { option ->
-                    FilterChip(selected = channel == option, onClick = { channel = option }, label = { Text(option.title) })
+                    FilterChip(
+                        selected = channel == option,
+                        onClick = {
+                            if (channel != option) model.clearPairingMessage()
+                            channel = option
+                        },
+                        label = { Text(option.title) },
+                    )
                 }
             }
             when (channel) {
                 PairingChannel.LAN -> Text("将两台设备接入同一网络，也可以使用本地热点。")
                 PairingChannel.BLUETOOTH -> Text("请在对方设备上查找附近设备。")
-                PairingChannel.TAILSCALE -> OutlinedTextField(
-                    value = address,
-                    onValueChange = { if (it.length <= 64) address = it },
-                    label = { Text("本机 Tailscale 地址") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                PairingChannel.RELAY -> {
-                    OutlinedTextField(
-                        value = relayHost,
-                        onValueChange = { if (it.length <= 253) relayHost = it },
-                        label = { Text("中继服务器") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = relayPort,
-                        onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) relayPort = it },
-                        label = { Text("端口") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = relayKey,
-                        onValueChange = { if (it.length <= 64) model.relayAccessKey = it },
-                        label = { Text("中继访问密钥") },
-                        supportingText = { Text(if (savedRelayKey) "此服务器已保存访问密钥。" else "请输入 64 位十六进制密钥。") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                PairingChannel.TAILSCALE -> Text(if (request != null) "本机地址 · ${request.tailnetAddress}"
+                    else "尚未配置 Tailscale 地址。请在设置中保存本机地址。")
+                PairingChannel.RELAY -> Text(if (request != null) "中继服务器 · ${request.relayHost} · ${request.relayPort}"
+                    else "尚未配置公网中继参数。请在设置中保存服务器和访问密钥。")
             }
-            val canPublish = when (channel) {
-                PairingChannel.TAILSCALE -> address.isNotBlank()
-                PairingChannel.RELAY -> relayHost.isNotBlank() && port != null &&
-                    (AndroidInvitationHost.RELAY_KEY.matches(relayKey) || (relayKey.isEmpty() && savedRelayKey))
-                else -> true
-            }
+            if (message != null) Text(message, color = MaterialTheme.colorScheme.error)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = canPublish, onClick = {
-                    val request = when (channel) {
-                        PairingChannel.TAILSCALE -> HostRequest(channel, tailnetAddress = address)
-                        PairingChannel.RELAY -> HostRequest(channel, relayHost = relayHost, relayPort = port ?: 443, relayKey = relayKey)
-                        else -> HostRequest(channel)
-                    }
-                    publish(request)
-                }) { Text(if (channel == PairingChannel.BLUETOOTH) "开始蓝牙配对" else "生成配对码") }
+                Button(enabled = request != null, onClick = { request?.let { publish(it) } }) {
+                    Text(if (channel == PairingChannel.BLUETOOTH) "开始蓝牙配对" else "生成配对码")
+                }
                 if (channel == PairingChannel.LAN) {
                     TextButton(onClick = { publish(HostRequest(channel, nearby = true)) }) { Text("开启附近配对") }
                 }
@@ -165,8 +122,15 @@ internal fun HostInvitationContent(invitation: PublishedInvitation, channel: Pai
     }
     val context = LocalContext.current
     var image by remember(invitation) { mutableStateOf<ImageBitmap?>(null) }
+    var remaining by remember(invitation) { mutableLongStateOf(invitation.secondsRemaining()) }
     var copied by remember(invitation) { mutableStateOf(false) }
     LaunchedEffect(invitation) { image = withContext(Dispatchers.Default) { pairingQr(code) } }
+    LaunchedEffect(invitation) {
+        while (remaining > 0) {
+            delay(250)
+            remaining = invitation.secondsRemaining()
+        }
+    }
     LaunchedEffect(copied) {
         if (copied) {
             delay(2500)
@@ -174,8 +138,11 @@ internal fun HostInvitationContent(invitation: PublishedInvitation, channel: Pai
         }
     }
     Text("在另一台设备上扫描或粘贴配对码，然后在两端确认配对。")
-    image?.let { Image(it, contentDescription = "本次邀请的二维码", modifier = Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)) }
-    TextButton(onClick = {
+    val remainingTime = "${remaining / 60}:${(remaining % 60).toString().padStart(2, '0')}"
+    Text(if (remaining > 0) "有效期 $remainingTime" else "配对码已失效，请重新生成。")
+    image?.takeIf { remaining > 0 }?.let { Image(it, contentDescription = "本次邀请的二维码", modifier = Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)) }
+    TextButton(enabled = remaining > 0, onClick = {
+        if (invitation.secondsRemaining() == 0L) return@TextButton
         val clip = ClipData.newPlainText("光影拾记配对码", code).apply {
             // The literal supports the same sensitive-clipboard flag with the API 29 minimum.
             description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }

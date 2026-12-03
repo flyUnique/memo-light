@@ -11,7 +11,7 @@ import { NearbyPublication, startBluetoothOffer, startLanOffer } from '../nearby
 import { Invitation, tailnetAddress } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
 import { HostInvitation, PairingConnection } from '../protocol/Pairing';
-import { ByteChannel, encodeUTF8 } from '../protocol/Wire';
+import { ByteChannel } from '../protocol/Wire';
 import { ChannelSettings } from './ChannelSettings';
 
 export type HostRoute = 'lan' | 'tailscale' | 'relay' | 'bluetooth';
@@ -107,7 +107,7 @@ export class ChannelHost {
         const offer = NearbyOffer.create(uuid, identity.fingerprint, expires, 0);
         this.gate.allowNearby(offer, sha256, false);
         details.label = '设备 ' + offer.displayId + ' · 局域网';
-        const publication = await startLanOffer(encodeUTF8(offer.encoded()).buffer as ArrayBuffer,
+        const publication = await startLanOffer(offer.encoded(),
           (_error: Error) => this.fail('附近配对已停止，请检查蓝牙后重试。'));
         this.keepPublication(publication);
       }
@@ -129,7 +129,7 @@ export class ChannelHost {
         const offer = NearbyOffer.create(uuid, identity.fingerprint, expires, psm);
         this.gate?.allowNearby(offer, sha256, true);
         details.label = '设备 ' + offer.displayId + ' · 蓝牙';
-        return encodeUTF8(offer.encoded()).buffer as ArrayBuffer;
+        return offer.encoded();
       }, (channel: ByteChannel) => {
         this.attach(channel, identity, expires, false).catch(() => {});
       }, (_error: Error) => this.fail('蓝牙配对已停止，请检查蓝牙后重试。'), () => this.stopped);

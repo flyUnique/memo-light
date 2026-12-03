@@ -58,6 +58,9 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     var creating by rememberSaveable { mutableStateOf(false) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    var manual by rememberSaveable { mutableStateOf(false) }
+    var permissionDenied by rememberSaveable { mutableStateOf(false) }
     val hostDraft = rememberSaveableStateHolder()
     if (state.connection == ConnectionPhase.DISCOVERING) return
     if (state.connection != ConnectionPhase.DISCONNECTED) {
@@ -104,21 +107,17 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
 
     if (creating) {
         val settings by model.hostSettings.collectAsStateWithLifecycle()
-        settings?.let {
-            hostDraft.SaveableStateProvider("host-channel") {
-                HostChannelPicker(it, model) {
-                    model.clearPairingDrafts()
-                    hostDraft.removeState("host-channel")
-                    creating = false
-                }
+        hostDraft.SaveableStateProvider("host-channel") {
+            HostChannelPicker(settings, state.message, model) {
+                model.clearPairingDrafts()
+                model.clearPairingMessage()
+                hostDraft.removeState("host-channel")
+                creating = false
             }
         }
         return
     }
     val context = LocalContext.current
-    var scanning by rememberSaveable { mutableStateOf(false) }
-    var manual by rememberSaveable { mutableStateOf(false) }
-    var permissionDenied by rememberSaveable { mutableStateOf(false) }
     val code = model.manualPairingCode
     val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         scanning = allowed
@@ -135,6 +134,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             TextButton(onClick = {
                 model.clearPairingDrafts()
                 creating = true

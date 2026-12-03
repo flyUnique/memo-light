@@ -35,18 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.memolight.desktop.storage.LibraryPhoto
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.attribute.FileTime
-import javax.imageio.ImageIO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+
+private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(2)
 
 internal class TailnetDraft(address: String) {
     var address by mutableStateOf(address)
@@ -154,7 +150,7 @@ internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thu
         items(state.photos, key = { it.file.toString() }) { photo ->
             CardBlock {
                 val thumbnail by produceState<ImageBitmap?>(null, photo.file, photo.byteCount) {
-                    value = withContext(Dispatchers.IO) { thumbnails.read(photo) }
+                    value = runInterruptible(thumbnailDispatcher) { thumbnails.read(photo) }
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
@@ -172,36 +168,3 @@ internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thu
         state.notice?.let { message -> item(span = { GridItemSpan(maxLineSpan) }) { Body(message) } }
     }
 }
-
-internal class LibraryThumbnails {
-    private data class Entry(val file: Path, val bytes: Long, val modified: FileTime)
-    private val recent = object : LinkedHashMap<Entry, ImageBitmap?>(48, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Entry, ImageBitmap?>): Boolean = size > 48
-    }
-
-    fun read(photo: LibraryPhoto): ImageBitmap? {
-        val modified = runCatching { Files.getLastModifiedTime(photo.file) }.getOrNull() ?: return null
-        val entry = Entry(photo.file, photo.byteCount, modified)
-        synchronized(recent) { if (recent.containsKey(entry)) return recent[entry] }
-        return thumbnail(photo).also { image -> synchronized(recent) { recent[entry] = image } }
-    }
-}
-
-private fun thumbnail(photo: LibraryPhoto): ImageBitmap? = runCatching {
-    ImageIO.createImageInputStream(photo.file.toFile())?.use { source ->
-        val readers = ImageIO.getImageReaders(source)
-        if (!readers.hasNext()) return null
-        val reader = readers.next()
-        try {
-            reader.setInput(source, true, true)
-            val width = reader.getWidth(0)
-            val height = reader.getHeight(0)
-            if (width <= 0 || height <= 0) return null
-            val sample = (maxOf(width, height) / 384).coerceAtLeast(1)
-            val options = reader.defaultReadParam.apply { setSourceSubsampling(sample, sample, 0, 0) }
-            reader.read(0, options).toComposeImageBitmap()
-        } finally {
-            reader.dispose()
-        }
-    }
-}.getOrNull()

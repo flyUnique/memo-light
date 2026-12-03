@@ -1,6 +1,7 @@
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { access, ble, constant, socket } from '@kit.ConnectivityKit';
 import type { ByteChannel } from '../protocol/Wire';
+import { encodeUTF8 } from '../protocol/Wire';
 import { BufferedByteChannel } from '../network/BufferedByteChannel';
 import { advertisementHint, encodeHint, inspectPublicOffer, MAX_OFFER_BYTES,
   NEARBY_CHARACTERISTIC, NEARBY_SERVICE } from './NearbyData';
@@ -20,7 +21,7 @@ export interface NearbyDevice {
 }
 
 export interface NearbyPublication {
-  /** Stops advertising and listening. Delivered byte channels are owned by their consumer. */
+  /** Stops advertising and accepting. The native listener follows any delivered channel until it closes. */
   close(): void;
 }
 
@@ -379,6 +380,7 @@ class Publication implements NearbyPublication {
   private gatt?: ble.GattServer;
   private advertising?: number;
   private server?: number;
+  private clientOpen = false;
   private closed = false;
   private payload?: ArrayBuffer;
   private timer?: number;
@@ -387,12 +389,13 @@ class Publication implements NearbyPublication {
     this.onFailure = onFailure;
   }
 
-  async start(payload: ArrayBuffer, psm: number): Promise<void> {
+  async start(offer: string, psm: number): Promise<void> {
+    const payload = encodeUTF8(offer).slice().buffer as ArrayBuffer;
     const parsed = inspectPublicOffer(payload);
     if (parsed === undefined || parsed.psm !== psm || parsed.expiresAt * 1000 <= Date.now()) {
       throw new Error('本次附近配对邀请无效，请重新创建。');
     }
-    this.payload = payload.slice(0);
+    this.payload = payload;
     try {
       access.on('stateChange', this.onState);
       ble.on('advertisingStateChange', this.onAdvertising);
@@ -446,11 +449,17 @@ class Publication implements NearbyPublication {
             : new Error('无法接受蓝牙连接，请重新配对。'));
           return;
         }
+        this.clientOpen = true;
         let channel: ByteChannel | undefined;
         try {
-          channel = socketChannel(client, () => this.accept(onClient));
+          channel = socketChannel(client, () => {
+            this.clientOpen = false;
+            if (this.closed) this.closeListener();
+            else this.accept(onClient);
+          });
           onClient(channel);
         } catch (_) {
+          if (channel === undefined) this.clientOpen = false;
           this.fail(new Error('无法建立蓝牙数据连接，请重新配对。'));
           channel?.close();
         }
@@ -474,8 +483,14 @@ class Publication implements NearbyPublication {
     try { this.gatt?.off('characteristicRead', this.onRead); } catch (_) { /* Already detached. */ }
     try { this.gatt?.close(); } catch (_) { /* Already closed. */ }
     this.gatt = undefined;
-    if (this.server !== undefined) closeServer(this.server);
+    // Closing the system listener also disconnects its accepted socket.
+    if (!this.clientOpen) this.closeListener();
+  }
+
+  private closeListener(): void {
+    const server = this.server;
     this.server = undefined;
+    if (server !== undefined) closeServer(server);
   }
 
   private fail(error: Error): void {
@@ -508,15 +523,15 @@ class Publication implements NearbyPublication {
   };
 }
 
-export async function startLanOffer(payload: ArrayBuffer, onFailure: (error: Error) => void = NO_FAILURE):
+export async function startLanOffer(offer: string, onFailure: (error: Error) => void = NO_FAILURE):
   Promise<NearbyPublication> {
   requireRadio();
   const publication = new Publication(onFailure);
-  await publication.start(payload, 0);
+  await publication.start(offer, 0);
   return publication;
 }
 
-export async function startBluetoothOffer(makePayload: (psm: number) => ArrayBuffer,
+export async function startBluetoothOffer(makeOffer: (psm: number) => string,
   onClient: (channel: ByteChannel) => void, onFailure: (error: Error) => void,
   cancelled: () => boolean = () => false): Promise<NearbyPublication> {
   if (!bluetoothTransportAvailable()) throw new Error('此系统版本不支持蓝牙数据传输，请使用局域网配对。');
@@ -533,7 +548,7 @@ export async function startBluetoothOffer(makePayload: (psm: number) => ArrayBuf
     if (cancelled()) throw new Error('已取消蓝牙配对。');
     const psm: number = leSocket.getL2capPsm(server);
     if (!Number.isInteger(psm) || psm < 1 || psm > 255) throw new Error('无法分配蓝牙端口，请重试。');
-    await publication.start(makePayload(psm), psm);
+    await publication.start(makeOffer(psm), psm);
     if (cancelled()) throw new Error('已取消蓝牙配对。');
     publication.accept(onClient);
     return publication;

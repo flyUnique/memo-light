@@ -24,6 +24,7 @@
 | `desktop/.../pairing/` | JmDNS 发现与发布、桌面证书、配对生命周期。按邀请指定渠道建立连接。 |
 | `desktop/.../storage/` | SQLite 中的分渠道设置、DPAPI、本地原件快照、JPEG／PNG／HEIC 验证及 v1 文件库。 |
 | `desktop/.../nearby/` 与 `desktop/native/windows/NearbyBridge/` | NFC PC/SC 读写、WinRT BLE 发布与扫描、GATT 流和辅助进程回收。 |
+| 备份库 HEIC 缩略图 | 使用 Windows 的 HEIF 图像扩展与本机解码能力。系统缺少对应解码器时按文件类型显示占位，也可直接打开原件。 [微软 HEIF 解码说明](https://learn.microsoft.com/en-us/windows/win32/wic/heif-codec) |
 
 接收端先逐批确认，数据按限长块读写。每张原件校验长度、SHA-256 和格式后，在同一卷的最终位置排他发布，之后才回执。相同文件字节只保存一次，损坏的既有副本保留并报告错误。发送端使用可取消的本地快照，源文件和已完成副本保留。操作读写和网络握手在后台运行。
 

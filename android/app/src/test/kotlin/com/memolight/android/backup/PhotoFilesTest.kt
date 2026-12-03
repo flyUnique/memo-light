@@ -45,6 +45,41 @@ class PhotoFilesTest {
     }
 
     @Test
+    fun startupSweepRemovesOnlyOldRecognizedStagesAndNeverFollowsSymlinks() = withLibrary { files, library ->
+        val cache = checkNotNull(library.parentFile)
+        val now = System.currentTimeMillis()
+        val old = now - 48 * 60 * 60 * 1000L
+        val oldSend = cache.resolve("original-123.part").apply {
+            writeBytes(bytes)
+            check(setLastModified(old))
+        }
+        val freshSend = cache.resolve("original-456.part").apply { writeBytes(bytes) }
+        val committed = library.resolve(hash).apply {
+            check(mkdirs())
+            resolve("photo.jpg").writeBytes(bytes)
+        }
+        val freshStage = library.resolve(".pending-456").apply { check(mkdir()) }
+        val oldStage = library.resolve(".pending-123").apply {
+            check(mkdir())
+            Files.createSymbolicLink(resolve("link").toPath(), committed.toPath())
+            check(setLastModified(old))
+        }
+        val unknown = library.resolve(".pending-manual").apply {
+            check(mkdir())
+            check(setLastModified(old))
+        }
+
+        files.reclaimIdleStaging(now)
+
+        assertFalse(oldSend.exists())
+        assertFalse(oldStage.exists())
+        assertTrue(freshSend.exists())
+        assertTrue(freshStage.exists())
+        assertTrue(unknown.exists())
+        assertContentEquals(bytes, committed.resolve("photo.jpg").readBytes())
+    }
+
+    @Test
     fun reusesDisplayInventoryUntilAnotherReceiverPublishesAnOriginal() = withLibrary { files, library ->
         assertTrue(files.list().isEmpty())
         assertTrue(files.store(descriptor) { it.write(bytes) })

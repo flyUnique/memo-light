@@ -7,7 +7,8 @@ struct PhotoSelectionView: View {
     @Environment(\.dismiss) private var dismiss
     let assets: PHFetchResult<PHAsset>
     @Binding var selected: IndexSet
-    let onSelect: ([SourceItemID]) -> Void
+    let viewIncoming: (() -> Void)?
+    let onSelect: ([SourceItemID]) -> Bool
     @State private var isConfirming = false
 
     var body: some View {
@@ -21,6 +22,13 @@ struct PhotoSelectionView: View {
                 } else {
                     photoGrid
                         .safeAreaInset(edge: .bottom, spacing: 0) { selectionFooter }
+                }
+            }
+            .safeAreaInset(edge: .top) {
+                if let viewIncoming {
+                    Button("查看接收请求", action: viewIncoming)
+                        .backupPrimaryAction()
+                        .padding(8)
                 }
             }
             .background(BackupPalette.canvas)
@@ -50,7 +58,10 @@ struct PhotoSelectionView: View {
             do {
                 let items = try await IOSPhotoSource.itemIDs(in: assets, at: selected)
                 guard !Task.isCancelled, isConfirming else { return }
-                onSelect(items)
+                guard onSelect(items) else {
+                    isConfirming = false
+                    return
+                }
                 dismiss()
             } catch {
                 // A cancelled sheet never replaces the previously confirmed selection.
@@ -91,7 +102,7 @@ struct PhotoSelectionView: View {
             }
             .controlSize(.large)
             .backupPrimaryAction()
-            .disabled(selected.isEmpty || isConfirming)
+            .disabled(selected.isEmpty || isConfirming || viewIncoming != nil)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
         }

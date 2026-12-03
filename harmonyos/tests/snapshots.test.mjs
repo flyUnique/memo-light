@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { BatchSnapshots } from '../entry/src/main/ets/backup/BatchSnapshots.ts';
 
@@ -41,7 +44,7 @@ test('a batch prepares once, opens separate readers, and releases the last retai
   assert.equal(disposals, 1);
 });
 
-test('shared preparation follows connected recipients still interested in the batch', async () => {
+test('shared preparation follows connected recipients borrowing the same photo', async () => {
   const connected = new Set([1, 2]);
   const preparing = Promise.withResolvers();
   const resume = Promise.withResolvers();
@@ -60,9 +63,11 @@ test('shared preparation follows connected recipients still interested in the ba
     const cancelled = await preparing.promise;
     assert.equal(cancelled(), false);
     connected.delete(1);
-    assert.equal(cancelled(), false);
-    await snapshots.withdraw(2);
     assert.equal(cancelled(), true);
+    const other = snapshots.borrow(0, 2);
+    assert.equal(cancelled(), false);
+    resume.resolve();
+    await (await other).dispose();
   } finally {
     resume.resolve();
     await (await pending).dispose();
@@ -70,4 +75,81 @@ test('shared preparation follows connected recipients still interested in the ba
     await snapshots.withdraw(2);
   }
   assert.equal(disposed, 1);
+});
+
+test('slow and queued recipients retain only photos with a live lease', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'memolight-snapshots-'));
+  const bytes = Buffer.alloc(1024 * 1024, 1);
+  let copies = 0;
+  const prepared = [];
+  const snapshots = new BatchSnapshots([1, 2, 3], async (index) => {
+    prepared.push(index);
+    const path = join(directory, `${index}-${++copies}`);
+    await writeFile(path, bytes);
+    return {
+      descriptor: { byteCount: bytes.length, digest: 'sample', displayName: 'sample.png' },
+      open: async () => { throw new Error('unused'); },
+      dispose: async () => { await rm(path); }
+    };
+  }, () => true);
+  const footprint = async () => {
+    const files = await readdir(directory);
+    return (await Promise.all(files.map(async file => (await stat(join(directory, file))).size)))
+      .reduce((total, size) => total + size, 0);
+  };
+  try {
+    const slow = await snapshots.borrow(0, 2);
+    let peak = 0;
+    for (let index = 0; index < 24; index++) {
+      const fast = await snapshots.borrow(index, 1);
+      peak = Math.max(peak, await footprint());
+      await fast.dispose();
+    }
+    assert.equal(peak, 2 * bytes.length);
+    assert.equal(await footprint(), bytes.length);
+    await slow.dispose();
+    assert.equal(await footprint(), 0);
+
+    const queued = await snapshots.borrow(0, 3);
+    assert.equal(prepared.filter(index => index === 0).length, 2);
+    await queued.dispose();
+    assert.equal(await footprint(), 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('disposal and withdrawal during an in-flight reader open leave bytes until that reader closes', async () => {
+  const opening = Promise.withResolvers();
+  let disposed = 0;
+  const snapshots = new BatchSnapshots([1], async () => ({
+    descriptor: { byteCount: 1, digest: 'sample', displayName: 'sample.png' },
+    open: () => opening.promise,
+    dispose: async () => { disposed++; }
+  }), () => true);
+  const photo = await snapshots.borrow(0, 1);
+  const reader = photo.open();
+  await snapshots.withdraw(1);
+  await photo.dispose();
+  assert.equal(disposed, 0);
+  opening.resolve({ read: async () => new Uint8Array([1]), close: async () => {} });
+  const opened = await reader;
+  assert.deepEqual(await opened.read(1), new Uint8Array([1]));
+  await opened.close();
+  await opened.close();
+  assert.equal(disposed, 1);
+});
+
+test('a queued recipient cannot send a different original after the first snapshot was released', async () => {
+  let digest = 'original';
+  let disposed = 0;
+  const snapshots = new BatchSnapshots([1, 2], async () => ({
+    descriptor: { byteCount: 1, digest, displayName: 'sample.png' },
+    open: async () => { throw new Error('unused'); },
+    dispose: async () => { disposed++; }
+  }), () => true);
+  await (await snapshots.borrow(0, 1)).dispose();
+  digest = 'different';
+  await assert.rejects(() => snapshots.borrow(0, 2), /Selected photo unavailable/);
+  assert.equal(disposed, 2);
 });

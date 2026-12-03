@@ -1,8 +1,19 @@
 package com.memolight.desktop
 
+import java.nio.file.Files
 import java.nio.file.Path
 
 internal data class DesktopPaths(val data: Path, val cache: Path)
+
+internal fun bundledTool(name: String, overrideVariable: String): Path? {
+    val installation = Path.of(System.getProperty("java.home")).parent
+    return listOfNotNull(
+        System.getenv(overrideVariable)?.let(Path::of),
+        System.getProperty("compose.application.resources.dir")?.let { Path.of(it, name) },
+        installation?.resolve("app/resources/$name"),
+        installation?.resolve("app/$name"),
+    ).firstOrNull { Files.isRegularFile(it) && Files.isReadable(it) }?.toAbsolutePath()
+}
 
 internal fun desktopPaths(
     system: String = System.getProperty("os.name"),

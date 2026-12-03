@@ -18,14 +18,7 @@ struct BackupLibraryView: View {
             if let message = model.libraryReadError {
                 VStack(alignment: .leading, spacing: 12) {
                     Label(message, systemImage: "exclamationmark.triangle")
-                    HStack(spacing: 8) {
-                        Button("重新读取") { Task { await model.refresh() } }
-                            .buttonStyle(.bordered)
-                            .disabled(model.isLoadingLibrary)
-                        if model.isLoadingLibrary {
-                            ProgressView().controlSize(.small).accessibilityLabel("正在读取备份库")
-                        }
-                    }
+
                 }
                 .backupPanel()
             }
@@ -51,6 +44,11 @@ struct BackupLibraryView: View {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                     ForEach(model.records) { record in photoTile(record) }
                 }
+            }
+            if model.folder != nil {
+                Button("重新读取") { Task { await model.refresh() } }
+                    .buttonStyle(.bordered)
+                    .disabled(model.isLoadingLibrary)
             }
             #if os(macOS)
             if let folder = model.folder { storageLocation(folder) }

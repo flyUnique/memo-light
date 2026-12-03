@@ -10,9 +10,12 @@ import { NearbyDiscovery, NearbyDevice, bluetoothTransportAvailable, connectBlue
   nearbyBluetoothAvailable } from '../nearby/NearbyBluetooth';
 import { Invitation } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
-import { PairingConnection, VerifiedPeer, joinInvitation, joinNearby } from '../protocol/Pairing';
-import { BackupSession, BatchProgress, ReceiveDecision } from '../protocol/Session';
-import { ByteChannel, ProtocolError } from '../protocol/Wire';
+import { PairingConnection, joinInvitation, joinNearby } from '../protocol/Pairing';
+import type { VerifiedPeer } from '../protocol/Pairing';
+import { BackupSession, BatchProgress } from '../protocol/Session';
+import type { ReceiveDecision } from '../protocol/Session';
+import { ProtocolError } from '../protocol/Wire';
+import type { ByteChannel } from '../protocol/Wire';
 import { HarmonyPhotoLibrary, LibraryPhoto, selectPhotos } from '../storage/PhotoStorage';
 import { BatchSnapshots } from './BatchSnapshots';
 import { ChannelSettings, SettingsStore } from './ChannelSettings';
@@ -30,6 +33,10 @@ export class RecipientView {
   status: string = '已连接';
   progress?: BatchProgress;
   canRetry: boolean = false;
+  outgoing: boolean = false;
+  receiving: boolean = false;
+  receiveStatus: string = '';
+  receiveProgress?: BatchProgress;
 
   constructor(id: number, route: string, connectionKey: number) {
     this.id = id;
@@ -56,8 +63,6 @@ export class WorkspaceView {
   incomingDevice?: number;
   incomingCount?: number;
   receiving: boolean = false;
-  receiveInterrupted: boolean = false;
-  receivedProgress?: BatchProgress;
   notice: string = '';
   library: LibraryPhoto[] = [];
   libraryNotice: string = '';
@@ -82,6 +87,12 @@ class Recipient {
   }
 }
 
+interface OutgoingJob {
+  target: Recipient;
+  count: number;
+  snapshots: BatchSnapshots;
+}
+
 export class BackupWorkspace {
   private readonly context: common.UIAbilityContext;
   private readonly changed: (state: WorkspaceView) => void;
@@ -103,9 +114,10 @@ export class BackupWorkspace {
   private pending?: PairingConnection;
   private pendingRoute: string = '局域网';
   private consent?: (decision: ReceiveDecision) => void;
-  private outgoingActive: number = 0;
-  private outgoingQueued: number = 0;
-  private bluetoothSending: boolean = false;
+  private readonly outgoingQueue: OutgoingJob[] = [];
+  private readonly outgoingActive = new Map<number, Recipient>();
+  private readonly receiving = new Map<number, Recipient>();
+  private readonly retrySelections = new Map<number, string[]>();
   private disposed: boolean = false;
   private libraryScan: number = 0;
   private picking: boolean = false;
@@ -139,13 +151,11 @@ export class BackupWorkspace {
     state.nearby = this.view.nearby.slice();
     state.finding = this.view.finding;
     state.replacing = this.view.replacing;
-    state.sending = this.view.sending;
+    state.sending = this.outgoingQueue.length > 0 || this.outgoingActive.size > 0;
     state.selectedPhotos = this.view.selectedPhotos;
     state.incomingDevice = this.view.incomingDevice;
     state.incomingCount = this.view.incomingCount;
-    state.receiving = this.view.receiving;
-    state.receiveInterrupted = this.view.receiveInterrupted;
-    state.receivedProgress = this.view.receivedProgress;
+    state.receiving = this.receiving.size > 0;
     state.notice = this.view.notice;
     state.library = this.view.library;
     state.libraryNotice = this.view.libraryNotice;
@@ -274,7 +284,7 @@ export class BackupWorkspace {
       this.confirm(connection, route);
     }, (message: string) => {
       if (this.generation === attempt) {
-        this.cancelPairing();
+        this.cancelPairing(true);
         this.showNotice(message);
       }
     });
@@ -422,21 +432,21 @@ export class BackupWorkspace {
   backgrounded(): void {
     if (this.discovery !== undefined || this.view.finding ||
       (this.hosting !== undefined && (this.hostedRoute === 'lan' || this.hostedRoute === 'bluetooth'))) {
-      this.cancelPairing();
+      this.cancelPairing(true);
     }
   }
 
-  async approve(): Promise<void> {
+  async approve(): Promise<boolean> {
     const pending = this.pending;
     if (pending === undefined || this.view.connecting) {
-      return;
+      return false;
     }
     this.view.connecting = true;
     this.showNotice('');
     try {
       await pending.approve();
       if (this.pending !== pending) {
-        return;
+        return false;
       }
       const id = this.view.replacing ?? this.nextDevice++;
       const device = new RecipientView(id, this.pendingRoute, this.generation);
@@ -444,6 +454,8 @@ export class BackupWorkspace {
       if (old !== undefined) {
         device.progress = old.progress;
         device.canRetry = old.canRetry;
+        device.receiveStatus = old.receiveStatus;
+        device.receiveProgress = old.receiveProgress;
         if (old.canRetry) {
           device.status = '已重新配对';
         }
@@ -466,17 +478,19 @@ export class BackupWorkspace {
       this.view.connecting = false;
       this.view.replacing = undefined;
       this.publish();
+      return true;
     } catch (error) {
       if (this.pending === pending) {
-        this.cancelPairing();
+        this.cancelPairing(true);
         this.showNotice(this.pairingMessage(error as Error));
       }
+      return false;
     }
   }
 
   private readonly recipientConnections = new Map<number, PairingConnection>();
 
-  cancelPairing(): void {
+  cancelPairing(keepEntry: boolean = false): void {
     this.generation++;
     this.hosting?.close();
     this.hosting = undefined;
@@ -493,8 +507,8 @@ export class BackupWorkspace {
     this.view.confirming = false;
     this.view.verification = '';
     this.view.invitation = undefined;
-    this.view.pairing = this.recipients.size === 0;
-    this.view.replacing = undefined;
+    this.view.pairing = keepEntry || this.recipients.size === 0;
+    if (!keepEntry) this.view.replacing = undefined;
     this.showNotice('');
   }
 
@@ -527,17 +541,12 @@ export class BackupWorkspace {
     const attempt = this.generation;
     try {
       const selection = await selectPhotos(this.context, deviceInfo.deviceType === '2in1');
-      if (selection.length === 0 || this.generation !== attempt || !this.canEdit() ||
+      if (selection.length === 0 || this.generation !== attempt || this.disposed ||
         this.view.pairing || this.recipients.size === 0) {
         return;
       }
       this.selection = selection;
       this.view.selectedPhotos = selection.length;
-      for (const device of this.view.devices) {
-        device.progress = undefined;
-        device.canRetry = false;
-        device.status = device.connected ? '已连接' : '已断开连接';
-      }
       this.showNotice('');
     } catch (_) {
       this.showNotice('无法打开照片选择器，请重试。');
@@ -547,65 +556,86 @@ export class BackupWorkspace {
   }
 
   private canEdit(): boolean {
-    return !this.disposed && !this.view.sending && !this.view.connecting && !this.view.confirming &&
-      this.view.incomingCount === undefined && !this.view.receiving;
+    return !this.disposed && this.outgoingActive.size === 0 && this.outgoingQueue.length === 0 &&
+      !this.view.connecting && !this.view.confirming && this.view.incomingCount === undefined && this.receiving.size === 0;
   }
 
   sendSelected(retry?: number): void {
+    if (retry !== undefined) {
+      const recipient = this.recipients.get(retry);
+      const selection = this.retrySelections.get(retry);
+      if (!this.disposed && recipient !== undefined && selection !== undefined && recipient.view.canRetry &&
+        !recipient.view.outgoing && this.view.incomingDevice !== retry && !this.receiving.has(retry)) {
+        this.enqueue([recipient], selection);
+      }
+      return;
+    }
     if (!this.canEdit() || this.view.pairing || this.selection.length === 0) {
       return;
     }
-    const targets = Array.from(this.recipients.values()).filter((recipient: Recipient) =>
-      retry === undefined ? recipient.view.selected : retry === recipient.view.id);
+    const targets = Array.from(this.recipients.values()).filter((recipient: Recipient) => recipient.view.selected);
     if (targets.length > 0) {
-      this.sendBatch(targets);
+      this.enqueue(targets, this.selection);
     }
   }
 
-  private async sendBatch(targets: Recipient[]): Promise<void> {
-    const selection = this.selection;
-    this.view.sending = true;
-    this.outgoingQueued = targets.length;
+  private activeBatches(): number {
+    return this.outgoingActive.size + this.receiving.size + (this.consent === undefined ? 0 : 1);
+  }
+
+  private bluetoothBusy(): boolean {
+    if (this.view.incomingDevice !== undefined && this.recipients.get(this.view.incomingDevice)?.view.route === '蓝牙') {
+      return true;
+    }
+    for (const target of this.outgoingActive.values()) if (target.view.route === '蓝牙') return true;
+    for (const target of this.receiving.values()) if (target.view.route === '蓝牙') return true;
+    return false;
+  }
+
+  private canStart(target: Recipient): boolean {
+    return this.activeBatches() < 2 && (target.view.route !== '蓝牙' || !this.bluetoothBusy());
+  }
+
+  private enqueue(targets: Recipient[], selection: string[]): void {
     const snapshots = new BatchSnapshots(targets.map((recipient: Recipient) => recipient.view.id),
       (index: number, cancelled: () => boolean) => this.library.prepare(selection[index], () => this.disposed || cancelled()),
-      (id: number) => this.recipients.get(id)?.view.connected === true);
+      (id: number) => targets.some((target: Recipient) => target.view.id === id && target.view.connected));
     for (const target of targets) {
       target.view.status = '等待发送';
       target.view.progress = undefined;
       target.view.canRetry = false;
+      target.view.outgoing = true;
+      this.retrySelections.set(target.view.id, selection);
+      this.outgoingQueue.push({ target: target, count: selection.length, snapshots: snapshots });
     }
-    this.showNotice('');
-    const remaining = targets.slice();
-    const worker = async (): Promise<void> => {
-      while (remaining.length > 0) {
-        const index = remaining.findIndex((recipient: Recipient) =>
-          recipient.view.route !== '蓝牙' || !recipient.view.connected || !this.bluetoothSending);
-        if (index === -1) return;
-        const target = remaining.splice(index, 1)[0];
-        this.outgoingQueued--;
-        if (target.view.connected) {
-          const bluetooth = target.view.route === '蓝牙';
-          this.outgoingActive++;
-          if (bluetooth) this.bluetoothSending = true;
-          try {
-            // The reader still owns its snapshot if disconnect has already released the network slot.
-            const transfer = this.sendTo(target, selection.length, snapshots)
-              .finally(() => snapshots.withdraw(target.view.id).catch(() => {}));
-            await Promise.race([transfer, target.disconnected]);
-          } finally {
-            this.outgoingActive--;
-            if (bluetooth) this.bluetoothSending = false;
-          }
-        } else {
-          await snapshots.withdraw(target.view.id).catch(() => {});
-        }
-      }
-    };
+    this.view.notice = '';
+    this.scheduleOutgoing();
+  }
+
+  private scheduleOutgoing(): void {
+    while (!this.disposed && this.activeBatches() < 2) {
+      const index = this.outgoingQueue.findIndex((job: OutgoingJob) => this.canStart(job.target));
+      if (index === -1) break;
+      const job = this.outgoingQueue.splice(index, 1)[0];
+      this.outgoingActive.set(job.target.view.id, job.target);
+      this.runOutgoing(job).catch(() => {});
+    }
+    this.publish();
+  }
+
+  private async runOutgoing(job: OutgoingJob): Promise<void> {
+    const target = job.target;
+    const id = target.view.id;
     try {
-      await Promise.all([worker(), worker()]);
+      // The reader still owns its snapshot if disconnect has released the network slot.
+      const transfer = this.sendTo(target, job.count, job.snapshots)
+        .finally(() => job.snapshots.withdraw(id).catch(() => {}));
+      await Promise.race([transfer, target.disconnected]);
     } finally {
-      this.view.sending = false;
-      this.publish();
+      this.outgoingActive.delete(id);
+      target.view.outgoing = false;
+      if (target.view.connected && !target.view.canRetry) this.retrySelections.delete(id);
+      this.scheduleOutgoing();
     }
   }
 
@@ -650,14 +680,12 @@ export class BackupWorkspace {
       return 'decline';
     }
     const sender = this.recipients.get(id);
-    if (this.view.incomingDevice !== undefined || this.outgoingActive >= 2 || this.outgoingQueued > 0 ||
-      (this.bluetoothSending && sender?.view.route === '蓝牙')) {
+    if (sender === undefined) return 'decline';
+    if (this.consent !== undefined || sender.view.outgoing || this.receiving.has(id) || !this.canStart(sender)) {
       return 'busy';
     }
     this.view.incomingDevice = id;
     this.view.incomingCount = count;
-    this.view.receivedProgress = undefined;
-    this.view.receiveInterrupted = false;
     return new Promise<ReceiveDecision>((resolve: (decision: ReceiveDecision) => void) => {
       this.consent = resolve;
       this.publish();
@@ -666,30 +694,44 @@ export class BackupWorkspace {
 
   decideIncoming(accept: boolean): void {
     const decision = this.consent;
-    if (decision === undefined) {
-      return;
-    }
+    const id = this.view.incomingDevice;
+    const count = this.view.incomingCount;
+    if (decision === undefined || id === undefined || count === undefined) return;
+    const sender = this.recipients.get(id);
     this.consent = undefined;
+    this.view.incomingDevice = undefined;
     this.view.incomingCount = undefined;
-    this.view.receiving = accept;
-    if (!accept) {
-      this.view.incomingDevice = undefined;
+    if (accept && sender !== undefined) {
+      this.receiving.set(id, sender);
+      sender.view.receiving = true;
+      sender.view.receiveStatus = '正在接收照片';
+      sender.view.receiveProgress = new BatchProgress(count);
+      decision('accept');
+    } else {
+      if (sender !== undefined) {
+        this.view.notice = `已拒绝设备 ${id} 的接收请求。`;
+        if (sender.view.receiveProgress === undefined) sender.view.receiveStatus = '已拒绝本批';
+      }
+      decision('decline');
     }
-    decision(accept ? 'accept' : 'decline');
-    this.publish();
+    this.scheduleOutgoing();
   }
 
   private receiveProgress(id: number, connection: PairingConnection, progress: BatchProgress, finished: boolean): void {
-    if (this.recipientConnections.get(id) !== connection || this.view.incomingDevice !== id) {
+    const sender = this.receiving.get(id);
+    if (sender === undefined || this.recipientConnections.get(id) !== connection) {
       return;
     }
-    this.view.receivedProgress = progress;
-    this.view.receiving = !finished;
+    sender.view.receiveProgress = progress;
     if (finished) {
-      this.view.incomingDevice = undefined;
-      this.refreshLibrary();
+      sender.view.receiveStatus = progress.failed > 0 ? '部分照片接收失败' : '接收完成';
+      sender.view.receiving = false;
+      this.receiving.delete(id);
+      if (progress.stored > 0) this.refreshLibrary();
+      this.scheduleOutgoing();
+    } else {
+      this.publish();
     }
-    this.publish();
   }
 
   private ended(id: number, connection: PairingConnection): void {
@@ -703,23 +745,30 @@ export class BackupWorkspace {
     const previousStatus = recipient.view.status;
     recipient.view.connected = false;
     recipient.view.selected = false;
-    recipient.view.canRetry = recipient.view.canRetry || this.view.selectedPhotos > 0;
+    recipient.view.canRetry = recipient.view.canRetry || recipient.view.outgoing;
     recipient.view.status = previousStatus === '备份完成' ? '备份完成 · 已断开连接' : '已断开连接';
+    const queued = this.outgoingQueue.findIndex((job: OutgoingJob) => job.target === recipient);
+    if (queued !== -1) {
+      const job = this.outgoingQueue.splice(queued, 1)[0];
+      recipient.view.outgoing = false;
+      job.snapshots.withdraw(id).catch(() => {});
+    }
     recipient.release();
     this.recipientConnections.delete(id);
     this.recipients.delete(id);
     if (this.view.incomingDevice === id) {
-      this.view.receiveInterrupted = this.view.receiving;
-      this.view.receivedProgress = this.view.receivedProgress?.copy();
       this.decideIncoming(false);
-      this.view.incomingDevice = undefined;
-      this.view.receiving = false;
+    }
+    if (this.receiving.delete(id)) {
+      recipient.view.receiving = false;
+      recipient.view.receiveStatus = '接收已中断';
+      recipient.view.receiveProgress = recipient.view.receiveProgress?.copy();
       this.refreshLibrary();
     }
     if (this.recipients.size === 0) {
       this.view.pairing = true;
     }
-    this.publish();
+    this.scheduleOutgoing();
   }
 
   disconnect(id: number): void {
@@ -733,6 +782,7 @@ export class BackupWorkspace {
   remove(id: number): void {
     if (this.canEdit() && this.view.replacing !== id && !this.recipients.has(id)) {
       this.view.devices = this.view.devices.filter((device: RecipientView) => device.id !== id);
+      this.retrySelections.delete(id);
       this.publish();
     }
   }

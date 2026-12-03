@@ -4,6 +4,7 @@ import Network
 import SwiftUI
 #if os(macOS)
 import AppKit
+import UniformTypeIdentifiers
 #else
 import Photos
 import QuickLook
@@ -14,6 +15,9 @@ struct BackupView: View {
     @State private var model = BackupModel()
     @State private var section = WorkspaceSection.work
     @State private var guideSession = UserGuideSession()
+    @State private var nearbySearch: NearbySearch?
+    @State private var showsManualPairing = false
+    @State private var incomingNavigation = 0
     #if os(macOS)
     @Environment(\.controlActiveState) private var windowActivity
     @State private var selectedFiles: [URL] = []
@@ -24,8 +28,6 @@ struct BackupView: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var workspaceSize = CGSize.zero
     @State private var showScanner = false
-    @State private var showsManualPairing = false
-    @State private var nearbySearch: NearbySearch?
     @State private var nearbyTag = NearbyNFCTag()
     @State private var tagTask: Task<Void, Never>?
     @State private var photoPicker: PhotoPickerRequest?
@@ -39,12 +41,13 @@ struct BackupView: View {
         let assets: PHFetchResult<PHAsset>
     }
 
+    #endif
+
     @MainActor private final class NearbySearch: Identifiable {
         nonisolated let id = UUID()
         let scanner = NearbyBluetoothScanner()
         var isJoining = false
     }
-    #endif
 
     var body: some View {
         layout
@@ -53,15 +56,31 @@ struct BackupView: View {
             .tint(BackupPalette.accent)
             .task { await model.load() }
             .onChange(of: section) { _, selected in
-                if selected == .library { Task { await model.refresh() } }
-                #if os(macOS)
-                if selected == .settings { model.refreshSavedParameters() }
+                if selected == .library { Task { await model.refresh(force: false) } }
+                if selected == .settings { Task { await model.refreshSavedParameters() } }
+            }
+            .sheet(item: $nearbySearch) { search in
+                nearbyDevices(for: search)
+                    .onDisappear { if !search.isJoining { search.scanner.cancel() } }
+            }
+            .onChange(of: showsPairing) { _, visible in
+                guard !visible else { return }
+                nearbySearch = nil
+                showsManualPairing = false
+                #if os(iOS)
+                showScanner = false
+                tagTask?.cancel()
                 #endif
             }
         #if os(macOS)
             .focusedSceneValue(\.workspaceDestination, $section)
             .onChange(of: windowActivity) { _, activity in
-                if activity == .key { model.refreshSavedParameters() }
+                if activity == .key {
+                    Task {
+                        await model.refreshSavedParameters()
+                        if section == .library { await model.refresh() }
+                    }
+                }
             }
             .onChange(of: model.incomingCount) { _, count in
                 guard count != nil, let filePanel, !filePanel.canChooseDirectories else { return }
@@ -82,21 +101,9 @@ struct BackupView: View {
                     model.appDidEnterBackground()
                     nearbySearch = nil
                     tagTask?.cancel()
+                } else if phase == .active && section == .library {
+                    Task { await model.refresh() }
                 }
-            }
-            .onChange(of: model.incomingCount) { _, count in
-                guard count != nil else { return }
-                if let request = photoPicker {
-                    // Selection indexes belong to this exact Photos fetch result.
-                    interruptedPicker = photoDraft.isEmpty ? nil : request
-                    photoPicker = nil
-                    if interruptedPicker != nil { model.showNotice("已暂存选片，处理接收请求后可继续选择。") }
-                }
-                preview = nil
-                showScanner = false
-                nearbySearch = nil
-                tagTask?.cancel()
-                section = .work
             }
             .onChange(of: model.isReady) { _, ready in
                 if !ready, let request = photoPicker {
@@ -104,23 +111,20 @@ struct BackupView: View {
                     photoPicker = nil
                 }
             }
-            .onChange(of: showsPairing) { _, visible in
-                guard !visible else { return }
-                nearbySearch = nil
-                showScanner = false
-                showsManualPairing = false
-                tagTask?.cancel()
-            }
             .quickLookPreview($preview)
-            .sheet(item: $nearbySearch) { search in
-                nearbyDevices(for: search)
-                    .onDisappear { if !search.isJoining { search.scanner.cancel() } }
-            }
             .onDisappear { tagTask?.cancel() }
             .sheet(item: $photoPicker) { request in
-                PhotoSelectionView(assets: request.assets, selected: $photoDraft) {
-                    guard photoPicker?.id == request.id, model.canSend else { return }
+                PhotoSelectionView(
+                    assets: request.assets, selected: $photoDraft,
+                    viewIncoming: model.incomingCount == nil ? nil : {
+                        interruptedPicker = request
+                        photoPicker = nil
+                        openIncomingRequest()
+                    }
+                ) {
+                    guard photoPicker?.id == request.id, model.canSend else { return false }
                     model.select(items: $0, source: IOSPhotoSource())
+                    return true
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -140,6 +144,14 @@ struct BackupView: View {
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { showScanner = false }
+                        }
+                        if model.incomingCount != nil {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button("查看接收请求") {
+                                    showScanner = false
+                                    openIncomingRequest()
+                                }
+                            }
                         }
                     }
                 }
@@ -189,13 +201,11 @@ struct BackupView: View {
         switch destination {
         case .guide:
             VStack(spacing: 0) {
-                #if os(macOS)
                 if model.incomingCount != nil {
                     incomingRequestButton
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding()
                 }
-                #endif
                 UserGuideView(session: guideSession)
             }
             .accessibilityIdentifier(destination.identifier)
@@ -216,32 +226,44 @@ struct BackupView: View {
                 library
                 notice
             }
-        #if os(macOS)
         case .settings:
             scrollingPage(destination, compact: compact) {
+                #if os(macOS)
                 WorkspaceSettingsView(model: model, chooseFolder: chooseFolder)
+                #else
+                WorkspaceSettingsView(model: model)
+                #endif
             }
-        #endif
         }
     }
 
     private func scrollingPage<Content: View>(
-        _ destination: WorkspaceSection, compact: Bool, @ViewBuilder content: () -> Content
+        _ destination: WorkspaceSection, compact: Bool, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                pageHeader(destination, compact: compact)
-                content()
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    pageHeader(destination, compact: compact).id(destination)
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                #if os(macOS)
+                .padding(.horizontal, compact ? 24 : 32)
+                .padding(.top, 24)
+                .padding(.bottom, 28)
+                #else
+                .padding(.horizontal, compact ? 18 : 24)
+                .padding(.vertical, 16)
+                #endif
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            #if os(macOS)
-            .padding(.horizontal, compact ? 24 : 32)
-            .padding(.top, 24)
-            .padding(.bottom, 28)
-            #else
-            .padding(.horizontal, compact ? 18 : 24)
-            .padding(.vertical, 16)
-            #endif
+            .onChange(of: incomingNavigation) {
+                if destination == .work { scroll.scrollTo(destination, anchor: .top) }
+            }
+            .onAppear {
+                if destination == .work && model.incomingCount != nil {
+                    scroll.scrollTo(destination, anchor: .top)
+                }
+            }
         }
         .id(destination)
         .background(BackupPalette.canvas)
@@ -275,22 +297,21 @@ struct BackupView: View {
 
     @ViewBuilder
     private func headerAccessory(_ destination: WorkspaceSection) -> some View {
-        #if os(macOS)
         if destination != .work, model.incomingCount != nil {
             incomingRequestButton
         } else if destination != .settings {
             connectionStatus
         }
-        #else
-        connectionStatus
-        #endif
     }
 
-    #if os(macOS)
     private var incomingRequestButton: some View {
-        Button("查看接收请求") { section = .work }.backupPrimaryAction()
+        Button("查看接收请求", action: openIncomingRequest).backupPrimaryAction()
     }
-    #endif
+
+    private func openIncomingRequest() {
+        section = .work
+        incomingNavigation += 1
+    }
 
     private func pageTitle(_ destination: WorkspaceSection) -> some View {
         Text(destination.title)
@@ -360,12 +381,12 @@ struct BackupView: View {
     private func workspace(compact: Bool) -> some View {
         let showsIncoming = model.incomingCount != nil || model.isReceivingBatch
         return VStack(alignment: .leading, spacing: 14) {
-            if showsIncoming { batch }
+            if showsIncoming { batch(incomingOnly: true) }
             if showsPairing { pairing(compact: compact) }
             if !model.peers.isEmpty {
-                BackupDevicesView(model: model, showsPairing: showsPairing)
+                BackupDevicesView(model: model, showsPairing: showsPairing, openLibrary: { section = .library })
             }
-            if !showsIncoming && (model.isReady || model.incomingProgress != nil) { batch }
+            if model.isReady { batch(incomingOnly: false) }
         }
         .buttonBorderShape(.roundedRectangle(radius: 9))
         #if os(iOS)
@@ -375,13 +396,16 @@ struct BackupView: View {
 
     private func pairing(compact: Bool) -> some View {
         #if os(macOS)
-        BackupPairingView(model: model, makeNearbyPublication: makeNearbyPublication)
+        BackupPairingView(
+            model: model, makeNearbyPublication: makeNearbyPublication,
+            showsManualEntry: $showsManualPairing, openNearby: { nearbySearch = NearbySearch() }
+        )
         #else
         BackupPairingView(
             model: model, makeNearbyPublication: makeNearbyPublication, compact: compact,
             showsManualEntry: $showsManualPairing,
-            openScanner: { showScanner = true },
             openNearby: { nearbySearch = NearbySearch() },
+            openScanner: { showScanner = true },
             readTag: { useTag(write: false) }, writeTag: { useTag(write: true) },
             tagAvailable: NearbyNFCTag.isAvailable, tagBusy: tagTask != nil
         )
@@ -409,7 +433,6 @@ struct BackupView: View {
         )
     }
 
-    #if os(iOS)
     private var canStartJoining: Bool {
         showsPairing && model.canStartPairing
     }
@@ -418,6 +441,12 @@ struct BackupView: View {
         let nearbyScanner = search.scanner
         return NavigationStack {
             List {
+                if model.incomingCount != nil {
+                    Button("查看接收请求") {
+                        nearbySearch = nil
+                        openIncomingRequest()
+                    }
+                }
                 if let failure = nearbyScanner.failure {
                     Text(failure.localizedDescription)
                     Button("重新查找") { nearbyScanner.start() }
@@ -434,7 +463,11 @@ struct BackupView: View {
                 }
             }
             .navigationTitle("查找附近设备")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #else
+            .frame(minWidth: 420, minHeight: 320)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { nearbySearch = nil }
@@ -466,6 +499,7 @@ struct BackupView: View {
         nearbySearch = nil
     }
 
+    #if os(iOS)
     private func useTag(write: Bool) {
         guard tagTask == nil, canStartJoining else { return }
         tagTask = Task {
@@ -487,12 +521,12 @@ struct BackupView: View {
     }
     #endif
 
-    private var batch: some View {
+    private func batch(incomingOnly: Bool) -> some View {
         #if os(macOS)
-        BackupBatchView(model: model, choosePhotos: choosePhotos, openLibrary: { section = .library },
+        BackupBatchView(model: model, choosePhotos: choosePhotos, incomingOnly: incomingOnly,
                         selectedFiles: selectedFiles, chooseFolder: chooseFolder)
         #else
-        BackupBatchView(model: model, choosePhotos: choosePhotos, openLibrary: { section = .library })
+        BackupBatchView(model: model, choosePhotos: choosePhotos, incomingOnly: incomingOnly)
         #endif
     }
 
@@ -539,7 +573,7 @@ struct BackupView: View {
     #if os(macOS)
     private func chooseFolder() {
         presentPanel(choosingFolder: true) { files in
-            if let location = files.first { model.useBackupFolder(location) }
+            if let location = files.first { Task { await model.useBackupFolder(location) } }
         }
     }
 
@@ -550,6 +584,7 @@ struct BackupView: View {
         panel.canCreateDirectories = choosingFolder
         panel.canChooseFiles = !choosingFolder
         panel.allowsMultipleSelection = !choosingFolder
+        if !choosingFolder { panel.allowedContentTypes = [.jpeg, .heic, .png] }
         filePanel = panel
         panel.beginSheetModal(for: window) { response in
             filePanel = nil

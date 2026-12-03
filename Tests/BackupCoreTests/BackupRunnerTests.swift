@@ -59,7 +59,8 @@ struct BackupRunnerTests {
         let receiver = TestReceiver { photo in
             photo.displayName == "existing" ? .alreadyPresent : .missing
         } publish: { photo, body in
-            #expect(try await body.read(maxBytes: 100) == Data(photo.displayName.utf8))
+            let bytes = try await body.read(maxBytes: 100)
+            #expect(bytes == Data(photo.displayName.utf8))
             #expect(try await body.read(maxBytes: 100) == nil)
             switch photo.displayName {
             case "new": return .stored
@@ -159,7 +160,9 @@ struct BackupRunnerTests {
         let firstID = UUID()
         let secondID = UUID()
         let selection = BackupRunner.SharedSelection(source: source, recipients: [firstID, secondID])
+        let uploads = UploadBarrier()
         let receiver = TestReceiver { _ in .missing } publish: { photo, body in
+            await uploads.waitForBoth()
             let bytes = try await body.read(maxBytes: 100)
             let remainder = try await body.read(maxBytes: 100)
             #expect(bytes == Data(photo.displayName.utf8))
@@ -181,6 +184,80 @@ struct BackupRunnerTests {
         #expect(events.filter { $0 == "shared:close" }.count == 3)
         #expect(events.filter { $0 == "shared:discard" }.count == 1)
         #expect(events.last == "shared:discard")
+    }
+
+    @Test
+    func queuedAndSlowRecipientsOnlyRetainPhotosInTheirLiveWindows() async {
+        let source = MemorySource()
+        let fastID = UUID()
+        let slowID = UUID()
+        let queuedID = UUID()
+        let selection = BackupRunner.SharedSelection(source: source, recipients: [fastID, slowID, queuedID])
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let slow = TestReceiver { _ in .missing } publish: { photo, body in
+            if photo.displayName == "1" {
+                started.continuation.yield(())
+                var events = release.stream.makeAsyncIterator()
+                _ = await events.next()
+            }
+            let bytes = try await body.read(maxBytes: 100)
+            #expect(bytes == Data(photo.displayName.utf8))
+            return .stored
+        }
+        let ready = TestReceiver { _ in .alreadyPresent }
+        let items = (1...24).map { SourceItemID(String($0)) }
+        let runner = BackupRunner()
+        let slowRun = Task {
+            await runner.run(items: items, selection: selection, recipient: slowID, receiver: slow, onPhotoProgress: nil)
+        }
+        var arrivals = started.stream.makeAsyncIterator()
+        _ = await arrivals.next()
+        let fast = await runner.run(items: items, selection: selection, recipient: fastID, receiver: ready, onPhotoProgress: nil)
+        #expect(fast.skipped == items.count)
+        let active = source.events.withLock { $0 }
+        #expect(active.filter { $0 == "1:prepare" }.count == 1)
+        #expect(active.filter { $0.hasSuffix(":discard") }.count == items.count - 1)
+        release.continuation.finish()
+        #expect(await slowRun.value.stored == items.count)
+        let afterSlow = source.events.withLock { $0 }
+        let prepared = afterSlow.filter { $0.hasSuffix(":prepare") }.count
+        #expect(afterSlow.filter { $0.hasSuffix(":discard") }.count == prepared)
+        let queued = await runner.run(items: items, selection: selection, recipient: queuedID, receiver: ready, onPhotoProgress: nil)
+        #expect(queued.skipped == items.count)
+        let afterQueued = source.events.withLock { $0 }
+        #expect(afterQueued.filter { $0.hasSuffix(":prepare") }.count == prepared + items.count)
+        #expect(afterQueued.filter { $0.hasSuffix(":discard") }.count == prepared + items.count)
+        await selection.close()
+    }
+
+    @Test
+    func anOriginalChangedBetweenRecipientsFailsBeforeLookup() async {
+        let memory = MemorySource()
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let source = DeferredSource { _ in
+            let revision = count.withLock { count in
+                count += 1
+                return count
+            }
+            return try memory.prepare(SourceItemID("revision-\(revision)"))
+        }
+        let first = UUID()
+        let second = UUID()
+        let selection = BackupRunner.SharedSelection(source: source, recipients: [first, second])
+        let items = [SourceItemID("selected-file")]
+        let runner = BackupRunner()
+        let original = await runner.run(items: items, selection: selection, recipient: first,
+                                        receiver: TestReceiver { _ in .alreadyPresent }, onPhotoProgress: nil)
+        #expect(original.skipped == 1)
+        let changed = await runner.run(items: items, selection: selection, recipient: second,
+                                       receiver: TestReceiver { _ in
+            Issue.record("Changed original reached the receiver")
+            return .alreadyPresent
+        }, onPhotoProgress: nil)
+        #expect(changed.failures.count == 1 && changed.skipped == 0)
+        #expect(memory.events.withLock { $0.last } == "revision-2:discard")
+        await selection.close()
     }
 
     @Test
@@ -233,6 +310,19 @@ struct BackupRunnerTests {
         #expect(await receiver.uploads == (duringLookup ? [] : ["one"]))
         let events = source.events.withLock { $0 }
         #expect(events.filter { $0.hasSuffix(":prepare") }.count == events.filter { $0.hasSuffix(":discard") }.count)
+    }
+}
+
+private actor UploadBarrier {
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func waitForBoth() async {
+        if let waiting {
+            self.waiting = nil
+            waiting.resume()
+        } else {
+            await withCheckedContinuation { waiting = $0 }
+        }
     }
 }
 

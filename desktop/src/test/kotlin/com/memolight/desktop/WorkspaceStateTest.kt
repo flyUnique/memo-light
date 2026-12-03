@@ -37,4 +37,14 @@ class WorkspaceStateTest {
         assertTrue(workbench.canRetry(second))
     }
 
+    @Test
+    fun anIdlePeerCanRetryWhileOtherPeersAreSendingOrReceiving() {
+        val retry = DeviceState(1, PairingChannel.LAN, canRetry = true)
+        val sending = DeviceState(2, PairingChannel.LAN, sending = true, canRetry = true)
+        val receiving = DeviceState(3, PairingChannel.RELAY, receiving = true)
+        val workbench = WorkspaceState(devices = listOf(retry, sending, receiving), selectedCount = 1)
+        assertFalse(workbench.canChoose)
+        assertFalse(workbench.canRetry(sending))
+        assertTrue(workbench.canRetry(retry))
+    }
 }

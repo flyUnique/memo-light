@@ -7,6 +7,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,12 +48,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -73,8 +78,14 @@ import com.memolight.android.backup.PairedDevice
 import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.PhotoFailure
 import com.memolight.protocol.PhotoStage
+import kotlinx.coroutines.launch
 
-private val destinations = listOf("备份" to R.drawable.backup, "备份库" to R.drawable.photos, "使用指南" to R.drawable.guide)
+private val destinations = listOf(
+    "备份" to R.drawable.backup,
+    "备份库" to R.drawable.photos,
+    "使用指南" to R.drawable.guide,
+    "设置" to R.drawable.settings,
+)
 private val deviceActionPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp)
 
 @Composable
@@ -82,29 +93,40 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val backupScroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(150)) { model.select(it) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::finishExport)
 
     val incoming = state.incoming
-    LaunchedEffect(incoming) { if (incoming != null) tab = 0 }
     LaunchedEffect(tab) { if (tab == 1) model.watchLibrary() }
     LifecycleStartEffect(model, activity) {
         onStopOrDispose { if (activity?.isChangingConfigurations != true) model.stopHosting() }
     }
 
-    val selectTab = { index: Int ->
-        if (tab == 0 && index != 0) model.clearPairingDrafts()
-        tab = index
-    }
+    val selectTab = { index: Int -> tab = index }
     val openLibrary = { selectTab(1) }
     val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffc4bbff))
     else lightColorScheme(primary = Color(0xff5749c5))
     MaterialTheme(colorScheme = scheme) {
-        WorkspaceScaffold(tab, selectTab) {
+        WorkspaceScaffold(
+            tab,
+            selectTab,
+            viewIncoming = if (incoming != null && (tab != 0 || backupScroll.canScrollBackward)) {
+                {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    tab = 0
+                    scope.launch { backupScroll.scrollTo(0) }
+                }
+            } else null,
+        ) {
             when (tab) {
-                0 -> BackupPage(state, model, openLibrary) {
+                0 -> BackupPage(state, model, backupScroll, openLibrary) {
                     pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
                 1 -> LibraryPage(
@@ -150,7 +172,8 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
                         export.launch(photo.name)
                     },
                 )
-                else -> GuidePage()
+                2 -> GuidePage()
+                else -> SettingsPage(model)
             }
         }
     }
@@ -158,7 +181,13 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WorkspaceScaffold(tab: Int, selectTab: (Int) -> Unit, content: @Composable () -> Unit) {
+private fun WorkspaceScaffold(
+    tab: Int,
+    selectTab: (Int) -> Unit,
+    viewIncoming: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    val pages = rememberSaveableStateHolder()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sideNavigation = usesSideNavigation(maxWidth)
         Scaffold(bottomBar = {
@@ -189,14 +218,21 @@ private fun WorkspaceScaffold(tab: Int, selectTab: (Int) -> Unit, content: @Comp
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    if (tab != 2 && (tab != 0 || !WindowInsets.isImeVisible)) {
+                    if (viewIncoming != null) {
+                        TextButton(
+                            onClick = viewIncoming,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            contentPadding = deviceActionPadding,
+                        ) { Text("查看接收请求") }
+                    }
+                    if (tab != 2 && ((tab != 0 && tab != 3) || !WindowInsets.isImeVisible)) {
                         Text(
                             destinations[tab].first,
                             style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp).semantics { heading() },
                         )
                     }
-                    content()
+                    pages.SaveableStateProvider(tab, content)
                 }
             }
         }
@@ -214,11 +250,12 @@ private val LibraryPhoto.mimeType: String
 private fun BackupPage(
     state: BackupUiState,
     model: BackupViewModel,
+    scroll: ScrollState,
     openLibrary: () -> Unit,
     choosePhotos: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         state.incoming?.let { offer ->
@@ -226,7 +263,7 @@ private fun BackupPage(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("确认接收 ${offer.count} 张照片", style = MaterialTheme.typography.titleMedium)
                     Text("设备 ${offer.peerId} 发送了这批照片。接收后将保存到本机备份库。")
-                    BatchActions("确认接收", { model.decide(true) }, "拒绝本批", { model.decide(false) })
+                    BatchActions("确认接收", { model.decide(offer, true) }, "拒绝本批", { model.decide(offer, false) })
                 }
             }
         }
@@ -248,7 +285,9 @@ private fun BackupPage(
                 NearbyPanel(state, model)
             }
         }
-        state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (state.connection == ConnectionPhase.READY || state.connection == ConnectionPhase.DISCOVERING) {
+            state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
         if (state.connection == ConnectionPhase.DISCONNECTED) HotspotPanel(model)
     }
 }
@@ -380,7 +419,7 @@ private fun DeviceRow(
         else -> false
     }
     if (device.connected && (needsRetry || (onlyRecipient && device.outgoing == OutgoingPhase.COMPLETED))) {
-        TextButton(enabled = state.canRetry, onClick = { model.retry(device.id) }) {
+        TextButton(enabled = state.canRetry(device.id), onClick = { model.retry(device.id) }) {
             Text(if (needsRetry) "重试这一批" else "重发同一批")
         }
     }
@@ -388,7 +427,7 @@ private fun DeviceRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BatchActions(
+internal fun BatchActions(
     primary: String,
     action: () -> Unit,
     secondary: String,

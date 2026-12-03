@@ -4,6 +4,8 @@ Android 可创建或加入手机间的邀请，也可加入 Mac 创建的邀请�
 
 Android 已接入扫码和粘贴配对、附近发现、蓝牙传输、NFC 标签读写、逐批确认、双向备份、单张进度、备份库及共用的图文指南。
 
+在「设置」分别保存 Tailscale 和公网中继参数，回到「备份」选择本次邀请渠道。配对卡显示二维码有效期。在设置、图库或指南收到来件时，点「查看接收请求」才进入当前批次。
+
 「已配对设备」按本次连接显示设备和渠道。添加设备保留已有连接与选片。一次发送可选择多个已配对设备，各接收端独立确认和去重，拒收或发送失败时可逐台重试。当前备份页同时最多处理两批，其中蓝牙最多一批。断开连接后重新配对。
 
 ## 模块与技术
@@ -13,7 +15,7 @@ Android 已接入扫码和粘贴配对、附近发现、蓝牙传输、NFC 标�
 | 模块 | 职责与实现 |
 | --- | --- |
 | `:protocol` | 纯 Kotlin/JVM。负责邀请解析、帧与 JSON 编解码、会话状态、批次确认、进度和重试语义。接收端存储与网络连接通过接口接入，便于用 JVM 测试复用协议夹具。 |
-| `:app` | Kotlin、Jetpack Compose 和 `ViewModel`。提供「备份」「备份库」「使用指南」，接入相机、Android 网络服务发现、系统选片和存储。进度和批次结果从会话状态生成。[Compose 状态与架构](https://developer.android.com/develop/ui/compose/architecture) |
+| `:app` | Kotlin、Jetpack Compose 和 `ViewModel`。提供「备份」「备份库」「设置」「使用指南」，接入相机、Android 网络服务发现、系统选片和存储。进度和批次结果从会话状态生成。[Compose 状态与架构](https://developer.android.com/develop/ui/compose/architecture) |
 | 选片与发送 | 用系统 Photo Picker 多选图片，通过 `ContentResolver` 读取获准的 URI。逐张流式读取到临时快照，计算 SHA-256 后按缺失项传送。验证云端内容是否可以读取，读取失败时提示选择本机可用的原件。只有需要在应用重启后复用选片时才保留 URI 授权。[Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker) |
 | 扫码 | CameraX 管理相机预览和图像分析，打包 ZXing 核心库在本机识别二维码。相机不可用时可以粘贴配对码。[CameraX 图像分析](https://developer.android.com/media/camera/camerax/analyze) · [ZXing 核心库](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) |
 | 接收与导出 | 原件先写入应用专用存储中同一卷上的临时目录。按长度、SHA-256 与 JPEG、HEIC、PNG 格式校验后原子发布，并在同摘要的并发写入中禁止覆盖。发布成功后才回执。视图提供预览和系统分享或导出，并说明卸载会移除应用专用存储。[Android 应用专用存储](https://developer.android.com/training/data-storage/app-specific) |

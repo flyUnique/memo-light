@@ -40,6 +40,7 @@ test('publishes one verified copy under competing commits and preserves a damage
   const fixtureKey = Symbol.for('memolight.test.storage')
   const files = new Map()
   const locks = new Map()
+  const scans = new Map()
   const errors = new Map([['ENOENT', 13900002], ['EEXIST', 13900015]])
 
   async function native(action) {
@@ -97,11 +98,17 @@ test('publishes one verified copy under competing commits and preserves a damage
     },
     fsync: fd => files.get(fd).handle.sync(),
     stat: fd => files.get(fd).handle.stat(),
-    lstat: name => native(() => fs.lstat(name)),
+    lstat: name => native(async () => {
+      const result = await fs.lstat(name)
+      return Object.assign(result, { mtime: result.mtimeMs / 1000 })
+    }),
     mkdir: name => native(() => fs.mkdir(name)),
     rmdir: name => fs.rmdir(name),
     unlink: name => fs.unlink(name),
-    listFile: name => fs.readdir(name),
+    listFile: name => {
+      scans.set(name, (scans.get(name) ?? 0) + 1)
+      return fs.readdir(name)
+    },
     mkdtemp: template => fs.mkdtemp(template.slice(0, -6)),
     rename: (...args) => fs.rename(...args),
     readText: (name, options) => fs.readFile(name).then(bytes => bytes.subarray(0, options.length).toString('utf8')),
@@ -142,13 +149,47 @@ test('publishes one verified copy under competing commits and preserves a damage
     const { HarmonyPhotoLibrary } = await import('../entry/src/main/ets/storage/PhotoStorage.ets')
     const first = new HarmonyPhotoLibrary(work, work)
     const second = new HarmonyPhotoLibrary(work, work)
+    const root = path.join(work, 'Memolight')
+    await fs.mkdir(root)
+    const old = Date.now() / 1000 - 2 * 86400
+    const staleStage = async (parent, name, child = 'payload') => {
+      const stage = path.join(parent, name)
+      await fs.mkdir(stage)
+      await fs.writeFile(path.join(stage, child), 'orphan')
+      await fs.utimes(path.join(stage, child), old, old)
+      await fs.utimes(stage, old, old)
+      return stage
+    }
+    const pending = await staleStage(root, '.pending-Oldone')
+    const original = await staleStage(work, '.original-Oldone')
+    const foreign = await staleStage(root, '.pending-Other1', 'keep')
+    const recent = await staleStage(root, '.pending-Other2')
+    await fs.utimes(path.join(recent, 'payload'), new Date(), new Date())
     const source = new URL('../../Prototype/assets/magnolia.jpg', import.meta.url)
     const bytes = await readFile(source)
     const prepared = await first.prepare(source.pathname)
     const { descriptor } = prepared
     assert.equal(descriptor.digest, createHash('sha256').update(bytes).digest('hex'))
     assert.equal(await first.contains(descriptor), false)
-    const writers = await Promise.all([first.begin(descriptor), second.begin(descriptor)])
+    await assert.rejects(() => fs.stat(original), { code: 'ENOENT' })
+    await assert.rejects(() => fs.stat(pending), { code: 'ENOENT' })
+    assert.equal(await fs.readFile(path.join(recent, 'payload'), 'utf8'), 'orphan')
+    assert.equal(await fs.readFile(path.join(foreign, 'keep'), 'utf8'), 'orphan')
+    await fs.rm(recent, { recursive: true })
+    await fs.rm(foreign, { recursive: true })
+    const activeOriginal = path.join(work, (await fs.readdir(work)).find(name => name.startsWith('.original-')))
+    await fs.utimes(path.join(activeOriginal, 'payload'), old, old)
+    await fs.utimes(activeOriginal, old, old)
+    const otherOriginal = await second.prepare(source.pathname)
+    assert.ok((await fs.stat(path.join(activeOriginal, 'payload'))).isFile())
+    await otherOriginal.dispose()
+
+    const firstWriter = await first.begin(descriptor)
+    const activePending = path.join(root, (await fs.readdir(root)).find(name => name.startsWith('.pending-')))
+    await fs.utimes(path.join(activePending, 'payload'), old, old)
+    await fs.utimes(activePending, old, old)
+    const writers = [firstWriter, await second.begin(descriptor)]
+    assert.ok((await fs.stat(path.join(activePending, 'payload'))).isFile())
     for (const writer of writers) {
       const reader = await prepared.open()
       for (let block = await reader.read(64 * 1024); block !== null; block = await reader.read(64 * 1024)) {
@@ -160,7 +201,12 @@ test('publishes one verified copy under competing commits and preserves a damage
     await prepared.dispose()
     assert.deepEqual((await Promise.all(writers.map(writer => writer.commit()))).sort(), [false, true])
     assert.equal(await second.contains({ ...descriptor, displayName: '改名.jpg' }), true)
-    const [copy] = await first.list()
+    const scansBefore = scans.get(root)
+    const [inventory, sameInventory] = await Promise.all([first.list(), first.list()])
+    assert.equal(inventory, sameInventory)
+    assert.equal(await first.list(), inventory)
+    assert.equal(scans.get(root), scansBefore + 1)
+    const [copy] = inventory
     assert.equal(copy.displayName, 'magnolia.jpg')
     assert.deepEqual(await fs.readFile(copy.uri), bytes)
     const damaged = Buffer.from(bytes)

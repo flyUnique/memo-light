@@ -47,7 +47,9 @@ registerHooks({
     if (specifier === '@kit.ConnectivityKit') {
       return { url: `data:text/javascript,${encodeURIComponent(nativeSource)}`, shortCircuit: true };
     }
-    if (['./NearbyData', '../network/BufferedByteChannel'].includes(specifier)) return next(specifier + '.ts', context);
+    if (['./NearbyData', '../network/BufferedByteChannel', '../protocol/Wire', './Wire', './Invitation'].includes(specifier)) {
+      return next(specifier + '.ts', context);
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -57,8 +59,9 @@ registerHooks({
 });
 const bluetooth = await import('../entry/src/main/ets/nearby/NearbyBluetooth.ets');
 const { NfcTags, NfcCancelled } = await import('../entry/src/main/ets/nearby/NfcTags.ets');
+const { NearbyOffer } = await import('../entry/src/main/ets/protocol/NearbyOffer.ts');
 
-test('API 12 cannot use CoC and API 20 validates the MTU and retains an adopted socket when the listener closes', async () => {
+test('publishes production LAN and CoC offers exactly and preserves an accepted CoC connection', async () => {
   const sent = [], closed = [], stopped = [];
   const reads = [];
   let onAccept;
@@ -95,10 +98,21 @@ test('API 12 cannot use CoC and API 20 validates the MTU and retains an adopted 
     async sppWriteAsync(id, data) { assert.equal(id, 8); sent.push(Buffer.from(data)); },
   });
   assert.equal(bluetooth.bluetoothTransportAvailable(), true);
+  const local = NearbyOffer.create(uuid, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 4102444800, 0);
+  const lanPublication = await bluetooth.startLanOffer(local.encoded(), assert.fail);
+  assert.equal(Buffer.from(advertising.advertisingResponse.serviceData[0].serviceValue).toString(), 'ML123ABCL');
+  onGattRead({
+    deviceId: 'peer', transId: 4, offset: 0, serviceUuid: characteristic.serviceUuid,
+    characteristicUuid: characteristic.characteristicUuid,
+  });
+  assert.equal(response.status, 0);
+  assert.equal(Buffer.from(response.value).toString(), local.encoded());
+  lanPublication.close();
+
   let channel;
   const publication = await bluetooth.startBluetoothOffer((psm) => {
     assert.equal(psm, 129);
-    return bytes(offer);
+    return NearbyOffer.create(uuid, local.fingerprint, 4102444800, psm).encoded();
   }, (incoming) => { channel = incoming; }, assert.fail);
   assert.equal(Buffer.from(advertising.advertisingResponse.serviceData[0].serviceValue).toString(), 'ML123ABCB');
   assert.equal(characteristic.properties.read, true);
@@ -111,8 +125,8 @@ test('API 12 cannot use CoC and API 20 validates the MTU and retains an adopted 
   onAccept(undefined, 8);
   assert.ok(channel);
   publication.close();
-  assert.deepEqual(stopped, [12]);
-  assert.deepEqual(closed, [['listener', 7]]);
+  assert.deepEqual(stopped, [12, 12]);
+  assert.deepEqual(closed, []);
 
   const message = new Uint8Array(48).fill(0x7e).buffer;
   await channel.write(message);
@@ -125,7 +139,7 @@ test('API 12 cannot use CoC and API 20 validates the MTU and retains an adopted 
   assert.equal(Buffer.from(await channel.read()).toString(), 'first record');
   assert.equal(await channel.read(), null);
   channel.close();
-  assert.deepEqual(closed, [['listener', 7], ['client', 8]]);
+  assert.deepEqual(closed, [['client', 8], ['listener', 7]]);
 });
 
 test('NFC writes only an empty NDEF tag and cancellation ignores a pending read result', async () => {

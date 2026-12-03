@@ -4,7 +4,7 @@ import SwiftUI
 struct BackupBatchView: View {
     let model: BackupModel
     let choosePhotos: () -> Void
-    let openLibrary: () -> Void
+    let incomingOnly: Bool
     #if os(macOS)
     let selectedFiles: [URL]
     let chooseFolder: () -> Void
@@ -12,49 +12,21 @@ struct BackupBatchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 19) {
-            if model.incomingCount != nil || model.isReceivingBatch {
-                receiving
-            } else {
-                if let result = model.incomingProgress {
-                    if result.isFinished {
-                        resultSummary(running: false, receiving: true, stored: result.stored, skipped: result.skipped,
-                                      failed: result.failed, pending: result.pending, total: result.total)
-                        Button(action: openLibrary) { Label("打开备份库", systemImage: "photo.stack") }
-                            .buttonStyle(.bordered)
-                    } else {
-                        BackupStageTitle("接收已中断", icon: "exclamationmark.circle",
-                                         detail: "已保存的照片可在备份库中查看。")
-                        BackupCounters(stored: result.stored, skipped: result.skipped,
-                                       pending: result.pending, failed: result.failed)
-                    }
-                    if model.isReady { Divider() }
-                }
-                if model.isReady { sending }
-            }
+            if incomingOnly { receiving } else { sending }
         }
         .backupPanel()
     }
 
-    #if os(macOS)
-    private let peerName = "手机"
-    private let sendTitle = "发送到手机"
-    #else
     private let peerName = "对方设备"
-    private let sendTitle = "发送照片"
-    #endif
-
     private var sendsToMultipleDevices: Bool { model.peers.count > 1 }
-
-    private var senderName: String {
-        (sendsToMultipleDevices ? model.incomingPeerName : nil) ?? peerName
-    }
+    private var senderName: String { model.incomingPeerName ?? peerName }
 
     @ViewBuilder private var sending: some View {
         if sendsToMultipleDevices {
             selection
         } else if model.isAwaitingAcceptance {
             BackupStageTitle("等待接收端确认", icon: "tray.and.arrow.up",
-                             detail: "已提交 \(model.selectionCount) 张照片，请在 \(peerName) 上确认接收。")
+                             detail: "已提交 \(model.progress?.total ?? model.selectionCount) 张照片，请在 \(peerName) 上确认接收。")
             ProgressView().controlSize(.small).accessibilityLabel("等待确认")
         } else if let result = model.progress, model.sendPhase == .sending || model.sendPhase == .finished {
             resultSummary(
@@ -104,7 +76,7 @@ struct BackupBatchView: View {
                 .backupPrimaryAction()
                 .disabled(!model.canSend)
         } else {
-            let actionTitle = sendsToMultipleDevices ? "发送照片" : (model.sendPhase == .interrupted ? "重试这一批" : sendTitle)
+            let actionTitle = sendsToMultipleDevices ? "发送照片" : (model.sendPhase == .interrupted ? "重试这一批" : "发送照片")
             BatchActions(primary: actionTitle, action: model.send, secondary: "重新选择", alternative: choosePhotos,
                          primaryEnabled: model.canSendToSelection, secondaryEnabled: model.canSend)
         }

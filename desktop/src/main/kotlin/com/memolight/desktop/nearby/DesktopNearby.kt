@@ -1,5 +1,6 @@
 package com.memolight.desktop.nearby
 
+import com.memolight.desktop.bundledTool
 import com.memolight.protocol.NearbyOffer
 import com.memolight.protocol.NearbyStream
 import com.memolight.protocol.PairingException
@@ -209,15 +210,7 @@ internal class DesktopNearby(private val command: List<String> = installedHelper
             if (!windows && !os.startsWith("linux")) return emptyList()
             val name = if (windows) "NearbyBridge.exe" else "NearbyBridge"
             val overrideVariable = if (windows) "MEMOLIGHT_WINDOWS_NEARBY_HELPER" else "MEMOLIGHT_LINUX_NEARBY_HELPER"
-            val installation = Path.of(System.getProperty("java.home")).parent
-            val candidates = listOfNotNull(
-                System.getenv(overrideVariable)?.let(Path::of),
-                System.getProperty("compose.application.resources.dir")?.let { Path.of(it, name) },
-                installation?.resolve("app/resources/$name"),
-                installation?.resolve("app/$name"),
-            )
-            val helper = candidates.firstOrNull { Files.isRegularFile(it) && Files.isReadable(it) }
-                ?.toAbsolutePath()?.toString() ?: return emptyList()
+            val helper = bundledTool(name, overrideVariable)?.toString() ?: return emptyList()
             if (windows) return listOf(helper)
             val interpreter = Path.of("/usr/bin/python3")
             return if (Files.isExecutable(interpreter)) listOf(interpreter.toString(), helper) else emptyList()

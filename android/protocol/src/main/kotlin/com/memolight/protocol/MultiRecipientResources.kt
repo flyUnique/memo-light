@@ -2,67 +2,51 @@ package com.memolight.protocol
 
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 
-/** Each intended recipient owns one reader. Originals are released when the last reader consumes or skips them. */
+/** Recipients share an immutable snapshot while their preparation windows overlap.
+ * Closing the last borrow deletes the snapshot. A recipient that reaches this photo later prepares it again.
+ */
 class SharedPhotoSnapshots(
     count: Int,
-    recipients: Int,
-    private val prepare: (Int) -> PreparedPhoto,
-) : Closeable {
-    private class Slot(recipients: Int) {
-        val remaining = AtomicInteger(recipients)
-        var result: Result<PreparedPhoto>? = null
+    private val prepare: (Int, () -> Unit) -> PreparedPhoto,
+) {
+    private class Slot {
+        var snapshot: PreparedPhoto? = null
+        var descriptor: BackupPhoto? = null
+        var borrowers = 0
     }
 
-    private val slots = Array(count) { Slot(recipients) }
+    private val slots = Array(count) { Slot() }
 
-    fun reader(): Reader = Reader()
-
-    inner class Reader : Closeable {
-        private var nextIndex = 0
-
-        fun acquire(index: Int, checkActive: () -> Unit): PreparedPhoto {
-            check(index == nextIndex)
-            nextIndex++
-            val slot = slots[index]
-            try {
-                checkActive()
-                val snapshot = synchronized(slot) {
-                    checkActive()
-                    val result = slot.result ?: try {
-                        Result.success(prepare(index))
-                    } catch (error: PhotoException) {
-                        Result.failure(error)
-                    }.also { slot.result = it }
-                    result.getOrThrow()
+    /** Call off the UI thread. The caller owns the borrow and closes it even on cancellation. */
+    fun acquire(index: Int, checkActive: () -> Unit): PreparedPhoto {
+        val slot = slots[index]
+        return synchronized(slot) {
+            checkActive()
+            val snapshot = slot.snapshot ?: prepare(index, checkActive).also {
+                val previous = slot.descriptor
+                if (previous != null && (previous.digest != it.photo.digest || previous.byteCount != it.photo.byteCount)) {
+                    it.close()
+                    throw PhotoException(PhotoFailure.SOURCE)
                 }
-                checkActive()
-                return snapshot.borrow { consume(slot) }
-            } catch (error: Exception) {
-                consume(slot)
-                throw error
+                slot.descriptor = it.photo
+                slot.snapshot = it
             }
+            slot.borrowers++
+            snapshot.borrow { release(slot) }
         }
-
-        override fun close() {
-            while (nextIndex < slots.size) consume(slots[nextIndex++])
-        }
-    }
-
-    private fun consume(slot: Slot) {
-        if (slot.remaining.decrementAndGet() == 0) release(slot)
     }
 
     private fun release(slot: Slot) = synchronized(slot) {
-        slot.result?.getOrNull()?.close()
-        slot.result = null
+        slot.borrowers--
+        if (slot.borrowers == 0) {
+            val snapshot = slot.snapshot
+            slot.snapshot = null
+            snapshot?.close()
+        }
     }
-
-    /** The batch owner closes only after all reader jobs have finished. */
-    override fun close() = slots.forEach(::release)
 }
 
 /** Limits parallel batches for one workspace. Release the returned lease after the batch finishes. */

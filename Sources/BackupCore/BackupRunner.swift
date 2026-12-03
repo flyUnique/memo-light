@@ -7,22 +7,23 @@ public struct BackupRunner: Sendable {
 
     private struct PreparedItem: Sendable {
         let index: Int
-        let result: Result<ReadyPhoto, any Error>
+        var result: Result<ReadyPhoto, any Error>?
     }
 
     public init() {}
 
-    /// Shares lazily prepared snapshots and digests among the recipients of one outgoing batch.
-    /// The owner closes it once all recipient runs have ended.
+    /// Shares a snapshot while at least one recipient is preparing or reading it.
+    /// Later recipients can prepare the original again. The owner closes the selection when the batch ends.
     public actor SharedSelection {
         private struct CachedPhoto {
             let preparation: Task<ReadyPhoto, Error>
-            var recipients: Set<UUID>
+            var readers: Set<UUID>
         }
 
         private let source: any PhotoSource
         private var recipients: Set<UUID>
         private var photos: [Int: CachedPhoto] = [:]
+        private var descriptors: [Int: PhotoDescriptor] = [:]
 
         /// Recipient identifiers remain stable until their send attempt completes or is withdrawn.
         public init(source: any PhotoSource, recipients: Set<UUID>) {
@@ -33,18 +34,45 @@ public struct BackupRunner: Sendable {
         fileprivate func photo(
             _ item: SourceItemID, at index: Int, recipient: UUID, onPhotoProgress: PhotoProgressObserver?
         ) async throws -> ReadyPhoto {
+            try Task.checkCancellation()
             guard recipients.contains(recipient) else { throw CancellationError() }
-            if let previous = photos[index] { return try await previous.preparation.value }
-            let preparation = Task { [source] in
-                try await BackupRunner().prepare(item, from: source, onPhotoProgress: onPhotoProgress)
+            let preparation: Task<ReadyPhoto, Error>
+            if var previous = photos[index] {
+                previous.readers.insert(recipient)
+                photos[index] = previous
+                preparation = previous.preparation
+            } else {
+                preparation = Task { [source, weak self] in
+                    let ready = try await BackupRunner().prepare(item, from: source, onPhotoProgress: onPhotoProgress)
+                    guard let self else { throw CancellationError() }
+                    try await self.confirmIdentity(ready.descriptor, at: index)
+                    return ready
+                }
+                photos[index] = CachedPhoto(preparation: preparation, readers: [recipient])
             }
-            photos[index] = CachedPhoto(preparation: preparation, recipients: recipients)
-            return try await preparation.value
+            return try await withTaskCancellationHandler {
+                let ready = try await preparation.value
+                try Task.checkCancellation()
+                return ready
+            } onCancel: {
+                Task { await self.finished(index, recipient: recipient) }
+            }
+        }
+
+        private func confirmIdentity(_ descriptor: PhotoDescriptor, at index: Int) throws {
+            try Task.checkCancellation()
+            if let original = descriptors[index] {
+                guard descriptor.digest == original.digest, descriptor.byteCount == original.byteCount else {
+                    throw BackupError.sourceUnavailable
+                }
+            } else {
+                descriptors[index] = descriptor
+            }
         }
 
         fileprivate func finished(_ index: Int, recipient: UUID) {
-            guard var photo = photos[index], photo.recipients.remove(recipient) != nil else { return }
-            if photo.recipients.isEmpty {
+            guard var photo = photos[index], photo.readers.remove(recipient) != nil else { return }
+            if photo.readers.isEmpty {
                 photos.removeValue(forKey: index)
                 photo.preparation.cancel()
             } else {
@@ -63,6 +91,7 @@ public struct BackupRunner: Sendable {
             recipients.removeAll()
             for photo in photos.values { photo.preparation.cancel() }
             photos.removeAll()
+            descriptors.removeAll()
         }
     }
 
@@ -98,10 +127,12 @@ public struct BackupRunner: Sendable {
         onPhotoProgress: PhotoProgressObserver?,
         onProgress: @Sendable (BackupProgress) async -> Void = { _ in }
     ) async -> BackupProgress {
-        await run(items: items, receiver: receiver, onPhotoProgress: onPhotoProgress, onProgress: onProgress,
-                  onItemFinished: { await selection.finished($0, recipient: recipient) }) { index, item, observer in
+        let progress = await run(items: items, receiver: receiver, onPhotoProgress: onPhotoProgress, onProgress: onProgress,
+                                 onItemFinished: { await selection.finished($0, recipient: recipient) }) { index, item, observer in
             try await selection.photo(item, at: index, recipient: recipient, onPhotoProgress: observer)
         }
+        await selection.withdraw(recipient)
+        return progress
     }
 
     private func run(
@@ -168,9 +199,9 @@ public struct BackupRunner: Sendable {
                 }
                 if lookups.interrupted { preparation.cancelAll() }
                 // Count verified results before a later body upload can lose the connection.
-                var settled: Set<Int> = []
-                for item in group {
-                    switch lookups.results[item.index] {
+                for position in group.indices {
+                    let index = group[position].index
+                    switch lookups.results[index] {
                     case .success(.alreadyPresent):
                         progress.skipped += 1
                     case .failure(let error):
@@ -178,8 +209,8 @@ public struct BackupRunner: Sendable {
                     case .success(.missing), nil:
                         continue
                     }
-                    settled.insert(item.index)
-                    await onItemFinished(item.index)
+                    group[position].result = nil
+                    await onItemFinished(index)
                     await onProgress(progress)
                 }
                 if lookups.interrupted {
@@ -187,18 +218,21 @@ public struct BackupRunner: Sendable {
                     break
                 }
 
-                for item in group where !settled.contains(item.index) {
+                for position in group.indices {
+                    let index = group[position].index
                     do {
                         try Task.checkCancellation()
-                        let photo = try item.result.get()
-                        let presence: PhotoPresence? = lookups.results[item.index] == nil ? nil : .missing
+                        guard let prepared = group[position].result else { continue }
+                        let photo = try prepared.get()
+                        let presence: PhotoPresence? = lookups.results[index] == nil ? nil : .missing
                         let result = try await backup(photo, to: receiver, presence: presence,
                                                       onPhotoProgress: onPhotoProgress)
                         record(result, in: &progress)
                     } catch {
                         record(error, in: &progress)
                     }
-                    await onItemFinished(item.index)
+                    group[position].result = nil
+                    await onItemFinished(index)
                     await onProgress(progress)
                     await onPhotoProgress?(nil)
                     if progress.interrupted {
@@ -251,7 +285,7 @@ public struct BackupRunner: Sendable {
         var indices: [Int] = []
         var descriptors: [PhotoDescriptor] = []
         for item in group {
-            guard case .success(let photo) = item.result else { continue }
+            guard case .success(let photo)? = item.result else { continue }
             // A repeated digest needs a fresh check after its first occurrence finishes.
             if digests.insert(photo.descriptor.digest).inserted {
                 indices.append(item.index)

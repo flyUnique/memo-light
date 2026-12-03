@@ -9,6 +9,8 @@ import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
 import java.io.Closeable
 import java.io.IOException
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,12 +23,16 @@ internal class HostRequest(
     val tailnetAddress: String = "",
     val relayHost: String = "",
     val relayPort: Int = 443,
-    val relayKey: String = "",
 ) {
     val publishesBluetooth: Boolean get() = nearby || channel == PairingChannel.BLUETOOTH
 }
 
-internal class PublishedInvitation(val displayId: String, val code: String?)
+internal class PublishedInvitation(val displayId: String, val code: String?, val expiresAt: Instant) {
+    fun secondsRemaining(now: Instant = Instant.now()): Long {
+        val remaining = Duration.between(now, expiresAt)
+        return if (remaining.isNegative) 0 else remaining.seconds + if (remaining.nano == 0) 0 else 1
+    }
+}
 
 /** Owns platform publication and its accepted BLE transport until the connection ends. */
 internal class AndroidInvitationHost(
@@ -49,11 +55,6 @@ internal class AndroidInvitationHost(
             LanHost(identity.context, identity.fingerprint, route, request.nearby).also { host = it }
         }
         current.start()
-        when (route) {
-            is HostRoute.Tailnet -> settings.saveTailnet(route.address)
-            is HostRoute.Relay -> if (request.relayKey.isNotEmpty()) settings.saveRelay(route.host, route.port, route.accessKey)
-            else -> Unit
-        }
         if (route is HostRoute.Lan) {
             val publication = synchronized(this) {
                 ensureOpen()
@@ -82,7 +83,7 @@ internal class AndroidInvitationHost(
             catch (_: IllegalStateException) { throw bluetoothFailure() }
             catch (_: UnsupportedOperationException) { throw bluetoothFailure() }
         }
-        return PublishedInvitation(current.displayId, current.invitationCode)
+        return PublishedInvitation(current.displayId, current.invitationCode, current.expiresAt)
     }
 
     fun accept(): HostedPairing {
@@ -117,7 +118,7 @@ internal class AndroidInvitationHost(
         PairingChannel.RELAY -> {
             val host = request.relayHost.trim()
             val port = request.relayPort
-            val key = request.relayKey.ifEmpty { settings.relayCredential(host, port) ?: "" }
+            val key = settings.relayCredential(host, port).orEmpty()
             if (!RELAY_KEY.matches(key)) throw PairingException(PairingFailure.RELAY)
             HostRoute.Relay(host, port, key)
         }
