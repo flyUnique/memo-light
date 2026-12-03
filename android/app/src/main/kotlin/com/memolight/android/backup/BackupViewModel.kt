@@ -3,6 +3,9 @@ package com.memolight.android.backup
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.memolight.android.pairing.AndroidInvitationHost
@@ -134,7 +137,12 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     private val files = PhotoFiles(application.filesDir.resolve("Memolight"), application.cacheDir)
     private val mutableState = MutableStateFlow(BackupUiState())
     val state = mutableState.asStateFlow()
+    // Pairing drafts stay in memory across Activity recreation.
+    var manualPairingCode by mutableStateOf("")
+    var relayAccessKey by mutableStateOf("")
+    var pendingHostPermission: HostRequest? = null
     private var selection: List<Uri> = emptyList()
+    private var pendingExport: LibraryPhoto? = null
     private class Peer(
         val id: Int,
         val channel: PairingChannel,
@@ -177,6 +185,12 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         viewModelScope.launch(Dispatchers.IO) { mutableHostSettings.value = hostSettingsStore.load() }
     }
 
+    fun clearPairingDrafts() {
+        manualPairingCode = ""
+        relayAccessKey = ""
+        pendingHostPermission = null
+    }
+
     fun addDevice(replacing: Int? = null) {
         if (!state.value.canAddDevice) return
         if (replacing != null && state.value.devices.none { it.id == replacing && !it.connected }) return
@@ -185,6 +199,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun publishInvitation(request: HostRequest) {
         if (state.value.connection != ConnectionPhase.DISCONNECTED) return
+        clearPairingDrafts()
         val invitation = AndroidInvitationHost(application, hostSettingsStore, request, ::hostBluetoothInterrupted)
         hosting = invitation
         mutableState.update {
@@ -262,6 +277,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     fun findNearbyDevices() {
         val current = state.value
         if (current.connection !in setOf(ConnectionPhase.DISCONNECTED, ConnectionPhase.DISCOVERING) || current.searchingNearby) return
+        clearPairingDrafts()
         active?.cancel()
         mutableState.update {
             it.copy(connection = ConnectionPhase.DISCOVERING, nearbyDevices = emptyList(), searchingNearby = true, message = null)
@@ -300,6 +316,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun connect(code: String) {
         if (state.value.connection != ConnectionPhase.DISCONNECTED) return
+        manualPairingCode = ""
         val invitation = try { LanInvitation.parse(code) } catch (error: PairingException) {
             show(error.failure.message)
             return
@@ -581,6 +598,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     }
 
     fun cancelPairing(message: String? = null) {
+        clearPairingDrafts()
         val closing = connection
         connection = null
         val closingHost = hosting
@@ -636,7 +654,14 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         mutableState.update { it.copy(loadingLibrary = false, libraryLoadFailed = true) }
     }
 
-    fun export(photo: LibraryPhoto, target: Uri) {
+    fun prepareExport(photo: LibraryPhoto) {
+        pendingExport = photo
+    }
+
+    fun finishExport(target: Uri?) {
+        val photo = pendingExport
+        pendingExport = null
+        if (photo == null || target == null) return
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {

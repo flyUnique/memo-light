@@ -4,14 +4,28 @@ struct MemolightHero<Actions: View>: View {
     let title: String
     let detail: String
     var fillsAvailableHeight = false
+    #if os(iOS)
+    var prefersHorizontalArt = false
+    #endif
     @ViewBuilder let actions: () -> Actions
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var pairingDetailHeight: CGFloat = 44
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
+    #endif
+
+    private var short: Bool {
+        #if os(iOS)
+        heightClass == .compact && !typeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
 
     private var compact: Bool {
         #if os(iOS)
-        true
+        !short && !prefersHorizontalArt
         #else
         typeSize.isAccessibilitySize
         #endif
@@ -29,21 +43,21 @@ struct MemolightHero<Actions: View>: View {
                 .foregroundStyle(Color.white.opacity(0.9))
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: compact ? .infinity : 284,
+                .frame(maxWidth: compact ? .infinity : 360,
                        minHeight: fillsAvailableHeight ? pairingDetailHeight : nil, alignment: .topLeading)
                 .padding(.top, 9)
             actions()
                 .buttonStyle(HeroActionStyle())
-                .padding(.top, 22)
+                .padding(.top, short ? 14 : 22)
         }
-        .padding(compact ? 24 : 32)
-        .frame(maxWidth: .infinity, minHeight: compact ? 282 : 254,
+        .padding(short ? 18 : (compact ? 24 : 32))
+        .frame(maxWidth: .infinity, minHeight: short ? 170 : (compact ? 282 : 254),
                maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .leading)
         .background {
             GeometryReader { proxy in
                 let width = proxy.size.width
                 let height = proxy.size.height
-                let artWidth = compact ? width : min(width * 0.70, height * 2.0)
+                let artWidth = compact ? width : min(width * 0.70, height * 2.45)
                 ZStack(alignment: compact ? .topTrailing : .trailing) {
                     LinearGradient(colors: [Color(red: 0.067, green: 0.049, blue: 0.16),
                                             Color(red: 0.15, green: 0.07, blue: 0.25)],
@@ -76,17 +90,25 @@ struct MemolightHero<Actions: View>: View {
     }
 }
 
+extension View {
+    func heroSecondaryAction() -> some View {
+        buttonStyle(HeroActionStyle(secondary: true))
+    }
+}
+
 private struct HeroActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    var secondary = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .labelStyle(.titleAndIcon)
-            .foregroundStyle(Color(red: 0.16, green: 0.13, blue: 0.28))
+            .foregroundStyle(secondary ? .white : Color(red: 0.16, green: 0.13, blue: 0.28))
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
-            .background(.white.opacity(configuration.isPressed ? 0.84 : 1), in: RoundedRectangle(cornerRadius: 11))
+            .background(.white.opacity(secondary ? 0.15 : 1), in: RoundedRectangle(cornerRadius: 11))
+            .opacity(configuration.isPressed ? 0.84 : 1)
             .opacity(enabled ? 1 : 0.60)
     }
 }

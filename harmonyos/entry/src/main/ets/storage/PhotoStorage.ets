@@ -15,6 +15,7 @@ const METADATA_LIMIT = 16 * 1024
 const NOT_FOUND = 13900002
 const ALREADY_EXISTS = 13900015
 const FORMAT_MARKER = '1\n'
+const MAX_PHOTO_SELECTION = 500
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/
 const PRIVATE_READ = fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW | fileIo.OpenMode.NONBLOCK
 const PRIVATE_WRITE = fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.NOFOLLOW
@@ -32,10 +33,16 @@ export interface LibraryPhoto {
   fileExtension: PhotoExtension
 }
 
-export async function selectPhotos(): Promise<string[]> {
+export async function selectPhotos(context: common.UIAbilityContext, useFiles: boolean): Promise<string[]> {
+  if (useFiles) {
+    const options = new picker.DocumentSelectOptions()
+    options.fileSuffixFilters = ['照片|.jpg,.jpeg,.png,.heic,.heif']
+    options.maxSelectNumber = MAX_PHOTO_SELECTION
+    return new picker.DocumentViewPicker(context).select(options)
+  }
   const options = new photoAccessHelper.PhotoSelectOptions()
   options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE
-  options.maxSelectNumber = 500
+  options.maxSelectNumber = MAX_PHOTO_SELECTION
   const result = await new photoAccessHelper.PhotoViewPicker().select(options)
   return result.photoUris
 }

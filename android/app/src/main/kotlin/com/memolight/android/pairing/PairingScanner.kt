@@ -10,11 +10,16 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +44,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PairingScanner(onResult: (String) -> Unit, onClose: () -> Unit, onManual: () -> Unit) {
     val context = LocalContext.current
@@ -108,20 +115,28 @@ internal fun PairingScanner(onResult: (String) -> Unit, onClose: () -> Unit, onM
     }
 
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("扫描配对码", style = MaterialTheme.typography.titleLarge)
-                if (unavailable) {
-                    Text("相机当前不可用。可以粘贴对方设备的配对码继续连接。")
-                } else {
-                    Text("将对方设备上的二维码放进取景框。")
-                    AndroidView(
-                        factory = { view },
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)),
-                    )
+        Surface(Modifier.widthIn(max = 420.dp), shape = MaterialTheme.shapes.large) {
+            BoxWithConstraints {
+                val previewSide = minOf(maxWidth - 40.dp, maxHeight * 0.4f, 320.dp).coerceAtLeast(0.dp)
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("扫描配对码", style = MaterialTheme.typography.titleLarge)
+                    if (unavailable) {
+                        Text("相机当前不可用。可以粘贴对方设备的配对码继续连接。")
+                    } else {
+                        Text("将对方设备上的二维码放进取景框。")
+                        AndroidView(
+                            factory = { view },
+                            modifier = Modifier.align(Alignment.CenterHorizontally).size(previewSide).clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onManual) { Text("使用配对码连接") }
+                        TextButton(onClick = onClose) { Text("取消") }
+                    }
                 }
-                TextButton(onClick = onManual) { Text("使用配对码连接") }
-                TextButton(onClick = onClose) { Text("取消") }
             }
         }
     }

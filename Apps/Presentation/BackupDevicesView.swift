@@ -31,9 +31,7 @@ struct BackupDevicesView: View {
     }
 
     private var heading: some View {
-        Text("已配对设备")
-            .font(.headline)
-            .accessibilityAddTraits(.isHeader)
+        BackupStageTitle("已配对设备", icon: "link")
     }
 
     @ViewBuilder private var addDevice: some View {
@@ -47,8 +45,51 @@ struct BackupDevicesView: View {
     }
 
     private func row(for peer: BackupModel.Peer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    deviceSummary(for: peer).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) { connectionActions(for: peer) }.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    deviceSummary(for: peer)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { connectionActions(for: peer) }
+                        VStack(alignment: .leading, spacing: 8) { connectionActions(for: peer) }
+                    }
+                }
+            }
+            if let message = peer.message {
+                Text(message).font(.callout).foregroundStyle(BackupPalette.muted)
+            }
+            if model.singleRecipientProgressID != peer.id || !peer.isConnected, let progress = peer.progress {
+                if peer.phase == .sending {
+                    CurrentPhotoProgress(progress: peer.photoProgress, receiving: false,
+                                         batchHasPendingPhotos: progress.pending > 0)
+                    BackupProgressBar(completed: progress.total - progress.pending, total: progress.total)
+                }
+                BackupCounters(stored: progress.stored, skipped: progress.skipped,
+                               pending: progress.pending, failed: progress.failures.count)
+                ForEach(progress.failureMessages.sorted(), id: \.self) { message in
+                    Label(message, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if peer.isConnected && model.singleRecipientProgressID != peer.id && canRetry(peer) {
+                Button("重试这一批") { model.retryPeer(peer.id) }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canSend)
+                    .accessibilityLabel("重试 \(peer.name) 的这一批")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func deviceSummary(for peer: BackupModel.Peer) -> some View {
         let isChecked = peer.isConnected && peer.isSelected
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 model.setPeerSelected(peer.id, selected: !peer.isSelected)
             } label: {
@@ -70,30 +111,7 @@ struct BackupDevicesView: View {
             Text(status(for: peer))
                 .font(.callout)
                 .foregroundStyle(peer.phase == .failed || peer.phase == .declined ? BackupPalette.warning : BackupPalette.muted)
-            if let message = peer.message {
-                Text(message).font(.callout).foregroundStyle(BackupPalette.muted)
-            }
-            if model.singleRecipientProgressID != peer.id || !peer.isConnected, let progress = peer.progress {
-                if peer.phase == .sending {
-                    CurrentPhotoProgress(progress: peer.photoProgress, receiving: false,
-                                         batchHasPendingPhotos: progress.pending > 0)
-                    BackupProgressBar(completed: progress.total - progress.pending, total: progress.total)
-                }
-                BackupCounters(stored: progress.stored, skipped: progress.skipped,
-                               pending: progress.pending, failed: progress.failures.count)
-                ForEach(progress.failureMessages.sorted(), id: \.self) { message in
-                    Label(message, systemImage: "exclamationmark.circle")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions(for: peer) }
-                VStack(alignment: .leading, spacing: 8) { actions(for: peer) }
-            }
         }
-        .accessibilityElement(children: .contain)
     }
 
     private var rowControlHeight: CGFloat {
@@ -104,14 +122,8 @@ struct BackupDevicesView: View {
         #endif
     }
 
-    @ViewBuilder private func actions(for peer: BackupModel.Peer) -> some View {
+    @ViewBuilder private func connectionActions(for peer: BackupModel.Peer) -> some View {
         if peer.isConnected {
-            if model.singleRecipientProgressID != peer.id && canRetry(peer) {
-                Button("重试这一批") { model.retryPeer(peer.id) }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canSend)
-                    .accessibilityLabel("重试 \(peer.name) 的这一批")
-            }
             let label = isTransferring(peer) ? "中止并断开" : "断开连接"
             Button(label) { model.disconnectPeer(peer.id) }
                 .buttonStyle(.bordered)

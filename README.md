@@ -1,14 +1,14 @@
 # 光影拾记
 
-在 Mac、iPhone、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 Mac、iPhone、iPad、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
-第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以点手机底部的「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
+第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以在手机或平板的导航中点「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
 ## 界面与交互原型
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
 
-Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏提供「备份库」「设置」和「使用指南」。iPhone 底部提供「备份」「备份库」和「使用指南」。[Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [iPhone 交互原型](docs/previews/iphone-prototype.png)
+Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任务，侧栏提供「备份库」「设置」和「使用指南」。iPhone、iPad 和 Android 提供「备份」「备份库」「使用指南」，导航和任务卡随窗口空间调整。 [Mac 设置页](docs/previews/macos-settings.png) · [Mac 深色备份库](docs/previews/macos-library.jpg) · [窄屏交互原型](docs/previews/iphone-prototype.png)
 
 在浏览器中打开交互原型，可切换演示设备或点「手机互传」。配对后在「已配对设备」点「添加设备」，再选一批照片发给两台设备，分别确认或拒绝，单独重试其中一台。原型离线运行，示例照片放在 `Prototype/assets`，品牌图标和摄影主图与原生应用共用 `Apps/Assets.xcassets`。 [交互原型](Prototype/index.html)
 
@@ -20,16 +20,16 @@ Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任�
 
 HarmonyOS 5.0（API 12）起可创建和加入公网中继邀请，扫码或粘贴配对码加入局域网和 Tailscale，也可通过 BLE 发现加入附近局域网邀请。HarmonyOS 6.0（API 20）及更新版本还可创建局域网和 Tailscale 邀请，并通过 LE L2CAP 进行蓝牙配对和传输。具有 NFC 能力的手机可在应用前台读取标签打开附近列表，也可写入空白可写标签。 [鸿蒙使用步骤](docs/user-guide.md#在鸿蒙手机上备份)
 
-配对后两端均可选片和发送，接收端逐批确认。在鸿蒙「备份库」可以预览和导出。打包使用 `scripts/package-harmonyos.sh`，真机安装需配置鸿蒙调试签名。 [鸿蒙架构、构建与验证](docs/harmonyos-client.md)
+手机、平板和电脑共用一个应用，导航和内容列数随窗口大小调整。配对后两端均可选片和发送，接收端逐批确认。在鸿蒙「备份库」可以预览和导出。打包使用 `scripts/package-harmonyos.sh`，真机安装需配置鸿蒙调试签名。 [平板和电脑使用步骤](docs/user-guide.md#在鸿蒙平板和电脑上备份) · [鸿蒙架构、构建与验证](docs/harmonyos-client.md)
 
 ## 向多台设备备份
 
 在「已配对设备」里用「添加设备」为每台接收设备单独配对。勾选接收设备后点「发送照片」。接收端分别确认，发送端可逐台查看结果和重试。每个工作台窗口或手机备份页最多两路同时传输，其中蓝牙最多一路。每台接收设备在自己的库里独立去重。连接随本次会话结束，断开后可重新配对。 [多设备备份步骤](docs/user-guide.md#同时备份到多台设备)
 
-## 从源码运行 Mac 和 iPhone App
+## 从源码运行 Mac、iPhone 和 iPad App
 
-1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 选择 `Memolight iOS` scheme。
-2. Mac 选择本机作为运行目标。调试 iPhone 时，用数据线连接并解锁手机，给 iOS 目标选择签名团队，再在 Xcode 工具栏选中设备。按 **⌘R** 安装并运行。若手机提示信任 Mac 或开启开发者模式，按系统提示操作。[Apple 真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 和 iPad 选择 `Memolight iOS` scheme。
+2. Mac 选择本机作为运行目标。调试 iPhone 或 iPad 时，用数据线连接并解锁设备，给 iOS 目标选择签名团队，再在 Xcode 工具栏选中设备。按 **⌘R** 安装并运行。若设备提示信任 Mac 或开启开发者模式，按系统提示操作。 [Apple 真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 3. 在 Mac「工作台」选择接入渠道，再点击「生成配对码」。局域网可以直接用。首次使用远程渠道时，先在 Mac 侧栏「设置」中填写该渠道的参数，点「保存 Tailscale」或「保存公网中继」。工作台只使用已保存的参数，缺参时「生成配对码」置灰。手机扫描或粘贴完整配对码，两端点击「确认配对」。使用附近配对时，在手机上找到此 Mac，再到两端核对校验码。
 4. 在 Mac 或 iPhone 上选择照片并发送，在另一端确认接收。Mac 首次接收时可以当场选择保存目录。本批结束后，任一端都可以继续发送。传输期间请保持两端应用打开。断线后重新配对即可重试。
 

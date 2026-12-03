@@ -31,7 +31,8 @@ struct BackupLibraryView: View {
             }
             if model.records.isEmpty && model.folder != nil && model.isLoadingLibrary && model.libraryReadError == nil {
                 ProgressView("正在读取备份库…")
-                    .frame(maxWidth: .infinity, minHeight: 230)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
                     .backupPanel()
             } else if model.records.isEmpty && model.libraryReadError == nil {
                 emptyLibrary
@@ -88,7 +89,8 @@ struct BackupLibraryView: View {
             }
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, minHeight: 230)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
         .backupPanel()
     }
 

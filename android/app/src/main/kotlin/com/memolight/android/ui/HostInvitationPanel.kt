@@ -63,15 +63,14 @@ internal fun HostChannelPicker(
     var address by rememberSaveable { mutableStateOf(settings.tailnetAddress) }
     var relayHost by rememberSaveable { mutableStateOf(settings.relayHost) }
     var relayPort by rememberSaveable { mutableStateOf(settings.relayPort.toString()) }
-    var relayKey by remember { mutableStateOf("") }
+    val relayKey = model.relayAccessKey
     val port = relayPort.toIntOrNull()?.takeIf { it in 1..65535 }
     val savedRelayKey = settings.hasRelayKey(relayHost, port)
     val permissions = remember { nearbyHostPermissions() }
     val allowed = { permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } }
-    var pending by remember { mutableStateOf<HostRequest?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        val request = pending
-        pending = null
+        val request = model.pendingHostPermission
+        model.pendingHostPermission = null
         if (request != null) {
             if (allowed()) model.publishInvitation(request) else model.hostingPermissionDenied()
         }
@@ -79,7 +78,7 @@ internal fun HostChannelPicker(
     fun publish(request: HostRequest) {
         if (!request.publishesBluetooth || allowed()) model.publishInvitation(request)
         else {
-            pending = request
+            model.pendingHostPermission = request
             permission.launch(permissions)
         }
     }
@@ -122,7 +121,7 @@ internal fun HostChannelPicker(
                     )
                     OutlinedTextField(
                         value = relayKey,
-                        onValueChange = { if (it.length <= 64) relayKey = it },
+                        onValueChange = { if (it.length <= 64) model.relayAccessKey = it },
                         label = { Text("中继访问密钥") },
                         supportingText = { Text(if (savedRelayKey) "此服务器已保存访问密钥。" else "请输入 64 位十六进制密钥。") },
                         singleLine = true,
@@ -146,7 +145,6 @@ internal fun HostChannelPicker(
                         else -> HostRequest(channel)
                     }
                     publish(request)
-                    if (channel == PairingChannel.RELAY) relayKey = ""
                 }) { Text(if (channel == PairingChannel.BLUETOOTH) "开始蓝牙配对" else "生成配对码") }
                 if (channel == PairingChannel.LAN) {
                     TextButton(onClick = { publish(HostRequest(channel, nearby = true)) }) { Text("开启附近配对") }

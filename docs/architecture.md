@@ -1,12 +1,12 @@
 # 光影拾记架构
 
-Mac、iPhone、Android 和鸿蒙使用同一备份流程与会话协议。Mac 从 Finder 读取原件，手机使用各自平台的相册入口。 [参考架构与重构决策](architecture-comparison.md)
+Mac、iPhone、iPad、Android 和鸿蒙使用同一备份流程与会话协议。Mac 从 Finder 读取原件，手机和平板使用各自平台的相册入口。 [参考架构与重构决策](architecture-comparison.md)
 
 ## 模块与依赖
 
 ```mermaid
 flowchart TD
-    Apps[iPhone 与 Mac App] --> Core[BackupCore]
+    Apps[Apple 应用] --> Core[BackupCore]
     Apps --> LAN[BackupLAN]
     Apps --> Storage[BackupStorage]
     Apps --> Sources[BackupSources]
@@ -27,11 +27,17 @@ flowchart TD
 
 平台权限与界面留在 App。局域网模块只通过 `BackupReceiver` 处理备份。源端本地照片 ID 和备份目录路径都留在本机。`Apps/` 是两个 Xcode target 共享的可构建文件夹。新增 Swift 文件会被两端收录，平台专有实现使用条件编译。`Info.plist` 与 Mac entitlements 通过各自的构建设置传入。 [Apple 的工程文件夹说明](https://developer.apple.com/documentation/xcode/managing-files-and-folders-in-your-xcode-project)
 
+iPhone 与 iPad 由同一个 iOS target 打包。`Presentation` 依据可用窗口空间和系统字号调整导航和工作台布局。当前页面、配对、选片和批次状态由同一工作台实例持有。相机层按设备方向调整取景。 [Apple 的构建设置](https://developer.apple.com/documentation/xcode/build-settings-reference#Targeted-Device-Families)
+
 ### Android 模块
 
 `android/app` 依赖 `android/protocol`。应用模块用 Compose 和 ViewModel 管理页面与用户操作，接入系统选片、局域网发现和文件授权。协议模块在 Kotlin/JVM 上运行，负责邀请、设备 TLS、帧和批次状态，通过 `BackupLibrary` 和照片快照边界访问平台文件。两端共享的是线上协议和测试夹具。Android 分别管理自己的应用专用备份目录和导出授权。 [Android 客户端架构与进度](android-client.md)
 
+Compose 按应用可用宽度调整导航与图库列数。备份任务卡依序铺满内容宽度。ViewModel 在 Activity 因旋转或调整窗口重建时继续持有会话、选片和待处理的系统结果。配对码与密钥草稿通过 ViewModel 的内存状态传递。 [Android 配置变化](https://developer.android.com/guide/topics/resources/runtime-changes)
+
 ### 鸿蒙模块
+
+手机、平板和电脑共用 `entry` 模块与 `BackupWorkspace`。`pages/` 根据窗口尺寸调整导航和内容列数。`storage/` 在电脑使用系统文件选择器，在手机和平板使用系统相册选择器。两个入口返回授权 URI，后续走同一条原件读取和备份流程。
 
 `harmonyos/entry` 使用 Stage 和 ArkUI。纯 TypeScript 协议层沿用 v3 帧与邀请夹具。ArkTS 平台适配提供 mDNS、证书固定的 TLS、华为 Scan Kit、BLE 发现和前台 NFC 标签读写。相册、文件、图片解码和导出权限留在平台边界。HarmonyOS 5 支持创建和加入公网中继邀请，以及加入局域网和 Tailscale。HarmonyOS 6.0（API 20）及更新版本还可创建局域网和 Tailscale 邀请，并通过 LE L2CAP 配对和传输。 [鸿蒙架构与开发约束](harmonyos-client.md)
 

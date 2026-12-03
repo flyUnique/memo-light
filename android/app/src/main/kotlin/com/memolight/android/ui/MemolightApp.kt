@@ -9,12 +9,19 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -23,12 +30,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -38,8 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -65,20 +74,18 @@ import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.PhotoFailure
 import com.memolight.protocol.PhotoStage
 
+private val destinations = listOf("备份" to R.drawable.backup, "备份库" to R.drawable.photos, "使用指南" to R.drawable.guide)
+private val deviceActionPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp)
+
 @Composable
 internal fun MemolightApp(model: BackupViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = LocalActivity.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var exportPhoto by remember { mutableStateOf<LibraryPhoto?>(null) }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(150)) { model.select(it) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
-        val photo = exportPhoto
-        exportPhoto = null
-        if (photo != null && target != null) model.export(photo, target)
-    }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::finishExport)
 
     val incoming = state.incoming
     LaunchedEffect(incoming) { if (incoming != null) tab = 0 }
@@ -87,76 +94,109 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
         onStopOrDispose { if (activity?.isChangingConfigurations != true) model.stopHosting() }
     }
 
-    val openLibrary = { tab = 1 }
+    val selectTab = { index: Int ->
+        if (tab == 0 && index != 0) model.clearPairingDrafts()
+        tab = index
+    }
+    val openLibrary = { selectTab(1) }
     val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffc4bbff))
     else lightColorScheme(primary = Color(0xff5749c5))
     MaterialTheme(colorScheme = scheme) {
+        WorkspaceScaffold(tab, selectTab) {
+            when (tab) {
+                0 -> BackupPage(state, model, openLibrary) {
+                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                1 -> LibraryPage(
+                    state.photos,
+                    state.loadingLibrary,
+                    state.libraryLoadFailed,
+                    state.libraryMessage,
+                    retry = model::retryLibrary,
+                    preview = { photo ->
+                        try {
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", photo.file)
+                            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, photo.mimeType)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            })
+                        } catch (_: ActivityNotFoundException) {
+                            model.previewUnavailable()
+                        } catch (_: IllegalArgumentException) {
+                            model.previewUnavailable()
+                        } catch (_: SecurityException) {
+                            model.previewUnavailable()
+                        }
+                    },
+                    share = { photo ->
+                        try {
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", photo.file)
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = photo.mimeType
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(share, null))
+                        } catch (_: ActivityNotFoundException) {
+                            model.shareUnavailable()
+                        } catch (_: IllegalArgumentException) {
+                            model.shareUnavailable()
+                        } catch (_: SecurityException) {
+                            model.shareUnavailable()
+                        }
+                    },
+                    export = { photo ->
+                        model.prepareExport(photo)
+                        export.launch(photo.name)
+                    },
+                )
+                else -> GuidePage()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkspaceScaffold(tab: Int, selectTab: (Int) -> Unit, content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val sideNavigation = usesSideNavigation(maxWidth)
         Scaffold(bottomBar = {
-            NavigationBar {
-                val destinations = listOf("备份" to R.drawable.backup, "备份库" to R.drawable.photos, "使用指南" to R.drawable.guide)
-                destinations.forEachIndexed { index, (label, icon) ->
-                    NavigationBarItem(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        icon = { Icon(painterResource(icon), contentDescription = null) },
-                        label = { Text(label) },
-                    )
+            if (!sideNavigation) {
+                NavigationBar {
+                    destinations.forEachIndexed { index, (label, icon) ->
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { selectTab(index) },
+                            icon = { Icon(painterResource(icon), contentDescription = null) },
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
         }) { insets ->
-            Column(Modifier.fillMaxSize().padding(insets)) {
-                Text(
-                    "光影拾记", style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                )
-                when (tab) {
-                    0 -> BackupPage(state, model, openLibrary) {
-                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            Row(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets)) {
+                if (sideNavigation) {
+                    NavigationRail {
+                        destinations.forEachIndexed { index, (label, icon) ->
+                            NavigationRailItem(
+                                selected = tab == index,
+                                onClick = { selectTab(index) },
+                                icon = { Icon(painterResource(icon), contentDescription = null) },
+                                label = { Text(label) },
+                            )
+                        }
                     }
-                    1 -> LibraryPage(
-                        state.photos,
-                        state.loadingLibrary,
-                        state.libraryLoadFailed,
-                        state.libraryMessage,
-                        retry = model::retryLibrary,
-                        preview = { photo ->
-                            try {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", photo.file)
-                                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, photo.mimeType)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                })
-                            } catch (_: ActivityNotFoundException) {
-                                model.previewUnavailable()
-                            } catch (_: IllegalArgumentException) {
-                                model.previewUnavailable()
-                            } catch (_: SecurityException) {
-                                model.previewUnavailable()
-                            }
-                        },
-                        share = { photo ->
-                            try {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", photo.file)
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = photo.mimeType
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(share, null))
-                            } catch (_: ActivityNotFoundException) {
-                                model.shareUnavailable()
-                            } catch (_: IllegalArgumentException) {
-                                model.shareUnavailable()
-                            } catch (_: SecurityException) {
-                                model.shareUnavailable()
-                            }
-                        },
-                        export = { photo ->
-                            exportPhoto = photo
-                            export.launch(photo.name)
-                        },
-                    )
-                    else -> GuidePage()
+                }
+                Column(Modifier.weight(1f)) {
+                    if (tab != 2 && (tab != 0 || !WindowInsets.isImeVisible)) {
+                        Text(
+                            destinations[tab].first,
+                            style = MaterialTheme.typography.headlineMedium,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp).semantics { heading() },
+                        )
+                    }
+                    content()
                 }
             }
         }
@@ -171,9 +211,14 @@ private val LibraryPhoto.mimeType: String
     }
 
 @Composable
-private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary: () -> Unit, choosePhotos: () -> Unit) {
+private fun BackupPage(
+    state: BackupUiState,
+    model: BackupViewModel,
+    openLibrary: () -> Unit,
+    choosePhotos: () -> Unit,
+) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         state.incoming?.let { offer ->
@@ -185,7 +230,12 @@ private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary
                 }
             }
         }
-        if (state.devices.isNotEmpty()) DevicesPanel(state, model, openLibrary, choosePhotos)
+        if (state.devices.isNotEmpty()) {
+            DevicesPanel(state, model, openLibrary)
+            if (state.connectedCount > 0) {
+                BatchPanel(state, model, choosePhotos)
+            }
+        }
         if (state.connection != ConnectionPhase.READY) {
             state.replacingDevice?.let { Text("重新配对设备 $it", style = MaterialTheme.typography.titleMedium) }
             if (state.connection == ConnectionPhase.DISCONNECTED &&
@@ -203,22 +253,29 @@ private fun BackupPage(state: BackupUiState, model: BackupViewModel, openLibrary
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DevicesPanel(state: BackupUiState, model: BackupViewModel, openLibrary: () -> Unit, choosePhotos: () -> Unit) {
+private fun DevicesPanel(
+    state: BackupUiState,
+    model: BackupViewModel,
+    openLibrary: () -> Unit,
+) {
     val connected = state.connectedCount
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(if (connected > 0) "已配对设备" else "本次设备", style = MaterialTheme.typography.titleLarge)
-            if (state.connection == ConnectionPhase.READY) {
-                TextButton(enabled = state.canAddDevice, onClick = { model.addDevice() }) { Text("添加设备") }
-                if (connected == MAX_PAIRED_DEVICES) Text("已连接 $MAX_PAIRED_DEVICES 台设备。断开一台后可以继续添加。")
-            }
-            if (connected > 0) {
-                if (state.selectionCount == 0) {
-                    Button(onClick = choosePhotos) { Text("选择照片") }
-                } else {
-                    Text("已选 ${state.selectionCount} 张照片")
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (connected > 0) "已配对设备" else "本次设备", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.align(Alignment.CenterVertically))
+                if (state.connection == ConnectionPhase.READY) {
+                    TextButton(
+                        enabled = state.canAddDevice,
+                        onClick = { model.addDevice() },
+                        contentPadding = deviceActionPadding,
+                    ) { Text("添加设备") }
                 }
+            }
+            if (state.connection == ConnectionPhase.READY && connected == MAX_PAIRED_DEVICES) {
+                Text("已连接 $MAX_PAIRED_DEVICES 台设备。断开一台后可以继续添加。")
             }
             state.devices.forEach { device ->
                 key(device.id) {
@@ -226,14 +283,30 @@ private fun DevicesPanel(state: BackupUiState, model: BackupViewModel, openLibra
                     DeviceRow(device, state, connected == 1, model, openLibrary)
                 }
             }
-            if (connected > 0 && state.selectionCount > 0) {
-                HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun BatchPanel(
+    state: BackupUiState,
+    model: BackupViewModel,
+    choosePhotos: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("本批照片", style = MaterialTheme.typography.titleLarge)
+            if (state.selectionCount == 0) {
+                Button(onClick = choosePhotos) { Text("选择照片") }
+            } else {
+                Text("已选 ${state.selectionCount} 张照片")
                 BatchActions("发送照片", model::send, "重新选择", choosePhotos, state.canStart, !state.sending)
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceRow(
     device: PairedDevice,
@@ -242,17 +315,30 @@ private fun DeviceRow(
     model: BackupViewModel,
     openLibrary: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().toggleable(
-            value = device.selected,
-            enabled = device.connected && !state.sending,
-            role = Role.Checkbox,
-            onValueChange = { model.toggleRecipient(device.id) },
-        ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = device.selected, onCheckedChange = null, enabled = device.connected && !state.sending)
-        Text("设备 ${device.id} · ${device.channel.title}", modifier = Modifier.padding(start = 8.dp))
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp).toggleable(
+                value = device.selected,
+                enabled = device.connected && !state.sending,
+                role = Role.Checkbox,
+                onValueChange = { model.toggleRecipient(device.id) },
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = device.selected, onCheckedChange = null, enabled = device.connected && !state.sending)
+            Text("设备 ${device.id} · ${device.channel.title}", modifier = Modifier.padding(start = 8.dp))
+        }
+        if (device.connected) {
+            TextButton(onClick = { model.disconnectPeer(device.id) }, contentPadding = deviceActionPadding) {
+                Text("断开连接")
+            }
+        } else {
+            TextButton(
+                enabled = state.canAddDevice,
+                onClick = { model.addDevice(replacing = device.id) },
+                contentPadding = deviceActionPadding,
+            ) { Text("重新配对") }
+        }
     }
     if (!device.connected) Text("连接已断开")
     if (device.incomingRejected) Text("已拒绝本批照片。")
@@ -293,15 +379,10 @@ private fun DeviceRow(
         OutgoingPhase.COMPLETED -> (progress?.failed ?: 0) > 0
         else -> false
     }
-    if (device.connected) {
-        if (needsRetry || (onlyRecipient && device.outgoing == OutgoingPhase.COMPLETED)) {
-            TextButton(enabled = state.canRetry, onClick = { model.retry(device.id) }) {
-                Text(if (needsRetry) "重试这一批" else "重发同一批")
-            }
+    if (device.connected && (needsRetry || (onlyRecipient && device.outgoing == OutgoingPhase.COMPLETED))) {
+        TextButton(enabled = state.canRetry, onClick = { model.retry(device.id) }) {
+            Text(if (needsRetry) "重试这一批" else "重发同一批")
         }
-        TextButton(onClick = { model.disconnectPeer(device.id) }) { Text("断开连接") }
-    } else {
-        TextButton(enabled = state.canAddDevice, onClick = { model.addDevice(replacing = device.id) }) { Text("重新配对") }
     }
 }
 

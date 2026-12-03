@@ -151,4 +151,42 @@ struct WorkspaceSidebar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
+#else
+struct MobileWorkspaceSidebar: View {
+    @Binding var selection: WorkspaceSection
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    MemolightMark(size: 27).accessibilityHidden(true)
+                    Text("光影拾记").font(.subheadline.weight(.semibold))
+                }
+                .accessibilityElement(children: .combine)
+                ForEach(WorkspaceSection.allCases) { destination in
+                    let selected = selection == destination
+                    Button {
+                        selection = destination
+                    } label: {
+                        Label(destination.title, systemImage: destination.symbol)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .background(selected ? BackupPalette.accentSoft : .clear,
+                                        in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(selected ? BackupPalette.accent : BackupPalette.ink)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(12)
+        }
+        .frame(width: 176)
+        .background(BackupPalette.surface.ignoresSafeArea())
+        .overlay(alignment: .trailing) { Divider().accessibilityHidden(true) }
+        .accessibilityIdentifier("workspaceSidebar")
+    }
+}
 #endif

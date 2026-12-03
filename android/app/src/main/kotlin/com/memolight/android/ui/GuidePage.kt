@@ -6,6 +6,7 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 
 private const val GUIDE_URL = "file:///android_asset/UserGuide/user-guide.html"
@@ -13,7 +14,7 @@ private const val GUIDE_URL = "file:///android_asset/UserGuide/user-guide.html"
 @Composable
 internal fun GuidePage() {
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().clipToBounds(),
         factory = { context ->
             WebView(context).apply {
                 contentDescription = "图文使用指南"

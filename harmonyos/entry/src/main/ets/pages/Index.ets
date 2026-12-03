@@ -1,4 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import pasteboard from '@ohos.pasteboard';
 import { BackupWorkspace, RecipientView, WorkspaceView } from '../backup/BackupWorkspace';
@@ -8,12 +9,14 @@ import { NfcCancelled, NfcTags } from '../nearby/NfcTags';
 import { RecipientCard, TransferCounts, WorkbenchAction } from './BackupComponents';
 import { canScanInvitations, scanInvitation } from './CameraScanner';
 import { LibraryPhoto } from '../storage/PhotoStorage';
+import { SIDE_NAVIGATION_WIDTH, usesWideLayout } from './WindowLayout';
 
 @Entry
 @Component
 struct Index {
   @State private state: WorkspaceView = new WorkspaceView();
   @State private tab: number = 0;
+  @State private wide: boolean = false;
   @State private code: string = '';
   @State private libraryLimit: number = 40;
   @State private preview: LibraryPhoto | undefined = undefined;
@@ -365,15 +368,22 @@ struct Index {
   incoming() {
     Column({ space: 12 }) {
       if (this.state.incomingCount !== undefined) {
-        Text(`设备 ${this.state.incomingDevice} 请求备份 ${this.state.incomingCount} 张照片`)
+        Text(`确认接收 ${this.state.incomingCount} 张照片`)
           .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-        WorkbenchAction({ label: '确认接收', prominent: true, available: true, onPress: () => { this.workspace?.decideIncoming(true); } });
-        WorkbenchAction({ label: '拒绝本批', prominent: false, available: true, onPress: () => { this.workspace?.decideIncoming(false); } });
+        Text(`这批照片来自设备 ${this.state.incomingDevice}，接收后将保存到本机备份库。`)
+          .fontSize(14).fontColor($r('app.color.muted'));
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+          WorkbenchAction({ label: '确认接收', prominent: true, onPress: () => { this.workspace?.decideIncoming(true); } });
+          WorkbenchAction({ label: '拒绝本批', onPress: () => { this.workspace?.decideIncoming(false); } });
+        }.width('100%');
       } else {
-        Text(this.state.receiving ? '正在接收照片' : (this.state.receiveInterrupted ? '接收中断' : '接收结果'))
+        Text(this.state.receiving ? '正在接收照片' : (this.state.receiveInterrupted ? '接收已中断' : '接收结果'))
           .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (this.state.receivedProgress !== undefined) {
           TransferCounts({ progress: this.state.receivedProgress, receiving: true });
+          if (!this.state.receiving && this.state.receivedProgress.stored + this.state.receivedProgress.skipped > 0) {
+            WorkbenchAction({ label: '打开备份库', onPress: () => { this.tab = 1; } });
+          }
         }
       }
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
@@ -383,12 +393,15 @@ struct Index {
   @Builder
   devices() {
     Column({ space: 10 }) {
-      Text('已配对设备').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-      if (!this.state.pairing) {
-        WorkbenchAction({ label: '添加设备', prominent: false, available: this.canEdit() && this.connected() < 8, onPress: () => {
-          this.workspace?.beginPairing();
-        } });
-      }
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Text('已配对设备').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
+        if (!this.state.pairing) {
+          WorkbenchAction({ label: '添加设备', available: this.canEdit() && this.connected() < 8, onPress: () => {
+            this.workspace?.beginPairing();
+          } });
+        }
+      }.width('100%');
       ForEach(this.state.devices, (device: RecipientView) => {
         Divider().color($r('app.color.outline'));
         RecipientCard({
@@ -413,10 +426,15 @@ struct Index {
     Column({ space: 12 }) {
       Text(this.state.selectedPhotos > 0 ? `已选 ${this.state.selectedPhotos} 张照片` : '选择要备份的照片')
         .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-      WorkbenchAction({ label: this.state.selectedPhotos > 0 ? '重新选择' : '选择照片', prominent: this.state.selectedPhotos === 0, available: this.canEdit() && !this.state.pairing, onPress: () => { this.workspace?.pick(); } });
-      if (this.state.selectedPhotos > 0) {
-        WorkbenchAction({ label: '发送照片', prominent: true, available: this.canSend(), onPress: () => { this.workspace?.sendSelected(); } });
-      }
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        if (this.state.selectedPhotos > 0) {
+          WorkbenchAction({ label: '发送照片', prominent: true, available: this.canSend(),
+            onPress: () => { this.workspace?.sendSelected(); } });
+        }
+        WorkbenchAction({ label: this.state.selectedPhotos > 0 ? '重新选择' : '选择照片',
+          prominent: this.state.selectedPhotos === 0, available: this.canEdit() && !this.state.pairing,
+          onPress: () => { this.workspace?.pick(); } });
+      }.width('100%');
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.panel')).borderRadius(16);
   }
@@ -461,18 +479,23 @@ struct Index {
         } else if (this.state.library.length === 0) {
           Text('完成备份后，收到的照片会显示在这里。').fontColor($r('app.color.muted'));
         } else {
-          ForEach(this.state.library.slice(0, this.libraryLimit), (photo: LibraryPhoto) => {
-            Column({ space: 6 }) {
-              Text(photo.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
-              Text(`${Math.ceil(photo.byteCount / 1024)} KB`).fontSize(12).fontColor($r('app.color.muted'));
-              WorkbenchAction({ label: '预览照片', prominent: false, available: true, onPress: () => {
-                this.preview = photo;
-                this.previewVisible = true;
-              } });
-              WorkbenchAction({ label: '导出照片', prominent: false, available: true, onPress: () => { this.workspace?.exportPhoto(photo); } });
-            }.padding(12).width('100%').alignItems(HorizontalAlign.Start)
-              .backgroundColor($r('app.color.panel')).borderRadius(12);
-          }, (photo: LibraryPhoto) => photo.id);
+          GridRow({ columns: this.wide ? 2 : 1, gutter: 12 }) {
+            ForEach(this.state.library.slice(0, this.libraryLimit), (photo: LibraryPhoto) => {
+              GridCol() {
+                Column({ space: 6 }) {
+                  Text(photo.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
+                  Text(`${Math.ceil(photo.byteCount / 1024)} KB`).fontSize(12).fontColor($r('app.color.muted'));
+                  WorkbenchAction({ label: '预览照片', prominent: false, available: true, onPress: () => {
+                    this.preview = photo;
+                    this.previewVisible = true;
+                  } });
+                  WorkbenchAction({ label: '导出照片', prominent: false, available: true,
+                    onPress: () => { this.workspace?.exportPhoto(photo); } });
+                }.padding(12).width('100%').alignItems(HorizontalAlign.Start)
+                  .backgroundColor($r('app.color.panel')).borderRadius(12);
+              }
+            }, (photo: LibraryPhoto) => photo.id);
+          }.width('100%');
           if (this.libraryLimit < this.state.library.length) {
             WorkbenchAction({ label: '显示更多', prominent: false, available: true, onPress: () => { this.libraryLimit += 40; } });
           }
@@ -503,7 +526,7 @@ struct Index {
         Column({ space: 8 }) {
           Text('Tailscale').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
           Text('本机的 Tailscale 地址').fontSize(13).fontColor($r('app.color.muted'));
-          TextInput({ placeholder: '100.x.x.x 或 phone.example.ts.net', text: this.tailnetDraft })
+          TextInput({ placeholder: '100.x.x.x 或 device.example.ts.net', text: this.tailnetDraft })
             .maxLength(255).enabled(!this.loadingSettings && !this.savingTailnet)
             .onChange((value: string) => { this.tailnetDraft = value; this.tailnetStatus = ''; });
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -525,7 +548,7 @@ struct Index {
             .enabled(!this.loadingSettings && !this.savingRelay)
             .onChange((value: string) => { this.relayHost = value; this.relayStatus = ''; });
           Text('TLS 端口').fontSize(13).fontColor($r('app.color.muted'));
-          TextInput({ text: this.relayPort }).type(InputType.Number).maxLength(5)
+          TextInput({ text: this.relayPort }).type(InputType.Number).maxLength(5).constraintSize({ maxWidth: 112 })
             .enabled(!this.loadingSettings && !this.savingRelay)
             .onChange((value: string) => { this.relayPort = value; this.relayStatus = ''; });
           Text('中继访问密钥').fontSize(13).fontColor($r('app.color.muted'));
@@ -553,7 +576,7 @@ struct Index {
       Row() {
         Text('光影拾记').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
       }.padding({ left: 16, right: 16, top: 12, bottom: 6 }).width('100%');
-      Tabs({ barPosition: BarPosition.End, index: this.tab }) {
+      Tabs({ barPosition: this.wide ? BarPosition.Start : BarPosition.End, index: this.tab }) {
         TabContent() { this.workbench(); }.tabBar('备份');
         TabContent() { this.libraryPage(); }.tabBar('备份库');
         TabContent() { this.settingsPage(); }.tabBar('设置');
@@ -562,6 +585,10 @@ struct Index {
             .javaScriptAccess(false);
         }.tabBar('使用指南');
       }.layoutWeight(1).width('100%')
+        .vertical(this.wide)
+        .barMode(this.wide ? BarMode.Scrollable : BarMode.Fixed)
+        .barWidth(this.wide ? SIDE_NAVIGATION_WIDTH : '100%')
+        .barBackgroundColor($r('app.color.panel'))
         .onChange((index: number) => {
           this.tab = index;
           if (index === 1) {
@@ -569,6 +596,10 @@ struct Index {
           }
         });
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+      .onSizeChange((_: SizeOptions, viewport: SizeOptions) => {
+        const wide = usesWideLayout(Number(viewport.width), Number(viewport.height));
+        if (wide !== this.wide) this.wide = wide;
+      })
       .bindSheet(this.previewVisible, this.previewSheet(), { onDisappear: () => {
         this.previewVisible = false;
         this.preview = undefined;

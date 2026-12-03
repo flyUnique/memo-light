@@ -107,6 +107,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
         settings?.let {
             hostDraft.SaveableStateProvider("host-channel") {
                 HostChannelPicker(it, model) {
+                    model.clearPairingDrafts()
                     hostDraft.removeState("host-channel")
                     creating = false
                 }
@@ -118,7 +119,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     var scanning by rememberSaveable { mutableStateOf(false) }
     var manual by rememberSaveable { mutableStateOf(false) }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
-    var code by remember { mutableStateOf("") }
+    val code = model.manualPairingCode
     val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         scanning = allowed
         permissionDenied = !allowed
@@ -126,20 +127,41 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     }
     val cameraAllowed = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val submit = {
-        if (code.isNotBlank()) {
-            model.connect(code)
-            code = ""
-        }
+        if (code.isNotBlank()) model.connect(code)
     }
 
     PairingHero(reconnecting = state.replacingDevice != null || (state.connectedCount == 0 && state.selectionCount > 0)) {
         if (cameraAllowed) scanning = true else permit.launch(Manifest.permission.CAMERA)
     }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(onClick = {
+                model.clearPairingDrafts()
+                creating = true
+            }) { Text("创建配对邀请") }
+            TextButton(onClick = { manual = !manual }) { Text("使用配对码连接") }
+            if (manual) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (permissionDenied) Text("请允许相机访问，或粘贴配对码继续连接。")
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { if (it.length <= 1024) model.manualPairingCode = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("粘贴对方设备的配对码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        singleLine = true,
+                    )
+                    Button(enabled = code.isNotBlank(), onClick = submit) { Text("连接设备") }
+                }
+            }
+        }
+    }
     if (scanning && cameraAllowed) {
         PairingScanner(
             onResult = {
                 scanning = false
-                code = ""
                 model.connect(it)
             },
             onClose = { scanning = false },
@@ -148,26 +170,6 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                 manual = true
             },
         )
-    }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { manual = !manual }) { Text("使用配对码连接") }
-            TextButton(onClick = { creating = true }) { Text("创建配对邀请") }
-            if (manual) {
-                if (permissionDenied) Text("请允许相机访问，或粘贴配对码继续连接。")
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { if (it.length <= 1024) code = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("粘贴对方设备的配对码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { submit() }),
-                    singleLine = true,
-                )
-                Button(enabled = code.isNotBlank(), onClick = submit) { Text("连接设备") }
-            }
-        }
     }
 }
 

@@ -70,12 +70,9 @@ struct WorkspaceSettingsView: View {
     private var tailscaleSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Tailscale").font(.headline).accessibilityAddTraits(.isHeader)
-            LabeledContent("此 Mac 的 Tailscale 地址") {
+            settingsField("此 Mac 的 Tailscale 地址") {
                 TextField("100.x.x.x 或 mac.example.ts.net", text: $model.settingsDraft.tailscaleHost)
-                    .accessibilityLabel("此 Mac 的 Tailscale 地址")
             }
-            .font(.callout)
-            .textFieldStyle(.roundedBorder)
             profileActions(for: .tailscale)
         }
         .backupPanel()
@@ -84,25 +81,18 @@ struct WorkspaceSettingsView: View {
     private var relaySettings: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("公网中继").font(.headline).accessibilityAddTraits(.isHeader)
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
-                GridRow {
-                    Text("中继服务器")
+            VStack(alignment: .leading, spacing: 9) {
+                settingsField("中继服务器") {
                     TextField("relay.example.com", text: $model.settingsDraft.relayHost)
-                        .accessibilityLabel("中继服务器")
                 }
-                GridRow {
-                    Text("TLS 端口")
+                settingsField("TLS 端口") {
                     TextField("443", text: $model.settingsDraft.relayPort)
-                        .accessibilityLabel("TLS 端口")
+                        .frame(maxWidth: 100)
                 }
-                GridRow {
-                    Text("中继访问密钥")
+                settingsField("中继访问密钥") {
                     SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
-                        .accessibilityLabel("中继访问密钥")
                 }
             }
-            .font(.callout)
-            .textFieldStyle(.roundedBorder)
             if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
                 Text("无法读取已保存的中继访问密钥，请重新输入。")
                     .font(.caption).foregroundStyle(BackupPalette.warning)
@@ -113,6 +103,15 @@ struct WorkspaceSettingsView: View {
             profileActions(for: .relay)
         }
         .backupPanel()
+    }
+
+    private func settingsField<Field: View>(_ title: String, @ViewBuilder field: () -> Field) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(title).frame(width: 144, alignment: .leading)
+            field().accessibilityLabel(title)
+        }
+        .font(.callout)
+        .textFieldStyle(.roundedBorder)
     }
 
     private func profileActions(for channel: PairingChannel) -> some View {

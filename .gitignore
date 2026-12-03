@@ -23,6 +23,7 @@ xcuserdata/
 /android/.kotlin/
 /android/local.properties
 /android/**/build/
+/android/protocol/bin/
 *.jks
 *.keystore
 

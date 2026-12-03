@@ -6,6 +6,7 @@
     { "name": "muted", "value": "#B5B4CC" },
     { "name": "accent", "value": "#6654DA" },
     { "name": "accent_text", "value": "#FFFFFF" },
+    { "name": "secondary_action_text", "value": "#BCB2FF" },
     { "name": "outline", "value": "#393B52" }
   ]
 }

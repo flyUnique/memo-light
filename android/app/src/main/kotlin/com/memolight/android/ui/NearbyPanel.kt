@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,8 +44,8 @@ internal fun NearbyPanel(state: BackupUiState, model: BackupViewModel) {
     val activity = LocalActivity.current
     val context = LocalContext.current
     val adapter = remember(context) { NfcAdapter.getDefaultAdapter(context) }
-    var tagAction by remember { mutableStateOf<TagAction?>(null) }
-    var tagMessage by remember { mutableStateOf<String?>(null) }
+    var tagAction by rememberSaveable { mutableStateOf<TagAction?>(null) }
+    var tagMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val permissions = remember { nearbyBluetoothPermissions() }
     val allowed = { permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -63,8 +64,8 @@ internal fun NearbyPanel(state: BackupUiState, model: BackupViewModel) {
         if (tagMessage == null) tagAction = action
     }
 
-    LifecycleResumeEffect(model) {
-        onPauseOrDispose { model.stopNearbySearch() }
+    LifecycleResumeEffect(model, activity) {
+        onPauseOrDispose { if (activity?.isChangingConfigurations != true) model.stopNearbySearch() }
     }
 
     val action = tagAction
@@ -140,7 +141,7 @@ internal fun NearbyPanel(state: BackupUiState, model: BackupViewModel) {
                 TextButton(onClick = { tagAction = null }) { Text("取消") }
             } else {
                 Text("开启对方设备上的附近配对后，可以用蓝牙查找。")
-                Button(onClick = search) { Text("查找附近设备") }
+                OutlinedButton(onClick = search) { Text("查找附近设备") }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { useTag(TagAction.READ) }) { Text("读取 NFC 标签") }
                     TextButton(onClick = { useTag(TagAction.WRITE) }) { Text("写入 NFC 标签") }

@@ -20,6 +20,9 @@ enum BackupPalette {
 extension View {
     func backupPrimaryAction() -> some View {
         buttonStyle(.borderedProminent).tint(BackupPalette.actionFill)
+            #if os(iOS)
+            .modifier(PrimaryActionForeground())
+            #endif
     }
 
     func backupPanel() -> some View {
@@ -33,6 +36,16 @@ extension View {
             }
     }
 }
+
+#if os(iOS)
+private struct PrimaryActionForeground: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(isEnabled ? .white : BackupPalette.muted)
+    }
+}
+#endif
 
 struct BackupStageTitle<Accessory: View>: View {
     let title: String
@@ -98,14 +111,17 @@ struct BackupCounters: View {
     let failed: Int
 
     var body: some View {
-        let columns = [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 145 : 84),
-                                spacing: 8, alignment: .leading)]
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-            tile("新增", stored, tone: BackupPalette.success)
-            tile("已备份", skipped, tone: BackupPalette.ink)
-            tile("未完成", pending, tone: BackupPalette.ink)
-            if failed > 0 { tile("失败", failed, tone: BackupPalette.warning) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { tiles }
+            VStack(spacing: 8) { tiles }
         }
+    }
+
+    @ViewBuilder private var tiles: some View {
+        tile("新增", stored, tone: BackupPalette.success)
+        tile("已备份", skipped, tone: BackupPalette.ink)
+        tile("未完成", pending, tone: BackupPalette.ink)
+        if failed > 0 { tile("失败", failed, tone: BackupPalette.warning) }
     }
 
     private func tile(_ label: String, _ value: Int, tone: Color) -> some View {
@@ -114,7 +130,8 @@ struct BackupCounters: View {
             Text(label).font(.caption).foregroundStyle(BackupPalette.muted)
         }
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? 145 : 72,
+               maxWidth: .infinity, alignment: .leading)
         .background(BackupPalette.canvas, in: RoundedRectangle(cornerRadius: 11))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) \(value) 张")

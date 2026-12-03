@@ -1,6 +1,6 @@
 # 原生鸿蒙客户端
 
-工程位于 `harmonyos/`。使用 ArkTS、ArkUI 和 Stage 模型，最低兼容 HarmonyOS 5.0.0（API 12），目标设备为手机和平板。 [HarmonyOS 5.0 发布说明](https://developer.huawei.com/consumer/en/doc/harmonyos-releases-V5/overview-V5/) · [Stage 工程](https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V5/start-with-ets-stage-V5)
+工程位于 `harmonyos/`。使用 ArkTS、ArkUI 和 Stage 模型，工程兼容基线为 API 12。手机、平板和电脑共用同一个 `entry` 模块，分别声明 `phone`、`tablet` 和 `2in1` 设备类型。 [Stage 工程](https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V5/start-with-ets-stage-V5) · [模块设备类型](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/module-configuration-file/)
 
 ## 功能与渠道
 
@@ -12,9 +12,15 @@
 | Tailscale | 加入 v2 邀请，按其中的 Tailnet IPv4 或 IPv6 地址直接连接。 | 可创建和加入。创建端监听保存的本机虚拟地址。完整的 `.ts.net` 名称先解析并核对为 Tailnet 地址。两端均需已有可互访的路由。 |
 | 公网中继 | 可创建和加入。创建端在「设置」保存服务器、TLS 端口和中继访问密钥。 | 沿用相同方式。 |
 | 蓝牙传输 | BLE 用于发现附近局域网邀请。 | 两端支持 LE L2CAP 时可创建和加入蓝牙邀请。 |
-| 扫码与 NFC | 通过华为 Scan Kit 扫描二维码，保留完整配对码粘贴入口。具有 NFC 能力的设备可在应用前台读取标签进入附近发现，并向空白可写 NDEF 标签写入固定标记。 | 沿用相同入口。 |
+| 扫码与 NFC | 支持扫码的手机和平板通过华为 Scan Kit 扫描二维码。所有设备都可粘贴完整配对码。具有 NFC 能力的设备可在应用前台读取标签进入附近发现，并向空白可写 NDEF 标签写入固定标记。 | 沿用相同入口。 |
 
 创建局域网和 Tailscale 邀请需要 API 20 的 TLS 服务端关闭接口，以便取消、过期或成功接入后释放临时监听。蓝牙传输检查 API 20 的 LE L2CAP 和 PSM 能力。系统或硬件不具备所选能力时，在当前配对卡提示可用方式。 [Network Kit API 变更](https://developer.huawei.com/consumer/en/doc/harmonyos-releases/js-apidiff-networkkit-6003/) · [蓝牙 Socket](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-bluetooth-socket/) · [Scan Kit 系统扫码](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/scan-scanbarcode-api/) · [NFC 前台读写](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/nfc-tag-access-guide/)
+
+## 窗口与输入
+
+ArkUI 根据当前窗口宽高切换布局。宽度至少为 840 vp 且宽于高度时，标签栏在左侧，备份库可用双列。窄窗和竖窗使用底部标签栏。工作台和设置的卡片依序铺满可用内容宽度，与备份库共用页边距。切换布局时保留当前页面、连接、选片、传输和设置草稿。 [华为平板与电脑适配指南](https://developer.huawei.com/consumer/en/doc/best-practices-V14/bpta-tablet-2in1-guide-V14/)
+
+电脑可复制、粘贴和显示配对码。「选择照片」打开系统文件选择器，只请求用户选中的文件。手机和平板打开系统相册选择器。按钮支持原生鼠标点击与键盘焦点。渠道继续按设备能力启用。 [系统文件选择器](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/select-user-file) · [ArkUI 焦点控制](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-universal-attributes-focus/)
 
 ## 模块与数据边界
 
@@ -24,7 +30,7 @@
 | `network/` | ArkTS mDNS、本地设备身份、TLS 监听和通道适配。中继外层用系统 CA 校验证书链，再检查配置的域名或 IP 与叶证书 SAN。端到端会话仍固定设备证书 SHA-256 指纹，邀请凭证只进入通过设备校验的通道。 |
 | `cpp/` | OpenSSL 3.5 LTS 的 N-API 封装。内存 BIO 限制密文缓冲。加入端在握手中核对叶证书指纹，之后才开放应用数据读写。 [OpenSSL 官方发布](https://www.openssl-library.org/source/) |
 | `nearby/` | 临时 BLE 广播与 GATT 邀请、LE L2CAP 字节流和 NFC 前台读写。GATT 邀请只提供本次 UUID、指纹、到期时间和端口。NFC 标签固定写入 `memolight-nearby:1`，保留已有标签内容。 |
-| `storage/` | 系统相册授权、限长读取、SHA-256 和 JPEG／PNG／HEIC 校验。保存到沙盒备份库，用同卷的暂存目录发布原件与元数据。提交锁覆盖已存在检查与发布，任何旧文件异常均保留旧文件。 |
+| `storage/` | 系统相册或文件选择授权、限长读取、SHA-256 和 JPEG／PNG／HEIC 校验。保存到沙盒备份库，用同卷的暂存目录发布原件与元数据。提交锁覆盖已存在检查与发布，任何旧文件异常均保留旧文件。 |
 | `backup/` 与 `pages/` | 组合配对渠道、工作台状态和设备批次。提供「备份」「备份库」「设置」「使用指南」。独立保存各设备结果，所有目标读完或退出后释放共享原件快照。 |
 
 鸿蒙的蓝牙和公网中继均使用原生 OpenSSL 内存 BIO。创建端和加入端直接在 LE L2CAP 或中继密文字节流上建立设备 TLS 1.3 会话。因此 HarmonyOS 5 可以通过公网中继创建和加入邀请。进入后台撤销尚待接入的局域网及蓝牙邀请并停止附近发现。远程邀请可在原有效期内短暂切换应用分享。配对和收发都在前台操作。
@@ -54,4 +60,6 @@ scripts/package-harmonyos.sh debug
 - 原生 OpenSSL 在 macOS 主机通过 TLS 1.3 双向传输、错误指纹拒绝和缓冲上限测试，C++ 测试也通过 ASan 和 UBSan。Node 使用主机 N-API 库和实际的 ArkTS 流适配交换并去重照片。另通过运行中的 Python 中继建立双层 TLS，核对错误 CA 或域名时不发送中继凭证，并验证中继在正确票据下双向转发。
 - macOS Swift 和 Android Kotlin/JVM 分别作为邀请端，同运行于 Node 的鸿蒙协议客户端建立证书固定的 TLS 1.3 会话。验证拒收后继续双向备份，接收字节相同，改名重复发送时只留一份。Mac 和 iOS scheme 本机构建通过。
 - 使用公开 OpenHarmony 5.0.0.71 SDK 和 Hvigor 6.26.22，在 Linux x86_64 容器编译并生成未签名验证 HAP。临时验证配置使用 OpenHarmony 的 `default` 设备类型并关闭扫码入口，归档包含 ARM64、x86_64 原生库、ArkTS 字节码和图文指南。 [OpenHarmony 5.0.0 SDK](https://repo.huaweicloud.com/openharmony/os/5.0.0-Release/)
-- 待真机验收的路径包括签名安装、Scan Kit、系统选片与导出、局域网 mDNS、Tailnet、公网接入、LE L2CAP 及 NFC 实物标签。商业打包需要华为 HarmonyOS SDK 和签名材料。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/)
+- 窗口适配的自动化测试覆盖 840 vp 临界点、竖窗回退和三类设备共用入口。改动通过公开 SDK 构建，验证 HAP 内的图文指南与源文件一致。Swift 和 Kotlin/JVM 的两条本机 TLS 互通测试均通过。
+- 2026-12-02 23:06，公开 SDK 的 Linux Previewer 在加载最小测试页时因资源路径无效异常退出一次。修正路径后未再次崩溃，但预览器仍未加载测试页控件。应用没有在预览器中启动，窗口切换和键鼠交互仍待实测。
+- 待真机验收的路径包括三类设备的签名安装、平板横竖切换、电脑窗口缩放和键鼠交互、Scan Kit、系统选片与导出、局域网 mDNS、Tailnet、公网接入、LE L2CAP 及 NFC 实物标签。商业打包需要华为 HarmonyOS SDK 和签名材料。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/)

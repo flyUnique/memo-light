@@ -6,6 +6,7 @@
 
 - Android 可以创建临时邀请或连接现有邀请。平台层注册和撤销 NSD 服务，Kotlin/JVM 协议层处理邀请、TLS 和批次回执。扫码与粘贴使用同一邀请解析入口，自动选择邀请指定的渠道。一次邀请接入一台设备。每条连接每次处理一批，同一会话可交换发起方与接收方。一次选片可发给多台设备，各接收端分别确认。
 - 选片与连接由界面模型持有，批次确认、进度和重试按设备归属。当前备份页同时最多处理两批，其中蓝牙最多一批。多设备发送共享原件快照，每个收件会话独立读取并处理回执。取消时释放当前尝试持有的快照和传输位置。
+- 窗口布局由 Compose 可用空间决定。Activity 重建后恢复当前页面和未完成的用户操作，配对码与密钥草稿留在 ViewModel 内存。用横屏、宽窗和窄分屏核对配对、系统授权、选片与导出回调。 [Android 配置变化](https://developer.android.com/guide/topics/resources/runtime-changes)
 - 研制版本最低 API 29，编译和验证基线使用 API 35，Gradle 8.9、AGP 8.7.2、Kotlin 2.1.21，Gradle 进程用 JDK 17 或 21，字节码目标为 17。上架前按分发渠道核对目标 SDK 和权限要求。使用 Gradle Wrapper 固定工具链。 [AGP 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes) · [Kotlin 与 Gradle 兼容表](https://kotlinlang.org/docs/gradle-configure-project.html)
 - 只在用户主动连接时发现局域网设备。匹配邀请对应的会话服务。面向 API 37 或更高版本时，应在发现前获取适用的系统授权，验证拒绝后能够重新发起。直接访问和系统设备选择器的授权路径按实际交互选择。 [Android 局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)
 - 系统 Photo Picker 只授予所选照片。原件流以限长块复制和哈希，使用应用专用目录暂存。接收库提交前核对长度、SHA-256 和格式。相同内容只发布一次，文件名只作展示。所有数据提交完成后才回执。提供用户主动导出入口后，在应用帮助中说明卸载会移除应用专用资料。 [系统选片](https://developer.android.com/training/data-storage/shared/photo-picker) · [应用专用存储](https://developer.android.com/training/data-storage/app-specific)

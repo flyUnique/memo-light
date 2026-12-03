@@ -1,3 +1,4 @@
+import { ColorMetrics, LengthMetrics } from '@kit.ArkUI';
 import { RecipientView } from '../backup/BackupWorkspace';
 import { BatchProgress } from '../protocol/Session';
 
@@ -13,8 +14,10 @@ export struct WorkbenchAction {
       .type(ButtonType.Normal)
       .borderRadius(10)
       .backgroundColor(this.prominent ? $r('app.color.accent') : $r('app.color.canvas'))
-      .fontColor(this.prominent ? $r('app.color.accent_text') : $r('app.color.accent'))
+      .fontColor(this.prominent ? $r('app.color.accent_text') : $r('app.color.secondary_action_text'))
       .constraintSize({ minHeight: 44 })
+      .focusBox({ margin: LengthMetrics.vp(2), strokeWidth: LengthMetrics.vp(2),
+        strokeColor: ColorMetrics.resourceColor($r('app.color.secondary_action_text')) })
       .enabled(this.available)
       .onClick(this.onPress);
   }
@@ -71,18 +74,24 @@ export struct RecipientCard {
 
   build() {
     Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Checkbox({ name: String(this.device.id), group: 'recipients' })
-          .select(this.device.connected && this.device.selected)
-          .selectedColor($r('app.color.accent'))
-          .enabled(this.device.connected && this.editable)
-          .accessibilityText(`选择设备 ${this.device.id} 接收照片`)
-          .onChange((selected: boolean) => { this.setSelected(this.device.id, selected); });
-        Column({ space: 4 }) {
-          Text(`设备 ${this.device.id} · ${this.device.route}`)
-            .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
-          Text(this.device.status).fontColor($r('app.color.muted')).fontSize(13);
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Row({ space: 8 }) {
+          Checkbox({ name: String(this.device.id), group: 'recipients' })
+            .select(this.device.connected && this.device.selected)
+            .selectedColor($r('app.color.accent'))
+            .enabled(this.device.connected && this.editable)
+            .accessibilityText(`选择设备 ${this.device.id} 接收照片`)
+            .onChange((selected: boolean) => { this.setSelected(this.device.id, selected); });
+          Column({ space: 4 }) {
+            Text(`设备 ${this.device.id} · ${this.device.route}`)
+              .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
+            Text(this.device.status).fontColor($r('app.color.muted')).fontSize(13);
+          }.alignItems(HorizontalAlign.Start).flexShrink(1);
+        }
+        if (this.device.connected) {
+          WorkbenchAction({ label: '断开连接', onPress: () => { this.disconnect(this.device.id); } });
+        }
       }.width('100%');
       if (this.device.progress !== undefined) {
         TransferCounts({ progress: this.device.progress });
@@ -92,12 +101,13 @@ export struct RecipientCard {
           WorkbenchAction({ label: '重试这一批', available: this.editable,
             onPress: () => { this.retry(this.device.id); } });
         }
-        WorkbenchAction({ label: '断开连接', onPress: () => { this.disconnect(this.device.id); } });
       } else {
-        WorkbenchAction({ label: '重新配对', available: this.reconnectAvailable,
-          onPress: () => { this.reconnect(this.device.id); } });
-        WorkbenchAction({ label: '移除设备', available: this.removeAvailable,
-          onPress: () => { this.remove(this.device.id); } });
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+          WorkbenchAction({ label: '重新配对', available: this.reconnectAvailable,
+            onPress: () => { this.reconnect(this.device.id); } });
+          WorkbenchAction({ label: '移除设备', available: this.removeAvailable,
+            onPress: () => { this.remove(this.device.id); } });
+        }.width('100%');
       }
     }.padding({ top: 6, bottom: 6 }).width('100%').alignItems(HorizontalAlign.Start);
   }

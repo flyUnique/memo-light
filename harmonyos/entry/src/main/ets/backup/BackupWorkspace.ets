@@ -526,7 +526,7 @@ export class BackupWorkspace {
     this.picking = true;
     const attempt = this.generation;
     try {
-      const selection = await selectPhotos();
+      const selection = await selectPhotos(this.context, deviceInfo.deviceType === '2in1');
       if (selection.length === 0 || this.generation !== attempt || !this.canEdit() ||
         this.view.pairing || this.recipients.size === 0) {
         return;

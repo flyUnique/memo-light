@@ -1,9 +1,9 @@
 import { common } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 
 export function canScanInvitations(): boolean {
-  return canIUse('SystemCapability.Multimedia.Scan.ScanBarcode');
+  return deviceInfo.deviceType !== '2in1' && canIUse('SystemCapability.Multimedia.Scan.ScanBarcode');
 }
 
 export async function scanInvitation(context: common.UIAbilityContext): Promise<string> {

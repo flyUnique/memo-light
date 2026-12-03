@@ -22,12 +22,18 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     var onError: ((String) -> Void)?
     private let camera = CameraSession()
     private var preview: AVCaptureVideoPreviewLayer?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var previewRotation: NSKeyValueObservation?
     private var reported = false
     private var configuring = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(cameraWasInterrupted(_:)),
+            name: AVCaptureSession.wasInterruptedNotification, object: camera.capture
+        )
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -63,10 +69,22 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
             return
         }
         output.metadataObjectTypes = [.qr]
+        if camera.capture.isMultitaskingCameraAccessSupported {
+            camera.capture.isMultitaskingCameraAccessEnabled = true
+        }
         let layer = AVCaptureVideoPreviewLayer(session: camera.capture)
         layer.videoGravity = .resizeAspectFill
         view.layer.addSublayer(layer)
         preview = layer
+
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: layer)
+        rotationCoordinator = coordinator
+        previewRotation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) {
+            [weak self] coordinator, _ in
+            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+            // The rotation coordinator delivers updates on the main queue.
+            MainActor.assumeIsolated { self?.updatePreviewRotation(angle) }
+        }
         view.setNeedsLayout()
         camera.start()
     }
@@ -74,6 +92,23 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         preview?.frame = view.bounds
+    }
+
+    private func updatePreviewRotation(_ angle: CGFloat) {
+        guard let connection = preview?.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
+    }
+
+    @objc private nonisolated func cameraWasInterrupted(_ notification: Notification) {
+        guard let reason = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber,
+              reason.intValue == AVCaptureSession.InterruptionReason.videoDeviceNotAvailableWithMultipleForegroundApps.rawValue
+        else { return }
+        Task { @MainActor [weak self] in
+            guard let self, !reported, viewIfLoaded?.window != nil else { return }
+            reported = true
+            camera.stop()
+            onError?("多窗口时相机不可用，请粘贴配对码。")
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

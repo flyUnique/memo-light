@@ -7,6 +7,7 @@ import AppKit
 #else
 import Photos
 import QuickLook
+import UIKit
 #endif
 
 struct BackupView: View {
@@ -18,8 +19,12 @@ struct BackupView: View {
     @State private var selectedFiles: [URL] = []
     @State private var filePanel: NSOpenPanel?
     #else
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var heightClass
+    @State private var workspaceSize = CGSize.zero
     @State private var showScanner = false
+    @State private var showsManualPairing = false
     @State private var nearbySearch: NearbySearch?
     @State private var nearbyTag = NearbyNFCTag()
     @State private var tagTask: Task<Void, Never>?
@@ -103,6 +108,7 @@ struct BackupView: View {
                 guard !visible else { return }
                 nearbySearch = nil
                 showScanner = false
+                showsManualPairing = false
                 tagTask?.cancel()
             }
             .quickLookPreview($preview)
@@ -126,6 +132,7 @@ struct BackupView: View {
                     } onError: { message in
                         guard showScanner, canStartJoining else { return }
                         showScanner = false
+                        showsManualPairing = true
                         model.showNotice(message)
                     }
                     .navigationTitle("扫描配对码")
@@ -153,12 +160,26 @@ struct BackupView: View {
         }
         .frame(minWidth: 640, minHeight: 450)
         #else
-        TabView(selection: $section) {
-            ForEach(WorkspaceSection.allCases) { destination in
-                page(destination, compact: true)
-                    .tabItem { Label(destination.title, systemImage: destination.symbol) }
-                    .tag(destination)
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+            && workspaceSize.width >= 840 && workspaceSize.width > workspaceSize.height
+            && !typeSize.isAccessibilitySize
+        HStack(spacing: 0) {
+            if wide { MobileWorkspaceSidebar(selection: $section) }
+            TabView(selection: $section) {
+                ForEach(WorkspaceSection.allCases) { destination in
+                    page(destination, compact: !wide)
+                        .tabItem { Label(destination.title, systemImage: destination.symbol) }
+                        .tag(destination)
+                        .toolbar(wide ? .hidden : .automatic, for: .tabBar)
+                }
             }
+            // Keep the platform's bottom tabs in narrow iPad windows.
+            .environment(\.horizontalSizeClass, .compact)
+        }
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGSize.self, of: \.size) { workspaceSize = $0 }
+                .ignoresSafeArea(.keyboard)
         }
         #endif
     }
@@ -183,7 +204,7 @@ struct BackupView: View {
                 #if os(macOS)
                 WorkspaceSummary(model: model)
                 #endif
-                workspace
+                workspace(compact: compact)
                 #if os(macOS)
                 if !showsPairing || model.hasPendingPeer { notice }
                 #else
@@ -209,33 +230,34 @@ struct BackupView: View {
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                pageHeader(destination)
+                pageHeader(destination, compact: compact)
                 content()
             }
-            .frame(maxWidth: 960)
+            .frame(maxWidth: .infinity, alignment: .leading)
             #if os(macOS)
             .padding(.horizontal, compact ? 24 : 32)
             .padding(.top, 24)
             .padding(.bottom, 28)
             #else
-            .padding(.horizontal, 18)
+            .padding(.horizontal, compact ? 18 : 24)
             .padding(.vertical, 16)
             #endif
-            .frame(maxWidth: .infinity, alignment: .center)
         }
         .id(destination)
         .background(BackupPalette.canvas)
         .accessibilityIdentifier(destination.identifier)
     }
 
-    private func pageHeader(_ destination: WorkspaceSection) -> some View {
+    private func pageHeader(_ destination: WorkspaceSection, compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             #if os(iOS)
-            HStack(spacing: 7) {
-                MemolightMark(size: 22).accessibilityHidden(true)
-                Text("光影拾记").font(.subheadline.weight(.semibold))
+            if compact && heightClass != .compact {
+                HStack(spacing: 7) {
+                    MemolightMark(size: 22).accessibilityHidden(true)
+                    Text("光影拾记").font(.subheadline.weight(.semibold))
+                }
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
             #endif
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 16) {
@@ -304,7 +326,11 @@ struct BackupView: View {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label).font(.subheadline.weight(.medium))
         }
+        #if os(macOS)
         .fixedSize(horizontal: true, vertical: false)
+        #else
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+        #endif
         .foregroundStyle(BackupPalette.ink)
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
@@ -331,11 +357,11 @@ struct BackupView: View {
         !model.isReady || model.isPairingAdditionalDevice || model.hasPendingPeer
     }
 
-    private var workspace: some View {
+    private func workspace(compact: Bool) -> some View {
         let showsIncoming = model.incomingCount != nil || model.isReceivingBatch
         return VStack(alignment: .leading, spacing: 14) {
             if showsIncoming { batch }
-            if showsPairing { pairing }
+            if showsPairing { pairing(compact: compact) }
             if !model.peers.isEmpty {
                 BackupDevicesView(model: model, showsPairing: showsPairing)
             }
@@ -347,15 +373,17 @@ struct BackupView: View {
         #endif
     }
 
-    private var pairing: some View {
+    private func pairing(compact: Bool) -> some View {
         #if os(macOS)
         BackupPairingView(model: model, makeNearbyPublication: makeNearbyPublication)
         #else
         BackupPairingView(
-            model: model, makeNearbyPublication: makeNearbyPublication, openScanner: { showScanner = true },
+            model: model, makeNearbyPublication: makeNearbyPublication, compact: compact,
+            showsManualEntry: $showsManualPairing,
+            openScanner: { showScanner = true },
             openNearby: { nearbySearch = NearbySearch() },
             readTag: { useTag(write: false) }, writeTag: { useTag(write: true) },
-            tagAvailable: NearbyNFCTag.isAvailable && tagTask == nil
+            tagAvailable: NearbyNFCTag.isAvailable, tagBusy: tagTask != nil
         )
         #endif
     }

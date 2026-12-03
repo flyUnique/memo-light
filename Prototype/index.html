@@ -47,8 +47,8 @@
     .local-device { display: flex; align-items: center; gap: 12px; margin: auto 6px 0; padding: 20px 4px 0; border-top: 1px solid #ffffff20; }
     .local-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #ffffff0f; color: #cfcbeb; }
     .local-device strong { display: block; font-size: 14px; font-weight: 600; }
-    .main { width: 100%; min-width: 0; max-width: 1260px; margin: 0 auto; padding: clamp(30px,4.3vw,64px) clamp(32px,4.4vw,72px) 48px; }
-    .shell.reading .main { display: flex; flex-direction: column; height: 100dvh; }
+    .main { width: 100%; min-width: 0; margin: 0 auto; padding: clamp(30px,4.3vw,64px) clamp(32px,4.4vw,48px) 48px; }
+    .shell.reading .main { display: flex; flex-direction: column; height: 100dvh; max-width: 1260px; }
     .shell.reading .topline { justify-content: flex-end; }
     #guide-reader { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
     .topline { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
@@ -65,7 +65,7 @@
     .device-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px #15192c20; }
     .help { display: grid; place-items: center; color: var(--muted); width: 36px; height: 36px; border-radius: 11px; }
     .help .icon { width: 21px; height: 21px; }
-    .stage, .phone-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(22px,3vw,36px); box-shadow: var(--card-shadow); }
+    .stage, .phone-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; box-shadow: var(--card-shadow); }
     .stage h3,.phone-panel h3,.library-view h3 { font-size: clamp(22px,2.35vw,31px); font-weight: 650; }
     .stage p,.phone-panel p,.library-view p,.samples p { color: var(--muted); margin: 9px 0 20px; }
     .photo-hero {
@@ -84,6 +84,7 @@
     .primary { background: #5749c5; color: white; }
     .secondary { background: var(--surface); border-color: var(--line); }
     .text-button { color: var(--accent); padding-inline: 8px; }
+    .photo-hero .button { min-height: 44px; }
     .photo-hero .primary { color: #33305f; background: #fff; padding: 11px 18px; box-shadow: 0 4px 16px #15122624; }
     .photo-hero .secondary { color: #fff; background: #29143b; border-color: #a7a0bb; }
     .button:disabled { opacity: .5; }
@@ -122,11 +123,10 @@
     .summary-location span { color: var(--muted); }
     .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .settings-actions .hint { flex: 1 1 17rem; min-height: 3.1em; display: grid; align-content: center; }
-    .session-actions { margin-top: 14px; }
     .pending-request { margin-bottom: 14px; }
     .folder-choices { display: grid; gap: 8px; }
     .card-title { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
-    .access-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+    .access-card { display: grid; gap: 12px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
     .access-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
     .device-list { margin-bottom: 16px; }
     .device-list ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
@@ -137,7 +137,8 @@
     .recipient-choice[aria-checked="true"] { background: var(--accent-soft); border-color: var(--selected-line); color: var(--accent); }
     .recipient-choice { min-height: 44px; }
     .recipient-choice .icon { width: 1em; }
-    .group-batches + .stage, .extra-invitation, .extra-invitation + .stage { margin-top: 16px; }
+    .group-batches + .stage, .group-batches + .mobile-workbench, .batch-card + .device-list,
+    .extra-invitation, .extra-invitation + .stage, .extra-invitation + .mobile-workbench { margin-top: 16px; }
     .group-batches .backup-recipient + .backup-recipient { margin-top: 12px; }
     .backup-recipient > .current-photo { width: 100%; }
     .access-options { display: inline-grid; grid-template-columns: repeat(4, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
@@ -146,6 +147,7 @@
     .access-fields { display: grid; gap: 10px; }
     .access-fields label { display: grid; grid-template-columns: minmax(110px,12em) minmax(0,1fr); gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
     .access-fields input { width: 100%; min-width: 0; padding: 7px 9px; font: inherit; border-radius: 7px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
+    .access-fields input[type="number"] { max-width: 7em; }
     .access-fields input:focus-visible { outline: 2px solid var(--accent); }
     .shelf-copy strong { display: block; font-size: 14px; font-weight: 600; }
     .shelf-copy small { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
@@ -172,7 +174,7 @@
     .library-view .thumb { border-radius: 12px; overflow: hidden; }
     .library-view .filename { padding: 7px 0 0; }
     .filesize { display: block; padding: 0; }
-    .empty { display: grid; place-items: center; text-align: center; min-height: 220px; border: 1px solid var(--line); border-radius: 16px; padding: 28px; color: var(--muted); background: var(--surface); }
+    .empty { display: grid; place-items: center; text-align: center; border: 1px solid var(--line); border-radius: 16px; padding: 24px; color: var(--muted); background: var(--surface); }
     .empty > div { display: grid; justify-items: center; gap: 8px; }
     .empty .icon { width: 36px; height: 36px; color: var(--accent); margin-bottom: 2px; }
     .empty strong { color: var(--ink); font-size: 18px; }
@@ -202,25 +204,44 @@
     .nearby-results { display: grid; gap: 12px; margin-top: 12px; }
     .nearby-results p { margin: 0; }
     .pairing-feedback { margin: 12px 0; }
+    .mobile-connect, .mobile-connect-options { display: grid; gap: 14px; align-content: start; }
+    .mobile-connect-options { min-width: 0; }
+    .mobile-connect-options .pairing-feedback { margin: 0; }
+    .mobile-workbench { display: grid; gap: 16px; }
+    .mobile-workbench > .device-list { margin-bottom: 0; }
+    .mobile-workbench > .device-list { border-radius: var(--radius); box-shadow: var(--card-shadow); }
+    .mobile-workbench > .device-list .card-title, .mobile-workbench > div > .stage > h3 { font-size: 1.25rem; }
+    .mobile-workbench > div > .stage > .title-icon { display: none; }
+    .mobile-workbench > div > .stage .photo-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,104px),1fr)); }
     .switch-label { color: var(--muted); font-size: 12px; }
-    .shell[data-device="phone"] .main { max-width: 770px; }
     @media (min-width:641px) {
       .shell[data-device="phone"] { display: flex; flex-direction: column; align-items: center; }
-      .shell[data-device="phone"] .sidebar { position: static; align-self: center; width: min(100%,770px); height: auto; min-height: 0; padding: 24px 32px 0; background: transparent; color: var(--ink); }
+      .shell[data-device="phone"] .sidebar { position: static; width: 100%; height: auto; min-height: 0; padding: 24px clamp(32px,4.4vw,48px) 0; background: transparent; color: var(--ink); }
       .shell[data-device="phone"] .identity { margin: 0; }
       .shell[data-device="phone"] .local-device { display: none; }
       .shell[data-device="phone"] .main { padding-bottom: 84px; }
       .shell.reading[data-device="phone"] { height: 100dvh; min-height: 0; }
       .shell.reading[data-device="phone"] .main { flex: 1; height: auto; min-height: 0; }
-      #phone-nav { position: fixed; z-index: 3; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%,770px); display: flex; padding: 5px 12px; gap: 6px; border-top: 1px solid var(--line); background: var(--surface); }
-      #phone-nav button { flex: 1; min-height: 44px; justify-content: center; color: var(--muted); }
-      #phone-nav button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
-      #phone-nav button[aria-pressed="true"] > .icon { color: inherit; }
-      #phone-nav .device-nav-count { margin: 0; background: transparent; }
+      .shell[data-device="phone"] .device-nav { position: fixed; z-index: 3; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%,770px); display: flex; padding: 5px 12px; gap: 6px; border-top: 1px solid var(--line); background: var(--surface); }
+      .shell[data-device="phone"] .device-nav button { flex: 1; min-height: 44px; justify-content: center; color: var(--muted); }
+      .shell[data-device="phone"] .device-nav button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+      .shell[data-device="phone"] .device-nav button[aria-pressed="true"] > .icon { color: inherit; }
+      .shell[data-device="phone"] .device-nav-count { margin: 0; background: transparent; }
     }
     @media (max-width:1050px) {
       .switch-label { display: none; }
       .main { padding: 30px 30px 40px; }
+    }
+    @media (min-width:840px) and (orientation: landscape) {
+      .shell[data-device="phone"] { display: grid; grid-template-columns: 160px minmax(0,1fr); align-items: start; }
+      .shell[data-device="phone"] .sidebar { position: sticky; align-self: start; width: auto; height: 100svh; padding: 26px 12px; background: var(--surface); border-right: 1px solid var(--line); }
+      .shell[data-device="phone"] .identity { margin-bottom: 22px; }
+      .shell[data-device="phone"] .brand-mark { width: 32px; height: 32px; }
+      .shell[data-device="phone"] .wordmark { font-size: 16px; }
+      .shell[data-device="phone"] .main { padding-bottom: 30px; }
+      .shell.reading[data-device="phone"] .main { height: 100dvh; }
+      .shell[data-device="phone"] .device-nav { position: static; display: grid; width: auto; padding: 0; border: 0; transform: none; }
+      .shell[data-device="phone"] .device-nav button { justify-content: flex-start; padding-inline: 10px; gap: 8px; }
     }
     @media (max-width:830px) {
       .shell { grid-template-columns: 164px minmax(0,1fr); }
@@ -651,7 +672,9 @@
       const tags = !hasSession() ? phonePanel('NFC 标签', '读取光影拾记标签后进入附近配对。',
         'scan', action('读取 NFC 标签', 'discover-nearby', 'nfc', 'secondary', 'scan')
           + action('写入 NFC 标签', 'write-tag', '', 'secondary')) : '';
-      return content + pairingFeedback() + hotspot + tags + samplePreview();
+      const alternatives = pairingFeedback() + hotspot + tags;
+      if (state.pairing === 'scanned') return content + alternatives + samplePreview();
+      return `<div class="mobile-connect">${content}<div class="mobile-connect-options">${alternatives}</div></div>` + samplePreview();
     }
 
     function photoCards(ids, selected) {
@@ -694,7 +717,8 @@
           : `<span><strong>${deviceLabel(target)} · ${channels[channel]}</strong><small class="hint">连接已断开</small></span>`;
         const reconnect = side === 'extra' || target === 'extra' ? 'add-device' : 'repair-primary';
         const control = !connected ? action('重新配对', reconnect, '', 'secondary', 'pair', Boolean(state.extraInvitation), `重新配对 ${deviceLabel(target)}`)
-          : extra ? action('断开连接', 'remove-peer', target, 'text-button', '', false, `断开 ${deviceLabel(target)} 的连接`) : '';
+          : extra ? action('断开连接', 'remove-peer', target, 'text-button', '', false, `断开 ${deviceLabel(target)} 的连接`)
+          : action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'text-button');
         const job = state.groupJobs.get(groupKey(side, target));
         return `<li data-recipient="${target}"><div class="recipient-heading">${checkbox}${control}</div>${job ? groupResult(job, true) : ''}</li>`;
       }).join('');
@@ -776,11 +800,9 @@
         <div class="action-row">${actions}</div>${job.phase === 'running' ? renderPhotoProgress(sending ? job.sender : job.target, job) : ''}</div>`;
     }
 
-    function groupWorkspace(side) {
-      const jobs = [...state.groupJobs.values()];
-      const incoming = jobs.filter(job => job.target === side && !['queued', 'busy'].includes(job.phase));
-      const receive = incoming.length ? `<section class="stage group-batches"><h3>接收照片</h3>${incoming.map(job => groupResult(job, false)).join('')}</section>` : '';
-      return receive + photoPicker(side, true);
+    function groupReceive(side) {
+      const incoming = [...state.groupJobs.values()].filter(job => job.target === side && !['queued', 'busy'].includes(job.phase));
+      return incoming.length ? `<section class="stage group-batches"><h3>接收照片</h3>${incoming.map(job => groupResult(job, false)).join('')}</section>` : '';
     }
 
     function photoPicker(side, group = false) {
@@ -792,7 +814,7 @@
       const choose = action(selected.size ? '重新选择' : '选择照片', 'choose-photos', '',
         selected.size ? 'secondary' : 'primary', 'photos', group && (!connections(side).length || hasPendingGroupSend(side)));
       const send = selected.size ? (group ? action('发送照片', 'group-send', '', 'primary', 'arrow', !selectedRecipients(side).length)
-        : action(state.phoneDemo ? '发送照片' : side === 'mac' ? '发送到手机' : '发送到 Mac', 'review', '', 'primary', 'arrow',
+        : action(side === 'mac' && !state.phoneDemo ? '发送到手机' : '发送照片', 'review', '', 'primary', 'arrow',
           !state.recipients[side].has(peer(side)))) : '';
       return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>${detail}</p>
         ${selected.size ? photoCards([...selected]) : ''}<div class="action-row">${send}${choose}</div></div>`;
@@ -935,8 +957,9 @@
       const phoneSide = side === 'extra' ? 'extra' : 'phone';
       const group = Boolean(state.extraPeer) && !busy() && !state.repairingPrimary;
       const connectedHere = connections(side);
-      document.querySelector('.shell').dataset.device = onMac ? 'mac' : 'phone';
-      document.querySelector('.shell').classList.toggle('reading', reading);
+      const shell = document.querySelector('.shell');
+      shell.dataset.device = onMac ? 'mac' : 'phone';
+      shell.classList.toggle('reading', reading);
       const reader = byId('guide-reader');
       reader.hidden = !reading;
       if (reading && !reader.hasAttribute('src')) reader.src = '../docs/user-guide.html';
@@ -949,7 +972,6 @@
         : connectedHere.length === 1 ? '设备已配对 · ' + (secondaryNearby ? '等待附近设备' : channels[connectedHere[0].channel])
         : side === 'extra' ? (state.extraInvitation ? '等待确认配对' : '设备未配对')
         : { offline: '设备未配对', code: invitationStatus, scanned: '等待确认配对 · ' + channels[state.activeChannel] }[state.pairing];
-      const disconnect = paired() ? '<div class="session-actions">' + action(working() ? '中止并断开' : '断开连接', 'disconnect', '', 'secondary') + '</div>' : '';
       byId('local-icon').innerHTML = icon(onMac ? 'mac' : 'phone');
       byId('local-device-name').textContent = state.phoneDemo ? deviceLabel(side) : onMac ? '此 Mac' : '此手机';
       for (const button of document.querySelectorAll('[data-action="device"]')) {
@@ -973,13 +995,24 @@
       const request = groupRequest ? action('查看接收请求', 'group-jump', 'mac', 'primary')
         : state.job?.phase === 'review' && receiver() === 'mac' ? action('查看接收请求', 'jump', 'mac-accept', 'primary') : '';
       const pending = state.tabs.mac !== 'work' && request ? `<div class="pending-request">${request}</div>` : '';
-      const connectedWork = (side) => pairedDevices(side) + extraPairingPanel(side)
-        + (group || side === 'extra' ? groupWorkspace(side) : batchWorkspace(side) + disconnect);
+      function connectedWork(side) {
+        const devices = pairedDevices(side);
+        const invite = extraPairingPanel(side);
+        const grouped = group || side === 'extra';
+        const receive = grouped ? groupReceive(side) : '';
+        const batch = grouped ? photoPicker(side, true) : batchWorkspace(side);
+        if (side === 'mac' && !state.phoneDemo) return devices + invite + receive + batch;
+        if (!grouped && state.job && receiver() === side && ['review', 'running'].includes(state.job.phase)) {
+          return batch + devices + invite;
+        }
+        return `${receive}${invite}<div class="mobile-workbench">${devices}<div>${batch}</div></div>`;
+      }
+      const hostInvite = extraPairingPanel('mac');
       const hostWork = state.phoneDemo && !state.creatingInvite && state.pairing === 'offline'
-        && !group && !state.repairingPrimary
+        && !group && !state.repairingPrimary && !hostInvite
         ? hero('连接设备', '选择接入渠道并创建邀请，在另一台手机上扫码或查找附近设备。',
           action('创建配对邀请', 'creation', '', 'primary', 'qr')) + pairingFeedback()
-        : workspaceSummary() + (paired() || group ? connectedWork('mac') : macPairing());
+        : workspaceSummary() + (paired() || group ? connectedWork('mac') : hostInvite || macPairing());
       byId('mac-content').setAttribute('aria-label', `${deviceLabel('mac')} 工作区`);
       byId('mac-content').hidden = !onHost || (reading && !pending);
       byId('mac-content').innerHTML = pending + (state.tabs.mac === 'guide' ? '' : state.tabs.mac === 'library' ? libraryView('mac')
@@ -991,7 +1024,7 @@
       phoneBody.setAttribute('aria-label', `${deviceLabel(phoneSide)} 工作区`);
       phoneBody.innerHTML = state.tabs[phoneSide] === 'library' ? libraryView(phoneSide)
         : phoneSide === 'extra' ? (state.extraInvitation ? extraPairingPanel('extra') : connectedWork('extra'))
-        : paired() || group ? connectedWork('phone') : phonePairing();
+        : paired() || group ? connectedWork('phone') : extraPairingPanel('phone') || phonePairing();
       if (previous && pane && !pane.hidden) {
         const replacement = [...pane.querySelectorAll('[data-action]')].find((candidate) =>
           !candidate.closest('[inert]') && candidate.dataset.action === previous && (candidate.dataset.value ?? '') === value
@@ -1529,11 +1562,16 @@
           closeExtraInvitation('已取消本次配对，可继续备份或重新添加设备。');
           focus = '[data-action="add-device"]';
           break;
-        case 'group-jump':
+        case 'group-jump': {
           state.device = value;
           state.tabs[value] = 'work';
+          const destination = value === 'mac' ? '#mac-content' : '#phone-body';
+          focus = button.closest('.extra-invitation')
+            ? `${destination} .extra-invitation .action-row button:not(:disabled)`
+            : `${destination} .group-batches .action-row :is([data-action="group-accept"],[data-action="choose-folder"])`;
           window.scrollTo({ top: 0, behavior: 'instant' });
           break;
+        }
         case 'group-recipient':
           if (!connections(side).some(item => item.target === value)) return;
           if (state.recipients[side].has(value)) state.recipients[side].delete(value);
@@ -1645,7 +1683,9 @@
         case 'disconnect': {
           if (name === 'cancel-code' ? state.pairing !== 'code' : !hasSession()) return;
           const wasPaired = paired();
-          focus = pairingStartFocus(side, state.nearby);
+          focus = wasPaired && state.extraInvitation?.owner === side
+            ? `${pane} .extra-invitation .action-row button:not(:disabled)`
+            : pairingStartFocus(side, state.nearby);
           if (working()) interrupt(false);
           else {
             resetPairing();
