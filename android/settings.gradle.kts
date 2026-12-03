@@ -9,6 +9,7 @@ pluginManagement {
         kotlin("android") version "2.1.21"
         kotlin("jvm") version "2.1.21"
         id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+        id("org.jetbrains.compose") version "1.8.2"
     }
 }
 
@@ -22,6 +23,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "Memolight"
 include(":protocol")
-if (!providers.gradleProperty("protocolOnly").isPresent) {
+if (providers.gradleProperty("windowsOnly").isPresent) {
+    include(":windows")
+    project(":windows").projectDir = file("../windows")
+} else if (!providers.gradleProperty("protocolOnly").isPresent) {
     include(":app")
 }

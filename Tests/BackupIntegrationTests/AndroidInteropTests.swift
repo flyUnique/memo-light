@@ -32,6 +32,8 @@ struct AndroidInteropTests {
             let certificate = URL(fileURLWithPath: try #require(environment["MEMOLIGHT_TEST_RELAY_CA"]))
             session = try await LANSession.connect(invitation: LANInvitation(qrPayload: payload),
                                                    relayTrustAnchor: Data(contentsOf: certificate))
+        case "lan-device":
+            session = try await LANSession.connect(invitation: LANInvitation(qrPayload: payload))
         default:
             session = try await LANSession.connect(invitation: LANInvitation(qrPayload: payload), endpoint: endpoint)
         }

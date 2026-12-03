@@ -17,6 +17,8 @@ import com.memolight.android.pairing.NearbyDevice
 import com.memolight.android.pairing.PairingHostSettings
 import com.memolight.android.pairing.PairingHostSettingsStore
 import com.memolight.android.pairing.PublishedInvitation
+import com.memolight.protocol.SharedPhotoSnapshots
+import com.memolight.protocol.TransferSlots
 import com.memolight.protocol.BackupSession
 import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.HostedPairing

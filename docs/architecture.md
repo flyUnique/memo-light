@@ -59,6 +59,8 @@ Compose 按应用可用宽度调整导航与图库列数。备份任务卡依序
 
 二维码、会话消息、照片备份库和 Mac 的本地身份文件分别管理版本。局域网继续生成 `memolight-backup:1:`，包含会话 UUID、凭证、指纹和到期时间。远程渠道生成 `memolight-backup:2:`，增加渠道、目标地址、端口以及中继专用的加入票据。邀请格式与会话协议独立。各渠道共用 **v3** 会话消息。使用附近发现或蓝牙时，两端均需支持 `nearbyHello`。版本不同的设备在握手阶段终止连接。照片只会在配对与批次确认后写入。备份库格式为 **v1**，由 `.memolight-format` 标记。
 
+Windows 客户端位于 `windows/`，与 Android 共用 `android/protocol/` 中的 Kotlin/JVM 线上协议、共享快照和并发预算。Windows 提供桌面配对、存储、WinRT 蓝牙与 PC/SC NFC 适配，并用 Compose Desktop 组合应用。 [Windows 客户端架构](windows-client.md)
+
 ### 接入渠道
 
 | 渠道 | 定位与建连 | 所需条件 |

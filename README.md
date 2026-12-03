@@ -1,6 +1,6 @@
 # 光影拾记
 
-在 Mac、iPhone、iPad、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 Mac、Windows、iPhone、iPad、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
 第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以在手机或平板的导航中点「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
@@ -21,6 +21,12 @@ Mac 工作台可选择本次接入渠道、查看接收位置和处理备份任�
 HarmonyOS 5.0（API 12）起可创建和加入公网中继邀请，扫码或粘贴配对码加入局域网和 Tailscale，也可通过 BLE 发现加入附近局域网邀请。HarmonyOS 6.0（API 20）及更新版本还可创建局域网和 Tailscale 邀请，并通过 LE L2CAP 进行蓝牙配对和传输。具有 NFC 能力的手机可在应用前台读取标签打开附近列表，也可写入空白可写标签。 [鸿蒙使用步骤](docs/user-guide.md#在鸿蒙手机上备份)
 
 手机、平板和电脑共用一个应用，导航和内容列数随窗口大小调整。配对后两端均可选片和发送，接收端逐批确认。在鸿蒙「备份库」可以预览和导出。打包使用 `scripts/package-harmonyos.sh`，真机安装需配置鸿蒙调试签名。 [平板和电脑使用步骤](docs/user-guide.md#在鸿蒙平板和电脑上备份) · [鸿蒙架构、构建与验证](docs/harmonyos-client.md)
+
+## Windows 11
+
+Windows 11 x64 工作台提供局域网、Tailscale 和公网中继的创建与加入。配对后，两端可交替发送照片。Windows 之间可使用 BLE GATT 直传，BLE 也可发现其他平台发布的附近局域网邀请。配有兼容 PC/SC 读卡器的电脑可以读写 Type 4 NFC 标签。
+
+在 Windows 上运行 `scripts/package-windows.ps1` 构建 MSI 或应用目录。 [Windows 架构、打包与验证](docs/windows-client.md) · [Windows 使用步骤](docs/user-guide.md#在-windows-电脑上备份)
 
 ## 向多台设备备份
 

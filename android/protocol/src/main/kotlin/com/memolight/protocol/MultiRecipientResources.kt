@@ -1,8 +1,5 @@
-package com.memolight.android.backup
+package com.memolight.protocol
 
-import com.memolight.protocol.PairingChannel
-import com.memolight.protocol.PhotoException
-import com.memolight.protocol.PreparedPhoto
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -10,7 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 
 /** Each intended recipient owns one reader. Originals are released when the last reader consumes or skips them. */
-internal class SharedPhotoSnapshots(
+class SharedPhotoSnapshots(
     count: Int,
     recipients: Int,
     private val prepare: (Int) -> PreparedPhoto,
@@ -68,7 +65,8 @@ internal class SharedPhotoSnapshots(
     override fun close() = slots.forEach(::release)
 }
 
-internal class TransferSlots {
+/** Limits parallel batches for one workspace. Release the returned lease after the batch finishes. */
+class TransferSlots {
     private val total = Semaphore(2)
     private val bluetooth = Semaphore(1)
 

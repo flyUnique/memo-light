@@ -40,3 +40,8 @@ xcuserdata/
 *.hap
 *.hsp
 *.p7b
+
+# Windows desktop build and native bridge outputs
+/windows/build/
+/windows/native/**/bin/
+/windows/native/**/obj/

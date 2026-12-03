@@ -77,6 +77,9 @@ export MEMOLIGHT_TEST_RELAY_PORT
 if [[ ${1:-} == --android ]]; then
     shift
     MEMOLIGHT_ANDROID_INTEROP_CHANNEL=relay scripts/test-android-interop.sh "$@"
+elif [[ ${1:-} == --windows ]]; then
+    shift
+    MEMOLIGHT_ANDROID_INTEROP_CHANNEL=relay scripts/test-windows-interop.sh "$@"
 else
     if [[ $# == 0 ]]; then set -- --filter 'BackupReplayTests|RelayInterruptionTests'; fi
     swift test "$@"
