@@ -1,50 +1,64 @@
-# SwiftPM and Xcode build products
+# Build, test and release outputs
 .build/
 DerivedData/
 /dist/
+*.app
 *.xcarchive/
+*.xcresult/
 *.ipa
 *.dSYM/
+*.apk
+*.aab
+*.hap
+*.hsp
+*.msi
+*.deb
 
 # Local workspace state
 .DS_Store
+Thumbs.db
+.idea/
 xcuserdata/
 *.xcuserstate
 /.swiftpm/xcode/package.xcworkspace/
 
-# Local signing assets
+# Local environments and signing assets
+.env
+.env.*
+!.env.example
 *.p12
+*.pfx
 *.mobileprovision
 *.provisionprofile
+*.jks
+*.keystore
+*.p7b
 
-# Android tools, build products and signing
-/android/.gradle/
-/android/.idea/
-/android/.kotlin/
+# Gradle and native build outputs
+.gradle/
+.kotlin/
+.cxx/
 /android/local.properties
 /android/**/build/
 /android/protocol/bin/
-*.jks
-*.keystore
-
-# HarmonyOS tools, generated assets, build products and signing
-/harmonyos/.hvigor/
-/harmonyos/.idea/
-/harmonyos/.preview/
-/harmonyos/local.properties
-/harmonyos/**/.cxx/
-/harmonyos/**/oh_modules/
-/harmonyos/**/build/
-/harmonyos/entry/src/main/resources/rawfile/UserGuide/
-/harmonyos/entry/src/main/resources/base/media/app_icon.png
-*.hap
-*.hsp
-*.p7b
-
-# Desktop build and native bridge outputs
 /desktop/build/
 /windows/build/
 /windows/native/**/bin/
 /windows/native/**/obj/
 /desktop/native/**/bin/
 /desktop/native/**/obj/
+
+# HarmonyOS tooling and generated resources
+/harmonyos/.hvigor/
+/harmonyos/.preview/
+/harmonyos/local.properties
+/harmonyos/**/oh_modules/
+/harmonyos/**/build/
+/harmonyos/entry/src/main/resources/rawfile/UserGuide/
+/harmonyos/entry/src/main/resources/base/media/app_icon.png
+
+# Local script dependencies and bytecode
+node_modules/
+.venv/
+__pycache__/
+*.pyc
