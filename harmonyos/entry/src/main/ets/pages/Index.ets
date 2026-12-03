@@ -392,14 +392,13 @@ struct Index {
 
   @Builder
   devices() {
-    Column({ space: 10 }) {
+    Column({ space: 8 }) {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         Text('已配对设备').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (!this.state.pairing) {
-          WorkbenchAction({ label: '添加设备', available: this.canEdit() && this.connected() < 8, onPress: () => {
-            this.workspace?.beginPairing();
-          } });
+          WorkbenchAction({ label: '添加设备', compact: true, available: this.canEdit() && this.connected() < 8,
+            onPress: () => { this.workspace?.beginPairing(); } });
         }
       }.width('100%');
       ForEach(this.state.devices, (device: RecipientView) => {

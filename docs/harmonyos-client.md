@@ -20,6 +20,8 @@
 
 ArkUI 根据当前窗口宽高切换布局。宽度至少为 840 vp 且宽于高度时，标签栏在左侧，备份库可用双列。窄窗和竖窗使用底部标签栏。工作台和设置的卡片依序铺满可用内容宽度，与备份库共用页边距。切换布局时保留当前页面、连接、选片、传输和设置草稿。 [华为平板与电脑适配指南](https://developer.huawei.com/consumer/en/doc/best-practices-V14/bpta-tablet-2in1-guide-V14/)
 
+已配对设备的标识、渠道和状态左对齐。空间充足时，添加设备与各设备的连接操作沿卡片右边线对齐。窄窗或放大文字后，连接操作按原顺序换行，批次结果和「重试这一批」继续跟随所属设备。
+
 电脑可复制、粘贴和显示配对码。「选择照片」打开系统文件选择器，只请求用户选中的文件。手机和平板打开系统相册选择器。按钮支持原生鼠标点击与键盘焦点。渠道继续按设备能力启用。 [系统文件选择器](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/select-user-file) · [ArkUI 焦点控制](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-universal-attributes-focus/)
 
 ## 模块与数据边界
@@ -62,4 +64,6 @@ scripts/package-harmonyos.sh debug
 - 使用公开 OpenHarmony 5.0.0.71 SDK 和 Hvigor 6.26.22，在 Linux x86_64 容器编译并生成未签名验证 HAP。临时验证配置使用 OpenHarmony 的 `default` 设备类型并关闭扫码入口，归档包含 ARM64、x86_64 原生库、ArkTS 字节码和图文指南。 [OpenHarmony 5.0.0 SDK](https://repo.huaweicloud.com/openharmony/os/5.0.0-Release/)
 - 窗口适配的自动化测试覆盖 840 vp 临界点、竖窗回退和三类设备共用入口。改动通过公开 SDK 构建，验证 HAP 内的图文指南与源文件一致。Swift 和 Kotlin/JVM 的两条本机 TLS 互通测试均通过。
 - 2026-12-02 23:06，公开 SDK 的 Linux Previewer 在加载最小测试页时因资源路径无效异常退出一次。修正路径后未再次崩溃，但预览器仍未加载测试页控件。应用没有在预览器中启动，窗口切换和键鼠交互仍待实测。
+- 2026-12-03，使用公开 OpenHarmony SDK 的 ArkUI Previewer 渲染生产设备行、选片卡和两种窗口布局。注入本批发送侧的已连接、已拒收、已断开并有部分结果三种状态。320 × 700 vp 深色、默认字号下，局域网和 Tailscale 设备信息与「断开连接」同排，恢复操作在窄屏换行。1100 × 720 vp 浅色、默认字号下，添加设备、断开和断线恢复操作右对齐，两张卡片的左右边缘对齐，同一组数据下选片标题上移约 91 vp。320 vp 浅色下模拟文字放大至 200%，设备名称和恢复按钮文字完整换行。深色使用应用的深色调色板，放大字号由预览夹具模拟，设备配对由本机 TLS 互通用例单独验证。
+- 本轮 Linux Previewer 在 09:46 启动路径校验时退出一次，09:48 因资源路径不符合运行时要求触发一次 SIGABRT，09:53 在截图保存后的退出清理中触发一次 SIGSEGV。修正仅供预览使用的资源目录后重新完成渲染，验证工具保存截图后主动结束进程。故障仅影响预览，商用系统上的签名安装、整机配对、系统字号和键鼠焦点留待设备验证。
 - 待真机验收的路径包括三类设备的签名安装、平板横竖切换、电脑窗口缩放和键鼠交互、Scan Kit、系统选片与导出、局域网 mDNS、Tailnet、公网接入、LE L2CAP 及 NFC 实物标签。商业打包需要华为 HarmonyOS SDK 和签名材料。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/)
