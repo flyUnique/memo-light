@@ -80,6 +80,11 @@ if [[ ${1:-} == --android ]]; then
 elif [[ ${1:-} == --windows ]]; then
     shift
     MEMOLIGHT_ANDROID_INTEROP_CHANNEL=relay scripts/test-windows-interop.sh "$@"
+elif [[ ${1:-} == --ubuntu ]]; then
+    shift
+    [[ "$(uname -s)" == Linux ]] || { printf '%s\n' 'Ubuntu 中继测试需在 Linux 上运行。' >&2; exit 1; }
+    android/gradlew -p android -PdesktopOnly :desktop:test \
+        --tests com.memolight.desktop.pairing.UbuntuBackupTest --rerun "$@"
 else
     if [[ $# == 0 ]]; then set -- --filter 'BackupReplayTests|RelayInterruptionTests'; fi
     swift test "$@"

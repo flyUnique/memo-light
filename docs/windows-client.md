@@ -9,7 +9,7 @@
 | 局域网 | Windows 发布或发现 `_memolight._tcp.local.` 的本次服务。可显示二维码和复制邀请码，也可粘贴完整邀请码。 | 设备 TLS 1.3 核对邀请中的证书指纹。 |
 | Tailscale | Windows 使用设置中已保存的本机 Tailscale 地址创建邀请，也可粘贴其他设备的邀请。 | 监听绑定指定 Tailnet 地址。加入沿用现有邀请地址和端口。 |
 | 公网中继 | Windows 使用已保存的中继端点及密钥注册邀请，也可持本次邀请票据加入。 | 外层 TLS 通过随应用打包的 JDK 信任库验证服务器证书与主机名。中继转发内层设备 TLS 密文。 |
-| 蓝牙直传 | 两台 Windows 使用「开始蓝牙配对」与「查找附近设备」，设备需支持对应的 BLE 中心和外设角色。 | Windows 独立 GATT 服务承载双向 TLS 字节流，使用相同的设备指纹与核对码。现有其他平台的 LE L2CAP 直传需要兼容适配。 |
+| 蓝牙直传 | Windows 与兼容的 Windows 或 Ubuntu 电脑使用「开始蓝牙配对」与「查找附近设备」。设备需支持对应的 BLE 中心和外设角色。 | 桌面 GATT 服务承载双向 TLS 字节流，使用相同的设备指纹与核对码。手机的 LE L2CAP 直传使用独立服务。 |
 | BLE 附近配对 | Windows 可发布或读取现有局域网 BLE 邀请。 | BLE 用于发现，照片走局域网。 |
 | NFC | 使用支持 PC/SC 的非接触读卡器，读取已格式化的 NFC Forum Type 4 标签可打开附近设备列表，也可向空白可写标签写入固定标记。 | 不覆盖已存在的 NDEF 数据。标签只保存公开的发现标记。 |
 
@@ -19,11 +19,11 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `android/protocol/` | Android 和 Windows 共用的纯 Kotlin/JVM 模块。管理线上邀请、会话帧、TLS、批次、共享快照和并发预算。 |
-| `windows/src/main/kotlin/com/memolight/windows/` | Compose Desktop、选片与目录选择、窗口状态和逐台收发。一个工作台最多八条连接、同时两批，其中蓝牙最多一批。 |
-| `windows/.../pairing/` | JmDNS 发现与发布、桌面证书、配对生命周期。按邀请指定渠道建立连接。 |
-| `windows/.../storage/` | SQLite 中的分渠道设置、DPAPI、本地原件快照、JPEG／PNG／HEIC 验证及 v1 文件库。 |
-| `windows/.../nearby/` 与 `windows/native/NearbyBridge/` | NFC PC/SC 读写、WinRT BLE 发布与扫描、GATT 流和辅助进程回收。 |
+| `android/protocol/` | Android 和桌面共用的纯 Kotlin/JVM 模块。管理线上邀请、会话帧、TLS、批次、共享快照和并发预算。 |
+| `desktop/src/main/kotlin/com/memolight/desktop/` | Compose Desktop、选片与目录选择、窗口状态和逐台收发。一个工作台最多八条连接、同时两批，其中蓝牙最多一批。 |
+| `desktop/.../pairing/` | JmDNS 发现与发布、桌面证书、配对生命周期。按邀请指定渠道建立连接。 |
+| `desktop/.../storage/` | SQLite 中的分渠道设置、DPAPI、本地原件快照、JPEG／PNG／HEIC 验证及 v1 文件库。 |
+| `desktop/.../nearby/` 与 `desktop/native/windows/NearbyBridge/` | NFC PC/SC 读写、WinRT BLE 发布与扫描、GATT 流和辅助进程回收。 |
 
 接收端先逐批确认，数据按限长块读写。每张原件校验长度、SHA-256 和格式后，在同一卷的最终位置排他发布，之后才回执。相同文件字节只保存一次，损坏的既有副本保留并报告错误。发送端使用可取消的本地快照，源文件和已完成副本保留。操作读写和网络握手在后台运行。
 

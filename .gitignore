@@ -41,7 +41,10 @@ xcuserdata/
 *.hsp
 *.p7b
 
-# Windows desktop build and native bridge outputs
+# Desktop build and native bridge outputs
+/desktop/build/
 /windows/build/
 /windows/native/**/bin/
 /windows/native/**/obj/
+/desktop/native/**/bin/
+/desktop/native/**/obj/

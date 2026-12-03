@@ -56,7 +56,7 @@
 
 ## Kotlin
 
-Android 和 Windows 模块按 [Kotlin 开发规范](kotlin-guidelines.md)编写。
+Android、Windows 和 Ubuntu 模块按 [Kotlin 开发规范](kotlin-guidelines.md)编写。
 
 ## ArkTS
 

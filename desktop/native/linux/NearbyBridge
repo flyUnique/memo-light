@@ -1,0 +1,482 @@
+#!/usr/bin/python3
+"""BlueZ LE discovery and desktop GATT transport for the Compose process."""
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, suppress
+import os
+import re
+import select
+import signal
+import sys
+import time
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop, threads_init
+from gi.repository import GLib
+
+BLUEZ = "org.bluez"
+OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+ADAPTER = BLUEZ + ".Adapter1"
+DEVICE = BLUEZ + ".Device1"
+GATT_MANAGER = BLUEZ + ".GattManager1"
+GATT_SERVICE = BLUEZ + ".GattService1"
+GATT_CHARACTERISTIC = BLUEZ + ".GattCharacteristic1"
+ADVERTISEMENT_MANAGER = BLUEZ + ".LEAdvertisingManager1"
+ADVERTISEMENT = BLUEZ + ".LEAdvertisement1"
+APPLICATION_PATH = "/org/memolight/nearby"
+
+UUID_PREFIX = "7ab491df-a2d9-46ed-8ba5-0b6929c570"
+SERVICES = {"L": UUID_PREFIX + "64", "W": UUID_PREFIX + "66"}
+OFFER = UUID_PREFIX + "65"
+READ = UUID_PREFIX + "67"
+WRITE = UUID_PREFIX + "68"
+ADDRESS_CODES = {"public": "P", "random": "R"}
+MAX_OFFERS = 24
+MAX_OFFER_SIZE = 128
+CHUNK_SIZE = 244
+OFFER_ID = re.compile(rb"^memolight-nearby:1:([0-9a-f]{6})")
+WAITING = b"\x00"
+DATA = b"\x01"
+FINISHED = b"\x02"
+INPUT = sys.stdin.fileno()
+OUTPUT = sys.stdout.fileno()
+
+
+class NotAuthorized(dbus.DBusException):
+    _dbus_error_name = BLUEZ + ".Error.NotAuthorized"
+
+
+class InvalidOffset(dbus.DBusException):
+    _dbus_error_name = BLUEZ + ".Error.InvalidOffset"
+
+
+class InvalidLength(dbus.DBusException):
+    _dbus_error_name = BLUEZ + ".Error.InvalidValueLength"
+
+
+class InsufficientResources(dbus.DBusException):
+    _dbus_error_name = BLUEZ + ".Error.Failed"
+
+
+def public_offer(payload):
+    if not 1 <= len(payload) <= MAX_OFFER_SIZE:
+        raise OSError("invalid offer length")
+    return base64.b64encode(payload).decode("ascii")
+
+
+def options(**values):
+    return dbus.Dictionary(values, signature="sv")
+
+
+def interface(bus, path, name):
+    return dbus.Interface(bus.get_object(BLUEZ, path, introspect=False), name)
+
+
+def objects(bus):
+    return interface(bus, "/", OBJECT_MANAGER).GetManagedObjects(timeout=2)
+
+
+def adapter_path(devices, peripheral=False):
+    for path, interfaces in sorted(devices.items()):
+        if not interfaces.get(ADAPTER, {}).get("Powered"):
+            continue
+        if peripheral and not (
+            GATT_MANAGER in interfaces
+            and interfaces.get(ADVERTISEMENT_MANAGER, {}).get("SupportedInstances", 0)
+        ):
+            continue
+        return str(path)
+    raise OSError("no enabled Bluetooth adapter")
+
+
+def read_offer(characteristic):
+    return public_offer(characteristic.ReadValue(options(), byte_arrays=True, timeout=4))
+
+
+def address(device):
+    return int(device["Address"].replace(":", ""), 16), ADDRESS_CODES.get(device.get("AddressType"), "U")
+
+
+@contextmanager
+def connected_device(bus, path, deadline):
+    device = interface(bus, path, DEVICE)
+    properties = interface(bus, path, PROPERTIES)
+    already_connected = properties.Get(DEVICE, "Connected", timeout=2)
+    try:
+        if not already_connected:
+            device.Connect(timeout=max(0.25, deadline - time.monotonic()))
+        while not properties.Get(DEVICE, "ServicesResolved", timeout=2):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("GATT discovery timed out")
+            time.sleep(0.1)
+        yield objects(bus)
+    finally:
+        if not already_connected:
+            with suppress(dbus.DBusException):
+                device.Disconnect(timeout=1)
+
+
+def characteristics(remote_objects, path, mode):
+    service_uuid = SERVICES[mode]
+    services = [
+        local_path for local_path, interfaces in remote_objects.items()
+        if interfaces.get(GATT_SERVICE, {}).get("UUID") == service_uuid
+        and interfaces[GATT_SERVICE].get("Device") == path
+    ]
+    if len(services) != 1:
+        raise OSError("unexpected GATT services")
+    remote = {}
+    for location, interfaces in remote_objects.items():
+        props = interfaces.get(GATT_CHARACTERISTIC, {})
+        if props.get("Service") == services[0]:
+            uuid = props["UUID"]
+            if uuid in remote:
+                raise OSError("duplicate GATT characteristic")
+            remote[uuid] = location
+    return remote
+
+
+def resolve_discovered(path, deadline):
+    if time.monotonic() >= deadline:
+        return []
+    try:
+        with closing(dbus.bus.BusConnection(dbus.bus.BUS_SYSTEM)) as bus:
+            props = interface(bus, path, PROPERTIES).GetAll(DEVICE, timeout=2)
+            peer_address, kind = address(props)
+            modes = [mode for mode, uuid in SERVICES.items() if uuid in props.get("UUIDs", [])]
+            if not modes:
+                return []
+            found = []
+            with connected_device(bus, path, min(deadline, time.monotonic() + 5)) as remote:
+                for mode in modes:
+                    try:
+                        offer_path = characteristics(remote, path, mode)[OFFER]
+                        payload = read_offer(interface(bus, offer_path, GATT_CHARACTERISTIC))
+                        found.append(f"{mode} {peer_address} {kind} {payload}")
+                    except (dbus.DBusException, OSError, KeyError):
+                        # An old cached service can coexist with a current advertisement.
+                        continue
+            return found
+    except (dbus.DBusException, OSError, KeyError, ValueError):
+        return []
+
+
+def scan(bus, adapter):
+    loop = GLib.MainLoop()
+    seen = {}
+    service_uuids = set(SERVICES.values())
+    known = {
+        str(path) for path, interfaces in objects(bus).items()
+        if service_uuids.intersection(interfaces.get(DEVICE, {}).get("UUIDs", []))
+    }
+
+    def record(path):
+        if str(path).startswith(adapter + "/dev_") and len(seen) < MAX_OFFERS:
+            seen[str(path)] = None
+
+    def added(path, interfaces):
+        attrs = interfaces.get(DEVICE, {})
+        if service_uuids.intersection(attrs.get("UUIDs", [])):
+            known.add(str(path))
+            if "RSSI" in attrs:
+                record(path)
+
+    def changed(_interface, changed, _invalidated, path):
+        if service_uuids.intersection(changed.get("UUIDs", [])):
+            known.add(str(path))
+        if str(path) in known and {"RSSI", "UUIDs", "ServiceData", "ManufacturerData"}.intersection(changed):
+            record(path)
+
+    bus.add_signal_receiver(added, signal_name="InterfacesAdded", dbus_interface=OBJECT_MANAGER,
+                            bus_name=BLUEZ)
+    bus.add_signal_receiver(changed, signal_name="PropertiesChanged", dbus_interface=PROPERTIES,
+                            bus_name=BLUEZ, arg0=DEVICE, path_keyword="path")
+    radio = interface(bus, adapter, ADAPTER)
+    radio.SetDiscoveryFilter(options(Transport="le", UUIDs=dbus.Array(SERVICES.values(), signature="s")), timeout=2)
+    radio.StartDiscovery(timeout=3)
+    try:
+        GLib.timeout_add(4000, loop.quit)
+        loop.run()
+    finally:
+        radio.StopDiscovery(timeout=2)
+    deadline = time.monotonic() + 12
+    with ThreadPoolExecutor(max_workers=4) as search:
+        for lines in search.map(lambda path: resolve_discovered(path, deadline), seen):
+            for line in lines:
+                print(line, flush=True)
+
+
+class PropertiesObject(dbus.service.Object):
+    def __init__(self, bus, path, name, properties):
+        super().__init__(bus, path)
+        self.path = path
+        self.name = name
+        self.properties = properties
+
+    @dbus.service.method(PROPERTIES, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface_name):
+        if interface_name != self.name:
+            raise dbus.exceptions.UnknownMethodException(interface_name)
+        return self.properties
+
+
+class GattApplication(dbus.service.Object):
+    def __init__(self, bus, objects):
+        super().__init__(bus, APPLICATION_PATH)
+        self.objects = objects
+
+    @dbus.service.method(OBJECT_MANAGER, out_signature="a{oa{sa{sv}}}")
+    def GetManagedObjects(self):
+        return {obj.path: {obj.name: obj.properties} for obj in self.objects}
+
+
+class GattRead(PropertiesObject):
+    def __init__(self, bus, path, service_path, uuid, read):
+        super().__init__(bus, path, GATT_CHARACTERISTIC, {
+            "UUID": uuid, "Service": service_path, "Flags": dbus.Array(["read"], signature="s"),
+        })
+        self.read = read
+
+    @dbus.service.method(GATT_CHARACTERISTIC, in_signature="a{sv}", out_signature="ay", sender_keyword="sender")
+    def ReadValue(self, options, sender):
+        return dbus.ByteArray(self.read(options, sender))
+
+
+class GattWrite(PropertiesObject):
+    def __init__(self, bus, path, service_path, write):
+        super().__init__(bus, path, GATT_CHARACTERISTIC, {
+            "UUID": WRITE, "Service": service_path, "Flags": dbus.Array(["write"], signature="s"),
+        })
+        self.write = write
+
+    @dbus.service.method(GATT_CHARACTERISTIC, in_signature="aya{sv}", byte_arrays=True, sender_keyword="sender")
+    def WriteValue(self, value, options, sender):
+        self.write(bytes(value), options, sender)
+
+
+class Advertisement(PropertiesObject):
+    def __init__(self, bus, mode, name, release):
+        super().__init__(bus, APPLICATION_PATH + "/advertisement", ADVERTISEMENT, {
+            "Type": "peripheral",
+            "ServiceUUIDs": dbus.Array([SERVICES[mode]], signature="s"),
+            "LocalName": name,
+        })
+        self.release = release
+
+    @dbus.service.method(ADVERTISEMENT, sender_keyword="sender")
+    def Release(self, sender):
+        self.release(sender)
+
+
+def stdin_ready():
+    return bool(select.select([INPUT], [], [], 0)[0])
+
+
+def read_exactly(length):
+    result = bytearray()
+    while len(result) < length:
+        data = os.read(INPUT, length - len(result))
+        if not data:
+            raise OSError("publisher closed")
+        result.extend(data)
+    return bytes(result)
+
+
+class Publication:
+    def __init__(self, bus, adapter, mode, expiry, payload):
+        offer_id = OFFER_ID.match(payload)
+        if not offer_id:
+            raise OSError("invalid offer identifier")
+        advertisement_name = "ML" + offer_id[1].decode("ascii").upper() + ("L" if mode == "L" else "B")
+        self.deadline = time.monotonic() + max(0, expiry - time.time())
+        self.payload = payload
+        self.loop = GLib.MainLoop()
+        self.started = False
+        self.peer = None
+        self.from_peer = bytearray()
+        self.bluez_owner = bus.get_name_owner(BLUEZ)
+        self.manager = interface(bus, adapter, GATT_MANAGER)
+        self.advertising = interface(bus, adapter, ADVERTISEMENT_MANAGER)
+        service_path = dbus.ObjectPath(APPLICATION_PATH + "/service")
+        declarations = [
+            PropertiesObject(bus, service_path, GATT_SERVICE, {"UUID": SERVICES[mode], "Primary": True}),
+            GattRead(bus, service_path + "/offer", service_path, OFFER, self.offer),
+        ]
+        if mode == "W":
+            declarations.extend([
+                GattRead(bus, service_path + "/downlink", service_path, READ, self.downlink),
+                GattWrite(bus, service_path + "/uplink", service_path, self.uplink),
+            ])
+        self.application = GattApplication(bus, declarations)
+        self.advertisement = Advertisement(bus, mode, advertisement_name, self.advertisement_released)
+        bus.add_signal_receiver(self.device_changed, signal_name="PropertiesChanged", dbus_interface=PROPERTIES,
+                                bus_name=BLUEZ, arg0=DEVICE, path_keyword="path")
+        bus.add_signal_receiver(self.owner_changed, signal_name="NameOwnerChanged",
+                                dbus_interface="org.freedesktop.DBus", bus_name="org.freedesktop.DBus", arg0=BLUEZ)
+
+    def offer(self, request, sender):
+        if sender != self.bluez_owner or not self.started or self.peer or time.monotonic() >= self.deadline:
+            raise NotAuthorized()
+        offset = request.get("offset", 0)
+        if offset > len(self.payload):
+            raise InvalidOffset()
+        return self.payload[offset:]
+
+    def uplink(self, data, request, sender):
+        device = request.get("device")
+        if sender != self.bluez_owner or not self.started or not device:
+            raise NotAuthorized()
+        if request.get("offset", 0) or request.get("prepare-authorize", False):
+            raise InvalidOffset()
+        if not 1 <= len(data) <= CHUNK_SIZE:
+            raise InvalidLength()
+        first_write = self.peer is None
+        if (first_write and time.monotonic() >= self.deadline) or (self.peer and self.peer != device):
+            raise NotAuthorized()
+        self.flush_incoming()
+        if len(self.from_peer) + len(data) > 8 * CHUNK_SIZE:
+            raise InsufficientResources()
+        if first_write:
+            self.peer = device
+            self.from_peer.extend(b"LINK\n")
+            self.advertising.UnregisterAdvertisement(self.advertisement.path, timeout=2,
+                                                     reply_handler=lambda: None, error_handler=lambda _error: None)
+        self.from_peer.extend(data)
+        self.flush_incoming()
+
+    def downlink(self, request, sender):
+        if sender != self.bluez_owner or not self.peer or self.peer != request.get("device"):
+            raise NotAuthorized()
+        if request.get("offset", 0):
+            raise InvalidOffset()
+        if not stdin_ready():
+            return WAITING
+        chunk = os.read(INPUT, max(1, min(CHUNK_SIZE, request.get("mtu", 23) - 3)))
+        return DATA + chunk if chunk else FINISHED
+
+    def flush_incoming(self):
+        if self.from_peer:
+            try:
+                count = os.write(OUTPUT, self.from_peer)
+                del self.from_peer[:count]
+            except BlockingIOError:
+                pass
+            except BrokenPipeError:
+                self.loop.quit()
+
+    def device_changed(self, _interface, changed, _invalidated, path):
+        if path == self.peer and "Connected" in changed and not changed["Connected"]:
+            self.loop.quit()
+
+    def owner_changed(self, _name, _previous, _current):
+        self.loop.quit()
+
+    def advertisement_released(self, sender):
+        if sender == self.bluez_owner and not self.peer:
+            self.loop.quit()
+
+    def poll(self):
+        if self.peer:
+            self.flush_incoming()
+        elif time.monotonic() >= self.deadline or stdin_ready():
+            self.loop.quit()
+        return GLib.SOURCE_CONTINUE
+
+    def ready(self):
+        print("READY", flush=True)
+        os.set_blocking(OUTPUT, False)
+        self.started = True
+
+    def failed(self, _error):
+        self.loop.quit()
+
+    def service_ready(self):
+        self.advertising.RegisterAdvertisement(self.advertisement.path, options(),
+                                               reply_handler=self.ready, error_handler=self.failed, timeout=4)
+
+    def run(self):
+        # BlueZ calls back to GetManagedObjects/GetAll before completing registration.
+        self.manager.RegisterApplication(dbus.ObjectPath(APPLICATION_PATH), options(), reply_handler=self.service_ready,
+                                         error_handler=self.failed, timeout=4)
+        GLib.timeout_add(50, self.poll)
+        self.loop.run()
+        # The private D-Bus connection owns both registrations and is closed by main.
+        if not self.started:
+            raise OSError("Bluetooth publication failed")
+
+
+def transfer(reader, writer, chunk_size):
+    sent = False
+    idle = True
+    while True:
+        if select.select([INPUT], [], [], 0.03 if idle else 0)[0]:
+            packet = os.read(INPUT, chunk_size)
+            if not packet:
+                return
+            writer.WriteValue(dbus.ByteArray(packet), options(type="request"), timeout=10)
+            sent = True
+        if sent:
+            value = reader.ReadValue(options(), byte_arrays=True, timeout=10)
+            if value == FINISHED:
+                return
+            if value == WAITING:
+                idle = True
+            elif 2 <= len(value) <= CHUNK_SIZE + 1 and value.startswith(DATA):
+                sys.stdout.buffer.write(value[1:])
+                sys.stdout.buffer.flush()
+                idle = False
+            else:
+                raise OSError("invalid Bluetooth frame")
+
+
+def connect(bus, adapter, peer_address, kind):
+    peer = next((
+        path for path, interfaces in objects(bus).items()
+        if str(path).startswith(adapter + "/dev_") and DEVICE in interfaces
+        and address(interfaces[DEVICE]) == (peer_address, kind)
+    ), None)
+    if peer is None:
+        raise OSError("Bluetooth device no longer available")
+    with connected_device(bus, peer, time.monotonic() + 7) as remote:
+        chars = characteristics(remote, peer, "W")
+        mtu = 23
+        with suppress(dbus.DBusException):
+            mtu = interface(bus, chars[WRITE], PROPERTIES).Get(GATT_CHARACTERISTIC, "MTU", timeout=2)
+        chunk = max(1, min(CHUNK_SIZE, mtu - 3))
+        offer = read_offer(interface(bus, chars[OFFER], GATT_CHARACTERISTIC))
+        print(f"OFFER {offer}", flush=True)
+        transfer(interface(bus, chars[READ], GATT_CHARACTERISTIC), interface(bus, chars[WRITE], GATT_CHARACTERISTIC),
+                 chunk)
+
+
+def main(arguments):
+    DBusGMainLoop(set_as_default=True)
+    threads_init()
+    with closing(dbus.bus.BusConnection(dbus.bus.BUS_SYSTEM)) as bus:
+        path = adapter_path(objects(bus), peripheral=arguments[0] == "publish")
+        if arguments == ["scan"]:
+            scan(bus, path)
+        elif len(arguments) == 3 and arguments[0] == "connect" and arguments[2] in ("P", "R", "U"):
+            connect(bus, path, int(arguments[1]), arguments[2])
+        elif len(arguments) == 3 and arguments[0] == "publish" and arguments[1] in SERVICES:
+            expiry = int(arguments[2])
+            length = read_exactly(1)[0]
+            if expiry <= time.time() or not 1 <= length <= MAX_OFFER_SIZE:
+                return 3
+            publication = Publication(bus, path, arguments[1], expiry, read_exactly(length))
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, publication.loop.quit)
+            publication.run()
+        else:
+            return 3
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]) if len(sys.argv) > 1 else 3)
+    except (dbus.DBusException, OSError, KeyError, StopIteration, ValueError):
+        # stdout is the process protocol. Avoid logging addresses or invitation data.
+        sys.exit(3)

@@ -17,7 +17,8 @@ export MEMOLIGHT_ANDROID_INTEROP_DIR="$work"
 export MEMOLIGHT_ANDROID_INTEROP_PHOTO="$PWD/Prototype/assets/lake.jpg"
 export MEMOLIGHT_ANDROID_INTEROP_CHANNEL="${MEMOLIGHT_ANDROID_INTEROP_CHANNEL:-lan-device}"
 unset MEMOLIGHT_ANDROID_INTEROP_HOST
-gradle_test=(android/gradlew -p android -PwindowsOnly :windows:test --tests com.memolight.windows.pairing.DesktopSwiftInteropTest --rerun)
+gradle_test=(android/gradlew -p android -PwindowsOnly --project-cache-dir "$work/gradle-cache"
+    :windows:test --tests com.memolight.desktop.pairing.DesktopSwiftInteropTest --rerun)
 
 fail() {
     printf '%s\n本机验证日志：%s\n' "$1" "$work" >&2

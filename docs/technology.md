@@ -18,7 +18,7 @@
 
 平台 API 选型依据见 [Apple 局域网权限技术说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)、[Apple 局域网 TLS 身份](https://developer.apple.com/documentation/network/creating-an-identity-for-local-network-tls)、[PhotoKit 资源访问](https://developer.apple.com/documentation/photos/phassetresourcemanager)和 [Swift Certificates](https://github.com/apple/swift-certificates)。
 
-Windows 11 客户端使用 Kotlin/JVM、Compose Desktop 与 JDK 21 打包。通过 JmDNS 发现和发布局域网服务。设置用 SQLite，密钥通过 Windows DPAPI 保护，BLE 与 NFC 分别接入 WinRT GATT 和 PC/SC。 [Windows 技术选型与验证](windows-client.md)
+Windows 11 和 Ubuntu 24.04 LTS 共用 Kotlin/JVM、Compose Desktop、JDK 21、JmDNS 和 SQLite。Windows 使用 MSI、DPAPI 和 WinRT。Ubuntu 使用 Debian 安装包、XDG 目录和私有本地加密密钥。两端在安装包中携带 Java 运行时，NFC 使用 PC/SC 接入外部读卡器。 [Windows 技术选型与验证](windows-client.md) · [Ubuntu 技术选型与验证](ubuntu-client.md)
 
 ## 关键取舍
 

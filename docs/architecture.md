@@ -1,6 +1,6 @@
 # 光影拾记架构
 
-Mac、iPhone、iPad、Android 和鸿蒙使用同一备份流程与会话协议。Mac 从 Finder 读取原件，手机和平板使用各自平台的相册入口。 [参考架构与重构决策](architecture-comparison.md)
+Mac、Windows、Ubuntu、iPhone、iPad、Android 和鸿蒙使用同一备份流程与会话协议。桌面端使用系统文件入口读取原件，手机和平板使用各自平台的相册入口。 [参考架构与重构决策](architecture-comparison.md)
 
 ## 模块与依赖
 
@@ -59,7 +59,7 @@ Compose 按应用可用宽度调整导航与图库列数。备份任务卡依序
 
 二维码、会话消息、照片备份库和 Mac 的本地身份文件分别管理版本。局域网继续生成 `memolight-backup:1:`，包含会话 UUID、凭证、指纹和到期时间。远程渠道生成 `memolight-backup:2:`，增加渠道、目标地址、端口以及中继专用的加入票据。邀请格式与会话协议独立。各渠道共用 **v3** 会话消息。使用附近发现或蓝牙时，两端均需支持 `nearbyHello`。版本不同的设备在握手阶段终止连接。照片只会在配对与批次确认后写入。备份库格式为 **v1**，由 `.memolight-format` 标记。
 
-Windows 客户端位于 `windows/`，与 Android 共用 `android/protocol/` 中的 Kotlin/JVM 线上协议、共享快照和并发预算。Windows 提供桌面配对、存储、WinRT 蓝牙与 PC/SC NFC 适配，并用 Compose Desktop 组合应用。 [Windows 客户端架构](windows-client.md)
+Windows 和 Ubuntu 共用 `desktop/` 中的 Compose Desktop 工作台、配对编排、存储接口和离线指南，与 Android 共用 `android/protocol/` 中的 Kotlin/JVM 线上协议、共享快照和并发预算。密钥保护、系统目录选择和附近蓝牙各自接入平台。PC/SC 读写、设备 TLS 和照片内容查重流程共用。 [Windows 客户端架构](windows-client.md) · [Ubuntu 客户端架构](ubuntu-client.md)
 
 ### 接入渠道
 

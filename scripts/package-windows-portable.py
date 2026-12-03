@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 LAUNCHER = r"""@echo off
 setlocal
 set "APP_ROOT=%~dp0"
-start "" "%APP_ROOT%runtime\bin\javaw.exe" -Dfile.encoding=UTF-8 "-Dcompose.application.resources.dir=%APP_ROOT%app" -cp "%APP_ROOT%app\*" com.memolight.windows.MainKt
+start "" "%APP_ROOT%runtime\bin\javaw.exe" -Dfile.encoding=UTF-8 "-Dcompose.application.resources.dir=%APP_ROOT%app" -cp "%APP_ROOT%app\*" com.memolight.desktop.MainKt
 """
 
 

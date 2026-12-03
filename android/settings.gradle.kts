@@ -23,9 +23,12 @@ dependencyResolutionManagement {
 
 rootProject.name = "Memolight"
 include(":protocol")
-if (providers.gradleProperty("windowsOnly").isPresent) {
+if (providers.gradleProperty("desktopOnly").isPresent) {
+    include(":desktop")
+    project(":desktop").projectDir = file("../desktop")
+} else if (providers.gradleProperty("windowsOnly").isPresent) {
     include(":windows")
-    project(":windows").projectDir = file("../windows")
+    project(":windows").projectDir = file("../desktop")
 } else if (!providers.gradleProperty("protocolOnly").isPresent) {
     include(":app")
 }

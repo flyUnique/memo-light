@@ -22,10 +22,10 @@ if (-not $AppImage) {
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $Repo 'dist' }
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
-$ComposeOutput = Join-Path $Repo 'windows/build/compose/binaries/main'
-$NativeStaging = Join-Path $Repo 'windows/build/windows-native'
-$Resources = Join-Path $Repo 'windows/build/nativeResources/windows-x64'
-$Project = Join-Path $Repo 'windows/native/NearbyBridge/NearbyBridge.csproj'
+$ComposeOutput = Join-Path $Repo 'desktop/build/compose/binaries/main'
+$NativeStaging = Join-Path $Repo 'desktop/build/windows-native'
+$Resources = Join-Path $Repo 'desktop/build/nativeResources/windows-x64'
+$Project = Join-Path $Repo 'desktop/native/windows/NearbyBridge/NearbyBridge.csproj'
 $Gradle = Join-Path $Repo 'android/gradlew.bat'
 $GradleProject = Join-Path $Repo 'android'
 

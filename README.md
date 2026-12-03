@@ -1,6 +1,6 @@
 # 光影拾记
 
-在 Mac、Windows、iPhone、iPad、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
+在 Mac、Windows、Ubuntu、iPhone、iPad、Android 和鸿蒙设备之间手动备份照片。支持局域网、Tailscale、自建公网中继和蓝牙，具体渠道取决于设备的系统能力。一次选片可发送给多台已配对设备，每台设备逐批确认接收。源照片和已完成的副本都保留，同一备份库里的相同文件内容只保存一次。
 
 第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以在手机或平板的导航中点「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
@@ -27,6 +27,12 @@ HarmonyOS 5.0（API 12）起可创建和加入公网中继邀请，扫码或粘�
 Windows 11 x64 工作台提供局域网、Tailscale 和公网中继的创建与加入。配对后，两端可交替发送照片。Windows 之间可使用 BLE GATT 直传，BLE 也可发现其他平台发布的附近局域网邀请。配有兼容 PC/SC 读卡器的电脑可以读写 Type 4 NFC 标签。
 
 在 Windows 上运行 `scripts/package-windows.ps1` 构建 MSI 或应用目录。 [Windows 架构、打包与验证](docs/windows-client.md) · [Windows 使用步骤](docs/user-guide.md#在-windows-电脑上备份)
+
+## Ubuntu
+
+Ubuntu 24.04 LTS amd64 工作台支持创建或加入局域网、Tailscale 和公网中继邀请。任一端都可发起下一批备份。Ubuntu 与 Windows 共用工作台、备份库、设置和离线指南。具备对应硬件时，可用 BlueZ 进行附近发现和桌面 GATT 直传，也可通过 PC/SC 读写 Type 4 NFC 标签。
+
+在 Ubuntu 上运行 `scripts/package-ubuntu.sh` 构建带 Java 运行时的 `.deb`。 [Ubuntu 架构、打包与验证](docs/ubuntu-client.md) · [Ubuntu 使用步骤](docs/user-guide.md#在-ubuntu-电脑上备份)
 
 ## 向多台设备备份
 
@@ -94,6 +100,7 @@ MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 | [架构设计](docs/architecture.md) | 模块、配对与传输、存储契约、失败语义和扩展点 |
 | [Android 客户端](docs/android-client.md) | 渠道接入、跨平台协议和验收记录 |
 | [鸿蒙客户端](docs/harmonyos-client.md) | 系统能力、渠道接入和构建验证 |
+| [Windows 客户端](docs/windows-client.md) · [Ubuntu 客户端](docs/ubuntu-client.md) | 共用桌面工作台、网络和硬件接入、系统打包 |
 | [Android 开发规范](docs/android-development.md) · [Kotlin 规范](docs/kotlin-guidelines.md) | 模块约束、验证和官方样例 |
 | [架构对比](docs/architecture-comparison.md) | Apple、Immich、Point-Free 的参考做法与光影拾记的设计取舍 |
 | [技术选型](docs/technology.md) | Apple 框架、依赖版本、方案取舍和构建入口 |
