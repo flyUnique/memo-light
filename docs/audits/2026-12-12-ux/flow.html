@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>光影拾记 · 发送与重试</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #f8f7f4; --card: #fff; --ink: #1e2033; --muted: #595c72; --line: #e2e1e7;
+      --accent: #5749c5; --tint: #efecfb; --warn: #a44425; --success: #207459;
+      font: 100%/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #151622; --card: #212232; --ink: #f2f1fa; --muted: #c4c3d7; --line: #404256;
+        --accent: #c1baff; --tint: #322e50; --warn: #f2ad8f; --success: #81d6b2;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); overflow-wrap: anywhere; }
+    main { width: min(48rem, 92%); margin: clamp(1rem, 5vh, 3rem) auto 3rem; }
+    button, input, label { cursor: pointer; }
+    button {
+      min-height: 44px; border: 1px solid transparent; border-radius: 11px; padding: .55rem 1rem;
+      font: inherit; font-size: .9375rem; font-weight: 600; color: var(--accent); background: var(--tint);
+    }
+    button.primary { background: #5749c5; color: white; }
+    button.quiet { background: transparent; padding-inline: .45rem; }
+    button:disabled { cursor: default; background: var(--canvas); color: var(--muted); border-color: var(--line); }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+    :focus { scroll-margin-block: 1.5rem; }
+    [tabindex="-1"] { border-radius: .25rem; }
+    @media (hover: hover) { button:enabled:hover { text-decoration: underline; text-underline-offset: .25em; } }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(1.6rem, 4vw, 2rem); letter-spacing: -.025em; margin: 1.3rem 0 .8rem; }
+    h2 { font-size: 1.125rem; }
+    p, small { color: var(--muted); font-size: .9rem; }
+    .row, .brand, label { display: flex; align-items: center; gap: .55rem .9rem; }
+    .row { justify-content: space-between; flex-wrap: wrap; }
+    .brand { gap: .55rem; }
+    .brand small { display: block; font-size: .8125rem; }
+    nav { display: flex; flex-wrap: wrap; border: 1px solid var(--line); padding: 4px; border-radius: 15px; gap: 4px; }
+    nav button { flex: 1 1 8em; background: transparent; color: var(--muted); padding-inline: .3rem; }
+    nav button[aria-pressed="true"] { color: var(--accent); background: var(--card); box-shadow: 0 1px 6px #20163519; }
+    article {
+      background: var(--card); border: 1px solid var(--line); border-radius: 19px; padding: clamp(1rem, 4vw, 1.5rem);
+      margin-top: 1rem; box-shadow: 0 4px 20px #211d3905;
+    }
+    .photo { display: flex; align-items: center; gap: 1.1rem; flex-wrap: wrap; }
+    .photo img { width: clamp(7rem, 21vw, 10rem); aspect-ratio: 3/2; object-fit: cover; border-radius: 11px; }
+    .photo div { flex: 1 1 13rem; }
+    .photo p { margin-top: .22rem; }
+    .foot, .device { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+    .foot p { flex: 1 1 16rem; }
+    .device { margin-top: .7rem; padding-top: .7rem; }
+    label { min-height: 44px; gap: .7rem; }
+    input { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; accent-color: #5749c5; }
+    .device small { display: block; }
+    .warn { color: var(--warn); }
+    .ok { color: var(--success); }
+    .prompt { background: var(--tint); border-color: var(--accent); }
+    .prompt h2 { color: var(--accent); }
+    .prompt p { margin: .35rem 0 1rem; color: var(--ink); }
+    .prompt .row { justify-content: flex-start; }
+    @media (max-width: 35rem) {
+      .photo { gap: .85rem; }
+      .photo img { width: 27%; }
+      .photo div { flex-basis: 59%; }
+      .foot button { width: 100%; }
+      .foot p { flex-basis: 100%; }
+      .row { column-gap: .55rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="row">
+      <div class="brand">
+        <img src="../../../Apps/Assets.xcassets/AppIcon.appiconset/mac-128.png" width="44" height="44" alt="">
+        <div><strong>光影拾记</strong><small>交互建议 · 仅使用样张</small></div>
+      </div>
+      <button id="reset" class="quiet">重置示例</button>
+    </header>
+    <h1>备份工作台</h1>
+    <nav aria-label="选择示例">
+      <button aria-pressed="true" aria-controls="single">重试与新选片</button>
+      <button aria-pressed="false" aria-controls="multiple">多设备发送</button>
+    </nav>
+
+    <article id="request" class="prompt" hidden aria-labelledby="recipient">
+      <h2 id="recipient" tabindex="-1" aria-describedby="details"></h2>
+      <p id="details"></p>
+      <div class="row">
+        <button id="accept" class="primary" aria-describedby="recipient details">确认接收</button>
+        <button id="decline" class="quiet" aria-describedby="recipient details">拒绝本批</button>
+      </div>
+    </article>
+
+    <section id="single" aria-label="重试与新选片">
+      <article>
+        <div class="photo">
+          <img src="../../../Prototype/assets/lake.jpg" alt="湖景样张">
+          <div>
+            <h2 id="lake">批次 A · 湖景</h2>
+            <p>1 张 · 发送给设备 8C21F4</p>
+            <p>局域网</p>
+          </div>
+        </div>
+        <div class="row foot">
+          <p id="lakeStatus" role="status" tabindex="-1" aria-labelledby="lake lakeStatus"></p>
+          <button id="retry" aria-describedby="lake lakeStatus">重试这一批</button>
+        </div>
+      </article>
+      <article>
+        <div class="photo">
+          <img src="../../../Prototype/assets/coast.jpg" alt="海岸样张">
+          <div>
+            <h2 id="coast">新选片 B · 海岸</h2>
+            <p>1 张 · 发送给设备 8C21F4</p>
+            <p>局域网</p>
+          </div>
+        </div>
+        <div class="row foot">
+          <p id="coastStatus" role="status" tabindex="-1" aria-labelledby="coast coastStatus"></p>
+          <button id="submit" class="primary" aria-describedby="coast coastStatus">发送照片</button>
+        </div>
+      </article>
+    </section>
+
+    <section id="multiple" aria-label="多设备发送" hidden>
+      <article>
+        <div class="row"><h2>已配对设备</h2><small id="count"></small></div>
+        <div class="row device">
+          <label>
+            <input type="checkbox" checked aria-describedby="firstStatus">
+            <span>设备 8C21F4<small>局域网</small></span>
+          </label>
+          <p id="firstStatus" role="status" tabindex="-1"></p>
+          <button class="retry-device" aria-label="重试这一批，设备 8C21F4" hidden>重试这一批</button>
+        </div>
+        <div class="row device">
+          <label>
+            <input type="checkbox" checked aria-describedby="secondStatus">
+            <span>设备 6D39B2<small>Tailscale</small></span>
+          </label>
+          <p id="secondStatus" role="status" tabindex="-1"></p>
+          <button class="retry-device" aria-label="重试这一批，设备 6D39B2" hidden>重试这一批</button>
+          <button id="idle">模拟恢复空闲</button>
+        </div>
+      </article>
+      <article>
+        <div class="photo">
+          <img src="../../../Prototype/assets/coast.jpg" alt="海岸样张">
+          <div>
+            <h2>海岸 · 1 张</h2>
+            <p id="targets"></p>
+          </div>
+        </div>
+        <div class="row foot">
+          <p id="hint" role="status"></p>
+          <button id="send" class="primary" aria-describedby="targets hint" disabled>发送照片</button>
+        </div>
+      </article>
+    </section>
+  </main>
+  <script>
+    const byId = id => document.getElementById(id);
+    const tabs = [...document.querySelectorAll('nav button')];
+    const checks = [...document.querySelectorAll('input')];
+    const retries = [...document.querySelectorAll('.retry-device')];
+    const ids = ['8C21F4', '6D39B2'];
+    const actions = ['retry', 'submit'];
+    const photos = ['批次 A · 湖景', '批次 B · 海岸'];
+    const status = [['lakeStatus', 'coastStatus'], ['firstStatus', 'secondStatus']];
+    const initial = () => ({ queue: [], targets: [], saved: [false, false], result: ['', ''], busy: true });
+    const examples = [initial(), initial()];
+    let page = 0;
+
+    function message(id, text, tone = '') {
+      const node = byId(id);
+      if (node.textContent !== text) node.textContent = text;
+      node.className = tone;
+    }
+
+    function selection() {
+      return checks.flatMap((box, i) => box.checked ? [i] : []);
+    }
+
+    function render() {
+      const { queue, targets, saved, result, busy } = examples[page];
+      const waiting = queue.length > 0;
+      byId('request').hidden = !waiting;
+      if (waiting) {
+        const device = ids[page ? queue[0] : 0];
+        message('recipient', '模拟接收端 · 设备 ' + device);
+        const channel = page && queue[0] === 1 ? 'Tailscale' : '局域网';
+        message('details', 'Mac 通过' + channel + '请求发送 1 张照片。确认后将保存到本机备份库。');
+      }
+      status[page].forEach((id, i) => {
+        const fallback = page ? (i === 1 && busy ? '正在接收另一批照片' : '空闲')
+                              : (i === 0 ? '对方已拒绝接收。重试只发送湖景。' : '已选海岸，尚未发送。');
+        const text = queue.includes(i) ? '等待接收端确认' : result[i] || fallback;
+        message(id, text, /拒绝|正在接收/.test(text) ? 'warn' : text.startsWith('新增') ? 'ok' : '');
+      });
+      if (!page) {
+        actions.forEach((id, i) => {
+          byId(id).disabled = waiting;
+          byId(id).textContent = result[i].includes('拒绝') ? '重试这一批'
+            : saved[i] ? '重发同一批' : i === 0 ? '重试这一批' : '发送照片';
+        });
+        byId('coast').textContent = saved[1] || result[1] || queue.includes(1) ? photos[1] : '新选片 B · 海岸';
+        return;
+      }
+      const selected = selection();
+      const blocked = busy && selected.includes(1);
+      retries.forEach((button, i) => {
+        button.hidden = !result[i].includes('拒绝') || queue.includes(i);
+        button.disabled = waiting;
+      });
+      checks.forEach(box => box.disabled = waiting);
+      byId('idle').hidden = !busy;
+      byId('send').disabled = waiting || blocked || !selected.length;
+      message('count', '已勾选 ' + selected.length + ' 台');
+      const list = (waiting ? targets : selected).map(i => '设备 ' + ids[i]).join('、');
+      message('targets', !list ? '未选择接收设备' : (waiting ? '本批接收设备为' : blocked ? '已勾选' : '将发送给') + list);
+      const hint = waiting ? '还有 ' + queue.length + ' 台设备待确认。'
+        : !list ? '请勾选至少一台设备。'
+        : blocked ? '设备 6D39B2 正忙。请取消勾选该设备，或等它空闲后再发送。'
+        : '请核对接收设备，再点「发送照片」。';
+      message('hint', hint, blocked ? 'warn' : '');
+    }
+
+    function offer(targets) {
+      examples[page].targets = targets;
+      examples[page].queue = [...targets];
+      render();
+      byId('recipient').focus();
+    }
+
+    function decide(accepted) {
+      const { queue, saved, result } = examples[page];
+      const i = queue.shift();
+      result[i] = accepted ? (saved[i] ? '新增 0 张 · 已备份 1 张' : '新增 1 张 · 已备份 0 张') : '对方已拒绝接收。';
+      if (accepted) saved[i] = true;
+      render();
+      byId(queue.length ? 'recipient' : status[page][i]).focus();
+    }
+
+    tabs.forEach((tab, i) => tab.onclick = () => {
+      page = i;
+      tabs.forEach((item, index) => {
+        item.setAttribute('aria-pressed', index === page);
+        byId(item.getAttribute('aria-controls')).hidden = index !== page;
+      });
+      render();
+    });
+    byId('reset').onclick = () => {
+      examples[page] = initial();
+      if (page) checks.forEach(box => box.checked = true);
+      render();
+    };
+    actions.forEach((id, i) => byId(id).onclick = () => offer([i]));
+    retries.forEach((button, i) => button.onclick = () => offer([i]));
+    checks.forEach(box => box.onchange = render);
+    byId('idle').onclick = () => {
+      examples[1].busy = false;
+      render();
+      if (!checks[1].disabled) checks[1].focus();
+      else byId('recipient').focus();
+    };
+    byId('send').onclick = () => offer(selection());
+    byId('accept').onclick = () => decide(true);
+    byId('decline').onclick = () => decide(false);
+    render();
+  </script>
+</body>
+</html>

@@ -4,6 +4,12 @@
 
 第一次使用，可以在 Mac 侧栏或「帮助」菜单打开「使用指南」，也可以在手机或平板的导航中点「使用指南」。正文和配图都能在应用内离线查看。 [在仓库中阅读图文使用指南](docs/user-guide.md) · [Mac 应用内阅读界面](docs/previews/macos-user-guide.png)
 
+## 无需安装客户端的网页传输
+
+Mac、Windows 或 Ubuntu 打开「工作台」，选「局域网」并点「开启网页传输」。另一台设备在同一局域网用系统相机扫码，或在浏览器打开「复制链接」得到的完整链接。先在浏览器的证书详情中核对电脑显示的 SHA-256 指纹。无法核对或不匹配时请取消。链接两分钟内有效，只接入一台设备。
+
+双方确认配对后都可以发照片，每批由接收端确认。发到电脑的照片进入所选备份库，发到网页的照片需在关闭页面前下载保存。 [使用说明](docs/user-guide.md#用浏览器传照片) · [原理与测试](docs/technology.md#网页传输)
+
 ## 界面与交互原型
 
 ![Mac 原生工作台](docs/previews/macos-workspace.png)
@@ -39,6 +45,8 @@ Ubuntu 24.04 LTS amd64 工作台支持创建或加入局域网、Tailscale 和�
 在「已配对设备」里用「添加设备」为每台接收设备单独配对。勾选接收设备后点「发送照片」。接收端分别确认，发送端可逐台查看结果和重试。每个工作台窗口或手机备份页最多两路同时传输，其中蓝牙最多一路。每台接收设备在自己的库里独立去重。连接随本次会话结束，断开后可重新配对。 [多设备备份步骤](docs/user-guide.md#同时备份到多台设备)
 
 ## 从源码运行 Mac、iPhone 和 iPad App
+
+在 Mac 上验证 iOS 时，运行 `scripts/test-ios-simulator.py`。脚本使用独立的 iOS 26.5 测试设备，避开会反复触发系统服务崩溃的 iOS 27.2 模拟器构建 24B8117。手动运行时请在 Xcode 中选择同一测试设备。 [运行时安装与测试说明](docs/technology.md#ios-模拟器测试)
 
 1. 在 Xcode 打开 `Memolight.xcodeproj`。Mac 选择 `Memolight Mac` scheme，iPhone 和 iPad 选择 `Memolight iOS` scheme。
 2. Mac 选择本机作为运行目标。调试 iPhone 或 iPad 时，用数据线连接并解锁设备，给 iOS 目标选择签名团队，再在 Xcode 工具栏选中设备。按 **⌘R** 安装并运行。若设备提示信任 Mac 或开启开发者模式，按系统提示操作。 [Apple 真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)

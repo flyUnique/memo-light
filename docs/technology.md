@@ -55,6 +55,40 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 
 可以用 `swift test --filter BackupRunnerTests` 检查核心备份编排，用 `swift test --filter ProtocolCompatibilityTests` 核对局域网协议与二维码格式。运行 `swift test --filter BackupReplayTests` 可在本机真实 TLS 回环上复核同一次连接来回传输，以及两个方向的丢失回执与重试，运行 `swift test --filter BackupModelTests` 可检查重新配对后的界面状态。`BackupAppModel` 是 SwiftPM 在测试时编译同一份 `Apps/Backup` 源码的内部目标。 [架构对比与测试分层](architecture-comparison.md)
 
+### iOS 模拟器测试
+
+运行 [iOS 测试脚本](../scripts/test-ios-simulator.py) 前，用 `xcrun simctl list runtimes` 检查 iOS 26.5 是否已安装。缺少时可在 Xcode 的 Components 设置中添加，或在 Apple Silicon 主机上执行 `xcodebuild -downloadPlatform iOS -buildVersion 26.5 -architectureVariant arm64`。保留现有 SDK 和其他运行时。 [Apple 的组件安装说明](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components)
+
+```sh
+scripts/test-ios-simulator.py --check
+scripts/test-ios-simulator.py
+python3 -B -m unittest discover -s Tests/SimulatorTests -v
+```
+
+默认使用 `Memolight QA (iOS 26.5)`。首次运行创建 iPhone 17e 并导入仓库的湖景样张。仅在首次创建或显式指定 `--request-photos` 时，测试宿主会在相册权限尚未决定的情况下请求访问。请在 Device Hub 中选中这台测试设备，在光影拾记的系统弹窗中为**测试相册**选择「允许完全访问」。用例会检查实际授权并读取样张。脚本不修改系统权限数据库。有限访问和拒绝授权另测。
+
+若首次启动因系统服务异常中止，先核对报告。导入样张后会保留该设备，查清原因后可运行 `scripts/test-ios-simulator.py --request-photos` 完成首次授权。后续直接运行默认命令即可，无需打开 Device Hub。也可传入已有普通 JPEG 或 PNG 样张和完整相册授权、已关机的专用测试设备 UDID。
+
+先用当前 SDK 执行 `build-for-testing`，再启动选定设备，串行执行 `test-without-building`。脚本核对 XCTest 退出码和 `.build/ios-tests.*/Tests.xcresult`，检查相册选片和三项配对测试。无测试、少于四项、失败、跳过或发现该设备及主机 CoreSimulator 共享服务新增异常退出均不算通过。共享服务报告单独标记，可能涉及同时运行的其他模拟器。脚本只关闭本次启动的设备，不自动重试。新建后默认观察 65 秒，复用时默认观察 12 秒，诊断复测用 `--observe-seconds 65` 覆盖历史复发时间。
+
+iOS 27.2 模拟器构建 `24B8117` 的系统服务在应用启动前即可触发 XPC 断言，脚本在启动前排除该构建。直接从 Xcode 运行时需手选测试设备。其他构建可指定 UDID 单独验证。详见[故障诊断和复验](audits/2026-12-12-ios-simulator.md)。
+
+### 网页传输
+
+Mac 通过 SwiftPM 资源，Windows 和 Ubuntu 通过 JVM 资源打包 `Sources/BackupLAN/Web/index.html`。电脑提供 TLS 1.3 上的 HTTPS 和 WSS。入口使用 [URL 片段](https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Fragment)，HTTP 请求不携带邀请凭证。浏览器先由用户核对证书，再按 [WebSocket 标准](https://www.rfc-editor.org/rfc/rfc6455.html) 连接。页面只允许内容摘要匹配的[内联脚本](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src)、页面自身创建的 Worker 和本机 WebSocket。每个数据块最多 64 KiB，控制帧最多 16 KiB。浏览器没有原生端的证书固定接口，不能用页面中的参考指纹代替对浏览器证书的独立核对。
+
+`swift test --filter WebTransferTests` 覆盖 Swift 主机。`node --test scripts/test-web-client.mjs` 验证网页客户端。需要桌面浏览器联调时，先在可运行 Chrome 的 macOS 桌面执行 `node scripts/test-web-transfer.mjs --self-test`，确认正常退出且输出 `Chrome driver ready`。再执行 `MEMOLIGHT_TEST_WEB=1 swift test --filter WebBrowserTests`。该测试使用独立临时 Chrome 配置，仅允许测试证书的公钥，覆盖实际 HTTPS 首页、WSS 双向发送、拒绝、原件比对、混合批次重试和中断后的下载。生产代码不会更改浏览器信任设置。详见[网页传输实测记录](audits/2026-12-12-web-transfer.md)和[全端回归与 PNG 校验开销](audits/2026-12-12-full-regression.md)。
+
+网页性能复测使用同一份原型样张构造 16,940,323 字节的 JPEG。先独立运行上面的 Chrome 驱动自检，再用 `MEMOLIGHT_TEST_WEB=1 MEMOLIGHT_WEB_BENCHMARK=1 swift test -c release --filter WebBrowserTests`。`Web timing` 的四个毫秒值依次是网页接收、重复接收、网页发送、重复发送，测量从浏览器发出动作到本批完成。`hostMaxRSS` 是 macOS 测试进程的最高常驻集字节数，含测试夹具。`node scripts/test-web-client.mjs --benchmark [先前页面路径]` 只测 Worker 与内存对端，省略路径时测当前版本。不同进程与测试范围的峰值分开记录。
+
+用 `node scripts/test-web-client.mjs --benchmark-png 样图.png [先前页面路径]` 单独复测 Worker 接收。固定同一份有效静态 PNG，每次独立运行，交替测试前后版本。输出整批毫秒数、接收数据耗时、末帧校验和生成下载项耗时及进程峰值常驻内存。计时结束后逐字节比对下载内容。
+
+### 跨端交互回归
+
+在项目根目录运行 `node scripts/test-prototype.mjs`。需要 Node.js 22 或更高版本与 Chrome，其他安装位置可用 `CHROME_BIN` 指定可执行文件。脚本用独立的临时浏览器配置打开本地原型，验证 320 × 568 CSS px 深色大字号和 1200 × 820 CSS px 浅色默认字号下的发送焦点、拒绝后重新选择、逐台重试、目标勾选和多设备并发。
+
+运行 `MEMOLIGHT_TEST_BONJOUR=1 MEMOLIGHT_TEST_REVIEW_TIMEOUT=1 swift test` 可额外覆盖本机发现和自然等待 90 秒的来件超时。原生各端的构建、回环与设备验收范围见[交互优化与跨端复验](audits/2026-12-12-interaction-fixes.md)。
+
 ### 性能验证
 
 先记录受影响的用户操作和瓶颈，再选取对应指标。用同一设备或运行时、构建模式、样本与测量方法比较改动前后。网络测试同时记录接入方式，图库测试区分首次读取和重复打开。重复测量时写明次数并报告中位数。样本和工具应可复现。
@@ -65,7 +99,9 @@ xcodebuild -project Memolight.xcodeproj -scheme 'Memolight iOS' -destination 'ge
 | 图库清单、缩略图与选片 | 用同一批样片核对首次打开、重复打开和提交新原件后的刷新。检查展示缓存失效、失败重试和长列表滚动。 |
 | 发现、连接与进度反馈 | 记录发起查找至首次可操作结果的时间、取消后的资源释放，以及传输期间的操作响应。涉及实体链路时明确设备、渠道与测试条件。 |
 
-报告区分进程峰值内存、累计分配和单阶段耗时。回环、桌面 JVM、模拟器和实体设备分别记录。采集条件不足时注明覆盖边界。 [现有性能回归样例](audits/2026-12-02-performance-and-ux.md)
+报告区分进程峰值内存、累计分配和单阶段耗时。回环、桌面 JVM、模拟器和实体设备分别记录。采集条件不足时注明覆盖边界。 [现有性能回归样例](audits/2026-12-02-performance-and-ux.md) · [跨端优化及新旧版本交替复测](audits/2026-12-12-architecture-fixes.md)
+
+小图连续提交的复测沿用[同一批合成样张与命令](audits/2026-12-12-architecture-review.md#三性能基线和优化顺序)。先在两个版本分别执行 `swift test -c release -Xswiftc -enable-testing --jobs 8 --filter benchmarkLargePhotoOverLoopback` 完成构建，再交替执行测试，每轮交换新旧版本的先后顺序。分开记录首次发送和去重重发。中继的 `MEMOLIGHT_TEST_RELAY_DELAY_MS=40` 给每段连接的每个方向增加 40 毫秒，端到端一次往返合计约增加 160 毫秒。
 
 ### 附近 Wi-Fi 验证
 

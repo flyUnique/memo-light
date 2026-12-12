@@ -1,0 +1,11 @@
+version,run,web_receive_ms,web_receive_duplicate_ms,web_send_ms,web_send_duplicate_ms,swift_host_max_rss_bytes
+control,1,281,13,392,300,85360640
+control,2,273,10,370,309,84787200
+control,3,277,11,356,298,85475328
+control,4,279,10,372,324,85852160
+control,5,283,12,389,321,87031808
+current,1,102,12,133,102,93978624
+current,2,95,10,135,93,94879744
+current,3,94,11,140,96,94797824
+current,4,102,15,138,96,94617600
+current,5,93,11,136,93,94289920
