@@ -46,7 +46,7 @@ struct WebTransfer: Sendable {
         let host = authority(port)
         switch try WebRequest(data, authority: host) {
         case .page:
-            let policy = "default-src 'none'; script-src 'sha256-\(scriptHash)'; style-src 'unsafe-inline'; " +
+            let policy = "default-src 'none'; script-src 'sha256-\(scriptHash)'; style-src 'unsafe-inline'; img-src blob:; " +
                 "worker-src blob:; connect-src 'self' wss://\(host); frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             let headers = [
                 "HTTP/1.1 200 OK", "Content-Type: text/html; charset=utf-8", "Content-Length: \(page.count)",

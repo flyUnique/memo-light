@@ -79,7 +79,10 @@ struct WebTransferTests {
             let page = String(decoding: response, as: UTF8.self)
             #expect(page.hasPrefix("HTTP/1.1 200 OK"))
             #expect(page.contains("Cache-Control: no-store"))
-            #expect(page.contains("Content-Security-Policy:"))
+            let headers = page.components(separatedBy: "\r\n").prefix { !$0.isEmpty }
+            let policy = try #require(headers.first { $0.hasPrefix("Content-Security-Policy: ") })
+            #expect(policy.contains("default-src 'none';"))
+            #expect(policy.contains("; img-src blob:;"))
             #expect(page.contains("光影拾记"))
             #expect(!page.contains(fields[1]))
         }

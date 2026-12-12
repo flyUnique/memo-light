@@ -114,6 +114,24 @@
     .pair-jump { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
     .pair-ticket { display: grid; justify-items: center; flex: none; gap: 9px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: #29283e; }
     .fingerprint { display: block; overflow-wrap: anywhere; margin: 6px 0; font: 600 0.92em/1.45 ui-monospace,monospace; }
+    .web-connect { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+    .web-connect .photo-hero { min-height: clamp(120px,20vh,174px); padding: 20px; gap: 6px; border-radius: var(--radius) var(--radius) 0 0; }
+    .web-connect .photo-hero::before { width: 100%; height: 100%; background-position: center 45%; mask-image: none; }
+    .web-connect .photo-hero::after { background: linear-gradient(100deg,#211435ef,#211435aa 48%,#21143529); }
+    .web-connect h3 { font-size: clamp(24px,4vw,32px); text-shadow: 0 2px 6px #170b2b70; }
+    .web-connect small { font-size: .9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .web-check { padding: 18px 20px 20px; }
+    .web-check p { margin: 5px 0 0; color: var(--muted); }
+    .web-check details { margin: 4px 0 12px; font-size: .9rem; }
+    .web-check summary { color: var(--accent); cursor: pointer; font-weight: 600; padding: 11px 0; }
+    .web-check .fingerprint { background: var(--accent-soft); padding: 10px 12px; border-radius: 9px; user-select: all; }
+    .web-check .button { min-height: 44px; }
+    :is(.web-check summary, .web-downloads a):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .web-downloads { display: grid; gap: 8px; margin-bottom: 16px; }
+    .web-downloads > div { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px; border-radius: 12px; background: var(--canvas); }
+    .web-downloads button { display: flex; flex: 1; gap: 10px; align-items: center; padding: 0; text-align: left; font-size: .95rem; border-radius: 8px; }
+    .web-downloads img { border-radius: 8px; object-fit: cover; }
+    .web-downloads a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 10px; color: var(--accent); font-size: .9rem; font-weight: 600; }
     .pair-ticket img { width: 132px; height: 132px; object-fit: contain; image-rendering: pixelated; }
     .ticket-code { letter-spacing: .16em; font: 600 18px ui-monospace,monospace; }
     .ticket-footer { display: flex; align-items: center; gap: 6px; }
@@ -194,6 +212,8 @@
     .library-view .thumb { border-radius: 12px; overflow: hidden; }
     .library-view .filename { padding: 7px 0 0; }
     .filesize { display: block; padding: 0; }
+    .web-sample .filename { font-size: .875rem; padding: 7px 8px 0; }
+    .web-sample .filesize { padding: 0 8px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .empty { display: grid; place-items: center; text-align: center; border: 1px solid var(--line); border-radius: 16px; padding: 24px; color: var(--muted); background: var(--surface); }
     .empty > div { display: grid; justify-items: center; gap: 8px; }
     .empty .icon { width: 36px; height: 36px; color: var(--accent); margin-bottom: 2px; }
@@ -710,9 +730,28 @@
         <span>演示链接 · 有效期 2 分钟</span></div></div></div>`;
     }
 
+    function webPairingCard(id, heading, buttons, connecting = false) {
+      return `<section class="web-connect">
+        <header class="photo-hero">
+          <small>局域网 · 网页传输</small><h3>${heading}</h3><small>Mac · 设备 ${id}</small>
+        </header>
+        <div class="web-check">
+          <strong>${connecting ? '核对设备和证书' : '请确认电脑显示相同的设备标识。'}</strong>
+          <p>请在浏览器证书详情中核对电脑显示的完整 SHA-256 指纹。无法核对或不一致时，请取消配对。</p>
+          <details>
+            <summary>查看链接中的参考指纹</summary>
+            <code class="fingerprint">${fingerprintDemo}</code>
+            <p>网页无法读取浏览器的实际证书。请以浏览器证书详情为准。</p>
+          </details>
+          <div class="action-row">${buttons}</div>
+          <p class="hint">${connecting ? '演示链接仅供体验，不会连接真实设备。' : webHint}</p>
+        </div>
+      </section>`;
+    }
+
     function webEntry(id, extra = false) {
-      return phonePanel('网页传输', `设备 ${id} · 局域网 · 网页。请核对浏览器证书和电脑显示的 SHA-256 指纹。<code class="fingerprint">${fingerprintDemo}</code>这是演示链接，不会连接真实设备。`,
-        'pair', `<div class="action-row">${action('连接设备', extra ? 'extra-scan' : 'scan')}${action('取消配对', extra ? 'extra-cancel' : 'cancel-code', '', 'secondary')}</div>`);
+      return webPairingCard(id, '连接电脑', action('连接设备', extra ? 'extra-scan' : 'scan')
+        + action('取消配对', extra ? 'extra-cancel' : 'cancel-code', '', 'secondary'), true);
     }
 
     function macPairingTicket(scanned, nearby) {
@@ -804,13 +843,13 @@
         const confirmed = state.approvals.has('phone');
         const approve = confirmed ? action(`前往 ${host} 确认`, 'jump', 'mac-pair', 'secondary', 'arrow')
           : action(state.nearby ? '核对一致并确认配对' : '确认配对', 'pair', 'phone', 'primary', 'check');
-        content = phonePanel(confirmed ? `等待 ${host} 确认` : '确认配对',
-          state.nearby ? nearbyVerificationDetails(state.activeChannel)
-            : state.web ? `设备 ${state.primaryId} · 局域网 · 网页。请确认两端设备标识一致。${webHint}`
-            : `设备 ${state.primaryId} · ${channels[state.activeChannel]}。两端确认后，都可以选择照片发送。`, 'pair',
-          `<div class="action-row">${approve}${action('取消配对', 'disconnect', '', 'secondary')}</div>`);
+        const heading = confirmed ? `等待 ${host} 确认` : '确认配对';
+        const buttons = approve + action('取消配对', 'disconnect', '', 'secondary');
+        if (state.web) return webPairingCard(state.primaryId, heading, buttons);
+        content = phonePanel(heading, state.nearby ? nearbyVerificationDetails(state.activeChannel)
+          : `设备 ${state.primaryId} · ${channels[state.activeChannel]}。两端确认后，都可以选择照片发送。`, 'pair',
+          `<div class="action-row">${buttons}</div>`);
       }
-      if (state.web) return content;
       const hotspot = state.pairing === 'offline' && !state.phoneCreator
         ? phonePanel('本地热点', 'Android 可在备份页开启本地热点。让另一台设备加入后，选择局域网并生成配对码。', 'pair')
         : '';
@@ -823,13 +862,14 @@
       return `<div class="mobile-connect">${content}<div class="mobile-connect-options">${alternatives}</div></div>` + samplePreview();
     }
 
-    function photoCards(ids, selected) {
+    function photoCards(ids, selected, webSamples = false) {
       return `<div class="photo-grid">${ids.map((id) => {
         const photo = photos[id];
         const picked = selected?.has(id);
-        return `<button class="photo-card" type="button" data-action="${selected ? 'select' : 'preview'}" data-value="${id}" aria-label="${selected ? '选择' : '预览'}${photo.title}，${photo.name}"${selected ? ` aria-pressed="${picked}"` : ''}>
+        return `<button class="photo-card${webSamples ? ' web-sample' : ''}" type="button" data-action="${selected ? 'select' : 'preview'}" data-value="${id}" aria-label="${selected ? '选择' : '预览'}${photo.title}，${photo.name}"${selected ? ` aria-pressed="${picked}"` : ''}>
             <span class="thumb">${image(id)}</span>
-            <span class="filename">${photo.name}</span>${selected ? '' : `<span class="filesize">${photo.size.toFixed(1)} MB</span>`}
+            <span class="filename">${webSamples ? photo.title : photo.name}</span>
+            ${selected ? '' : `<span class="filesize">${webSamples ? photo.name : photo.size.toFixed(1) + ' MB'}</span>`}
             ${selected ? `<span class="photo-check" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}
           </button>`;
       }).join('')}</div>`;
@@ -928,6 +968,9 @@
           : `${invite.deviceName} · 连接 ${deviceLabel(owner ? 'extra' : invite.owner)}。`;
         actions = confirmed ? action('前往另一台设备确认', 'group-jump', owner ? 'extra' : invite.owner, 'secondary', 'arrow')
           : action(invite.nearby ? '核对一致并确认配对' : '确认配对', 'extra-pair', side, 'primary', 'check');
+        if (invite.web && !owner) {
+          return `<section class="extra-invitation">${webPairingCard(invite.displayId, heading, actions + cancel)}</section>`;
+        }
       }
       return `<section class="stage extra-invitation"><h3>${heading}</h3><p>${detail}</p><div class="action-row">${actions}${cancel}</div></section>`;
     }
@@ -1031,7 +1074,9 @@
       const targets = checkedConnections(side);
       const blocked = busyTarget(side);
       const includesWeb = targets.some(item => webClient(item.target));
-      const heading = selected.size ? `已选 ${selected.size} 张照片` : includesWeb ? '选择要发送的照片' : '选择要备份的照片';
+      const browser = webClient(side);
+      const heading = selected.size ? `已选 ${selected.size} 张照片` : browser ? '发送到电脑'
+        : includesWeb ? '选择要发送的照片' : '选择要备份的照片';
       const names = targets.map(({ target, channel }) =>
         `<span class="target-label">${connectionName(side, target, channel)}</span>`).join('<span class="target-separator">、</span>');
       const detail = !targets.length ? '请先勾选接收设备。'
@@ -1043,7 +1088,7 @@
       const send = selected.size ? action('发送照片', group ? 'group-send' : 'review', '', 'primary', 'arrow',
         !selectedRecipients(side).length) : '';
       return `<div class="stage">${titleIcon('photos')}<h3>${heading}</h3><p>支持 JPEG、HEIC 和 PNG 静态照片。</p>
-        ${selected.size ? photoCards([...selected]) : ''}
+        ${selected.size ? photoCards([...selected], null, browser) : ''}
         ${includesWeb ? `<p>${webLimit}</p>` : ''}
         <div class="batch-summary" data-targets><strong>${detail}</strong>${hint ? '<br>' + hint : ''}</div>
         <div class="action-row">${send}${choose}</div></div>`;
@@ -1070,9 +1115,14 @@
     function libraryView(side) {
       const ids = [...recordsFor(side)];
       if (webClient(side)) {
-        const rows = ids.map(id => `<a class="button secondary" href="assets/${id}.jpg" download="${id}.jpg">下载样张 · ${photos[id].title}</a>`).join('');
+        const rows = ids.map(id => `<div>
+          <button type="button" data-action="preview" data-value="${id}" aria-label="预览${photos[id].title}">
+            <img src="assets/${id}.jpg" alt="" width="48" height="48"><strong>${photos[id].title}</strong>
+          </button>
+          <a href="assets/${id}.jpg" download="${id}.jpg" aria-label="下载${photos[id].title}">下载样张</a>
+        </div>`).join('');
         return `<div class="stage"><h3>下载照片</h3><p>${ids.length ? webHint : '网页暂未收到照片。'}</p>
-          <div class="action-row">${rows}</div>
+          ${ids.length ? `<div class="web-downloads">${rows}</div>` : ''}
           ${ids.length ? action('清空暂存', 'clear-cache', side, 'secondary', '', cacheBusy(side)) : ''}</div>`;
       }
       const missingFolder = side === 'mac' && !state.phoneDemo && !folder;

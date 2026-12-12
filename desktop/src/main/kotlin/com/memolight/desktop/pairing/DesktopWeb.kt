@@ -77,7 +77,7 @@ internal class DesktopWeb(private val address: WebAddress) : WebUpgrade {
                 output.write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\n" +
                     "Content-Length: ${page.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
                     "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; " +
-                    "script-src 'sha256-$scriptHash'; style-src 'unsafe-inline'; worker-src blob:; " +
+                    "script-src 'sha256-$scriptHash'; style-src 'unsafe-inline'; img-src blob:; worker-src blob:; " +
                     "connect-src 'self' wss://$authority; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n")
                     .encodeToByteArray())
                 output.write(page)

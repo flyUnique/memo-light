@@ -31,12 +31,28 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     return;
   }
 
-  async function capture(name) {
+  async function capture(name, section) {
     const dir = process.env.MEMOLIGHT_WEB_PREVIEW;
     if (!dir) return;
+    if (section) {
+      await read(`document.querySelector(${JSON.stringify(section)}).scrollIntoView({block: 'center', behavior: 'instant'})`);
+    } else await read("window.scrollTo({top: 0, behavior: 'instant'})");
+    await command('Runtime.evaluate', {
+      expression: 'document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => resolve())))',
+      awaitPromise: true,
+    });
     const { data } = await command('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(dir, name + '.png'), Buffer.from(data, 'base64'));
   }
+  async function viewport(width, height, theme, fontSize = '') {
+    await command('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 600});
+    await command('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: theme}]});
+    await read(`document.documentElement.style.fontSize = ${JSON.stringify(fontSize)}`);
+  }
+  const phone = () => viewport(390, 844, 'light');
+  const narrow = () => viewport(320, 568, 'dark', '21px');
+  const desktop = () => viewport(1200, 820, 'light');
+  const fits = () => read('document.documentElement.scrollWidth <= document.documentElement.clientWidth');
   const visible = selector => `(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     return !!el && !el.matches(':disabled') && !!el.getClientRects().length;
@@ -44,6 +60,26 @@ await withChrome(async ({command, read, waitFor, profile}) => {
   async function click(selector) {
     await waitFor(visible(selector));
     await read('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  }
+  // Programmatic clicks alone would succeed even when a control is covered or outside the screen.
+  async function reachable(selector) {
+    await waitFor(visible(selector));
+    assert.ok(await read(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el.scrollIntoView({block: 'center', behavior: 'instant'});
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return el.tabIndex >= 0 && r.width > 0 && r.height > 0 && r.left >= -0.5 &&
+        r.right <= innerWidth + 0.5 && r.top >= -0.5 && r.bottom <= innerHeight + 0.5 &&
+        el.contains(hit) && !!(el.getAttribute('aria-label') || el.innerText.trim());
+    })()`), selector + ' is not reachable');
+  }
+  async function thumbnails(selector, count) {
+    await waitFor(`(() => {
+      const images = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+      return images.length === ${count} && images.every(img =>
+        img.complete && img.naturalWidth && img.naturalHeight && img.getClientRects().length);
+    })()`);
   }
   // Observe the actual completion in the page, independently of the driver's polling interval.
   async function measure(selector) {
@@ -64,8 +100,7 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     })()`);
   }
   await command('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: profile});
-  await command('Emulation.setDeviceMetricsOverride', {width: 320, height: 568, deviceScaleFactor: 1, mobile: true});
-  await command('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
+  await viewport(320, 568, 'dark');
   const interrupted = exercise === 'interrupted';
   if (interrupted) {
     // Opening the bare home page must neither pair nor consume the one-time link.
@@ -77,17 +112,89 @@ await withChrome(async ({command, read, waitFor, profile}) => {
   }
   await command('Page.navigate', {url: link.href});
   await waitFor(visible('#connect'));
+  await waitFor('document.querySelector(".hero img").naturalWidth > 0 && document.querySelector(".brand img").naturalWidth > 0');
   assert.equal(await read('location.hash.length'), 0);
-  const fits = () => read('document.documentElement.scrollWidth <= window.innerWidth');
   assert.ok(await fits(), 'Narrow pairing page overflow');
   if (!interrupted) await capture('web-pairing');
+  if (exercise === 'review') {
+    await phone();
+    await reachable('#connect');
+    assert.ok(await fits(), 'Light pairing page overflow');
+    await capture('web-pairing-light');
+    await desktop();
+    await capture('web-pairing-desktop');
+    await narrow();
+    await click('#certificate summary');
+    assert.ok(await fits(), 'Large text fingerprint overflow');
+    await click('#certificate summary');
+    await reachable('#connect');
+  }
   await click('#connect');
+  if (exercise === 'review') {
+    await reachable('#confirm');
+    await reachable('#cancel');
+    assert.ok(await fits(), 'Large text pairing confirmation overflow');
+  }
   await click('#confirm');
   const {root} = await command('DOM.getDocument');
   const {nodeId} = await command('DOM.querySelector', {nodeId: root.nodeId, selector: '#files'});
   const select = files => command('DOM.setFileInputFiles', {nodeId, files});
   if (interrupted) {
     await waitFor(visible('#pick'));
+    await waitFor('Array.from(document.querySelectorAll(".stack img")).every(img => img.naturalWidth > 0)');
+    await phone();
+    await reachable('#pick');
+    assert.ok(!await read(visible('#send')), 'No photos should be ready yet');
+    assert.ok(await fits(), 'Paired page overflow');
+    await capture('web-ready');
+
+    // Supply real fixture Files through a separate input, leaving the application's picker untouched.
+    await desktop();
+    await capture('web-ready-desktop');
+    await read(`document.body.append(Object.assign(document.createElement('input'),
+      {id: 'dropSource', type: 'file', multiple: true, hidden: true}))`);
+    const source = await command('DOM.querySelector', {nodeId: root.nodeId, selector: '#dropSource'});
+    await command('DOM.setFileInputFiles', {nodeId: source.nodeId, files: [photo('lake.jpg'), photo('coast.jpg')]});
+    await read(`(() => {
+      const input = document.querySelector('#dropSource');
+      const files = [...input.files];
+      input.remove();
+      // A second drop appends to the unsubmitted selection.
+      for (const file of files) {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(file);
+        for (const type of ['dragenter', 'dragover', 'drop']) {
+          document.querySelector('#selection').dispatchEvent(
+            new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer}));
+        }
+      }
+    })()`);
+    await reachable('#send');
+    await thumbnails('#list img', 2);
+    assert.match(await read('document.querySelector("#list").innerText'), /lake\.jpg[\s\S]*coast\.jpg/);
+    assert.ok(await fits(), 'Dropped selection overflow');
+    await capture('web-selected-desktop');
+    await phone();
+    await reachable('#send');
+    await reachable('#list li:last-child button[data-index]');
+    assert.ok(await fits(), 'Phone selection overflow');
+    await capture('web-selected', '#selection');
+    await read('document.querySelector("#list li:first-child .preview").focus()');
+    await click('#list li:first-child .preview');
+    await waitFor('document.querySelector("#viewer[open] img")?.naturalWidth > 0');
+    assert.ok(await fits());
+    await capture('web-viewer');
+    await command('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+    await command('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+    await waitFor('!document.querySelector("#viewer").open');
+    await waitFor('!document.querySelector("#viewer img").hasAttribute("src")');
+    assert.equal(await read('document.activeElement.matches("#list li:first-child .preview")'), true);
+    assert.equal(await read('document.querySelectorAll("#list li").length'), 2);
+    await click('#list li:last-child button[data-index]');
+    await click('#list li:last-child button[data-index]');
+    assert.equal(await read('document.querySelectorAll("#list li").length'), 0);
+    assert.ok(!await read(visible('#send')));
+    await narrow();
     // First and last share a name but differ in content. The third is a renamed duplicate.
     const different = join(profile, 'lake.jpg');
     const broken = join(profile, 'broken.jpg');
@@ -96,6 +203,8 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     await writeFile(broken, Buffer.from('not an image'));
     await writeFile(duplicate, await readFile(photo('lake.jpg')));
     await select([photo('lake.jpg'), broken, duplicate, different]);
+    await reachable('#send');
+    assert.ok(await fits(), 'Large text mixed selection overflow');
     await click('#send');
     await waitFor(visible('#retry'));
     const result = () => read('document.querySelector("#outcome").innerText');
@@ -111,19 +220,43 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     assert.match(history, /已中断，未完成 1 张/);
     assert.match(history, /本页接收 1 张/);
     assert.equal(await read('document.querySelectorAll("#downloads a").length'), 1);
-    await capture('web-interrupted');
+    await capture('web-interrupted', '#closedResult');
     // A completed download must still work after the host has gone away.
   } else {
     await click('#review');
     await click('#decline');
+    if (exercise) {
+      await phone();
+      await waitFor(visible('#review'));
+      await capture('web-request');
+      await narrow();
+    }
     await click('#review');
     if (exercise) {
+      assert.equal(await read('document.activeElement.id'), 'accept');
+      await reachable('#decline');
+      await reachable('#accept');
       assert.ok(await fits(), 'Narrow incoming request overflow');
-      await capture('web-incoming');
+      await capture('web-incoming', '#incoming');
       assert.ok(await read('document.querySelector("#accept").click(), document.querySelector("#clear").disabled'));
       await click('#viewDownloads');
       assert.ok(await read('document.activeElement.matches("#downloads a")'));
     } else await measure('#accept');
+  }
+  if (exercise) {
+    await reachable('#downloads a[download]');
+    await thumbnails('#downloads img', 1);
+    await click('#downloads .preview');
+    await waitFor('document.querySelector("#viewer[open] img")?.naturalWidth > 0');
+    await reachable('#closeViewer');
+    await click('#closeViewer');
+    assert.ok(await fits(), 'Large text downloads overflow');
+    if (!interrupted) {
+      await phone();
+      await reachable('#clear');
+      await reachable('#downloads a[download]');
+      await capture('web-downloads', '#inbox');
+    }
   }
   await click('#downloads a[download]');
   assert.ok(await fits(), 'Narrow receipt page overflow');
@@ -143,8 +276,7 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     await waitFor('window.timings.length === 2');
     assert.equal(await read('document.querySelectorAll("#downloads a").length'), 1);
   }
-  await command('Emulation.setDeviceMetricsOverride', {width: 1200, height: 820, deviceScaleFactor: 1, mobile: false});
-  await command('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  await desktop();
   if (exercise) {
     await select([photo('lake.jpg'), photo('coast.jpg')]);
     await click('#send');
@@ -154,7 +286,7 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     assert.ok(await read('document.querySelector("#replayHint").innerText.includes("未能读取")'));
     await read("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}))");
     assert.equal(await read('document.activeElement.id'), 'retry');
-    await click('#list li:last-child button');
+    await click('#list li:last-child button[data-index]');
     assert.equal(await read('document.querySelectorAll("#list li").length'), 1);
   } else await select([sample ?? photo('lake.jpg')]);
   await measure('#send');
@@ -164,6 +296,15 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     await click('#retry');
     assert.ok(await read('document.querySelector("#originals").innerText.includes("lake.jpg")'));
     assert.ok(!await read(visible('#send')), 'Draft must be disabled while reviewing the old batch');
+    assert.equal(await read('document.activeElement.id'), 'replayCancel');
+    await reachable('#replayConfirm');
+    await capture('web-replay-desktop', '#replayCheck');
+    await phone();
+    await reachable('#replayCancel');
+    await reachable('#replayConfirm');
+    assert.ok(await fits(), 'Phone review overflow');
+    await capture('web-replay', '#replayCheck');
+    await desktop();
     await click('#replayConfirm');
     await click('#review');
     await click('#decline');
@@ -179,18 +320,24 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     console.log('Web timing ' + (await read('window.timings')).join(' '));
   }
   assert.ok(await fits(), 'Wide result page overflow');
-  await read('window.scrollTo(0,0)');
   await capture('web-result');
   if (exercise) {
-    await command('Emulation.setDeviceMetricsOverride', {width: 320, height: 568, deviceScaleFactor: 1, mobile: true});
-    await command('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
-    await read("document.documentElement.style.fontSize='21px'");
+    await narrow();
     await select(Array.from({length: 33}, () => photo('coast.jpg')));
+    await reachable('#more');
+    await waitFor('document.querySelectorAll("#list img[src]").length > 0');
+    assert.ok(await read('document.querySelectorAll("#list img[src]").length < 20'), 'Off-screen rows should not keep images loaded');
     await click('#more');
     assert.equal(await read('document.querySelectorAll("#list li").length'), 33);
+    assert.ok(await read('document.activeElement.matches("#list li button")'));
+    await reachable('#send');
     assert.ok(await fits(), 'Large text result page overflow');
+    await reachable('#retry');
     await click('#retry');
+    await reachable('#replayConfirm');
+    await reachable('#replayCancel');
     assert.ok(await fits(), 'Review overflow');
+    await capture('web-replay-large-text', '#replayCheck');
     await click('#replayCancel');
   }
   await click('#disconnect');

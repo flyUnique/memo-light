@@ -83,6 +83,8 @@ Mac 通过 SwiftPM 资源，Windows 和 Ubuntu 通过 JVM 资源打包 `Sources/
 
 用 `node scripts/test-web-client.mjs --benchmark-png 样图.png [先前页面路径]` 单独复测 Worker 接收。固定同一份有效静态 PNG，每次独立运行，交替测试前后版本。输出整批毫秒数、接收数据耗时、末帧校验和生成下载项耗时及进程峰值常驻内存。计时结束后逐字节比对下载内容。
 
+给 `WebBrowserTests` 指定已存在的 `MEMOLIGHT_WEB_PREVIEW` 目录可记录配对、来件、拖放、预览、重试与下载的实测截图。页面复用项目资源，单页内的 WebP 只在更换素材时更新。用 `cwebp -m 6 -resize 宽度 0 -q 质量` 编码后，将结果的 Base64 放入对应的 `art-*` 模板。图标来自 `mac-128.png`（96、90），主视觉来自 `hero.jpg`（816、83），选片样张来自原型的 `hills.jpg` 和 `lighthouse.jpg`（192、78）。常规构建无需额外工具。参见[网页交互复验](audits/2026-12-12-web-redesign.md)。
+
 ### 跨端交互回归
 
 在项目根目录运行 `node scripts/test-prototype.mjs`。需要 Node.js 22 或更高版本与 Chrome，其他安装位置可用 `CHROME_BIN` 指定可执行文件。脚本用独立的临时浏览器配置打开本地原型，验证 320 × 568 CSS px 深色大字号和 1200 × 820 CSS px 浅色默认字号下的发送焦点、拒绝后重新选择、逐台重试、目标勾选和多设备并发。

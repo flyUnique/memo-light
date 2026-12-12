@@ -40,6 +40,10 @@ await withChrome(async ({ command, read, waitFor }) => {
     await click('channel', 'lan');
     await click('make-code', 'web');
     await click('jump', 'phone-scan');
+    assert.match(await text('#phone-body .web-connect'), /SHA-256/);
+    await read('document.querySelector("#phone-body .web-check summary").click()');
+    assert.equal(await read('document.querySelector("#phone-body details[open] .fingerprint").innerText.replaceAll(" ", "").length'), 64);
+    assert.ok(await read('document.documentElement.scrollWidth <= innerWidth'));
     await click('scan');
     assert.match(await text('#connection-label'), /等待确认配对 · 局域网 · 网页/);
     await click('pair', 'phone');
@@ -67,6 +71,10 @@ await withChrome(async ({ command, read, waitFor }) => {
     assert.match(await text('#phone-body .batch-card'), /刷新或关闭网页前下载保存/);
     await click('open-receiver');
     assert.ok(await read('document.querySelector("#phone-body a[download]")?.href.endsWith("lake.jpg")'));
+    await waitFor('document.querySelector("#phone-body .web-downloads img")?.naturalWidth > 0');
+    await read('document.querySelector("#phone-body .web-downloads button").click()');
+    assert.match(await text('dialog[open]'), /演示样张/);
+    await read('document.querySelector("dialog[open] .close-modal").click()');
     assert.equal(await read('library.phone.size'), 0);
     await click('clear-cache');
     assert.match(await text('dialog[open]'), /确认照片已经下载/);
@@ -74,6 +82,7 @@ await withChrome(async ({ command, read, waitFor }) => {
     assert.equal(await read('webDownloads.phone.size'), 1);
     await click('tab', 'phone-work');
     await select('coast');
+    assert.match(await text('#phone-body .web-sample'), /IMG_2041/);
     await click('review');
     await click('device', 'mac');
     await click('decline', 'mac');

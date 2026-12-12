@@ -126,11 +126,15 @@ class WebTransferTest {
             val uri = invitation.await()
             val page = uri.request("GET / HTTP/1.1\r\nHost: ${uri.authority}\r\n\r\n")
             assertTrue(page.startsWith("HTTP/1.1 200"))
-            assertTrue("Cache-Control: no-store" in page && "Content-Security-Policy:" in page)
+            val headers = page.substringBefore("\r\n\r\n")
+            assertTrue("Cache-Control: no-store" in headers)
+            val policy = headers.lineSequence().single { it.startsWith("Content-Security-Policy: ") }
+            assertTrue("default-src 'none';" in policy)
+            assertTrue("; img-src blob:;" in policy)
             val script = page.substringAfter("<script>").substringBefore("</script>").replace("\r\n", "\n")
             val hash = MessageDigest.getInstance("SHA-256").digest(script.encodeToByteArray())
-            assertTrue("script-src 'sha256-${Base64.getEncoder().encodeToString(hash)}'" in page)
-            assertTrue("connect-src 'self' wss://${uri.authority};" in page)
+            assertTrue("script-src 'sha256-${Base64.getEncoder().encodeToString(hash)}';" in policy)
+            assertTrue("connect-src 'self' wss://${uri.authority};" in policy)
             assertTrue("光影拾记" in page)
             assertFalse(uri.fragment.split('.')[1] in page)
             for (invalid in listOf(
