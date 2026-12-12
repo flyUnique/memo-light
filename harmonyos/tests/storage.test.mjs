@@ -209,6 +209,17 @@ test('publishes one verified copy under competing commits and preserves a damage
     const [copy] = inventory
     assert.equal(copy.displayName, 'magnolia.jpg')
     assert.deepEqual(await fs.readFile(copy.uri), bytes)
+    const unreadable = path.join(root, '0'.repeat(64))
+    await fs.mkdir(unreadable)
+    assert.equal((await first.list(true)).length, 1)
+    assert.equal(first.unreadableCount, 1)
+    await fs.writeFile(copy.uri, bytes.subarray(0, 10))
+    assert.equal((await first.list(true)).length, 0)
+    assert.equal(first.unreadableCount, 2)
+    await fs.rmdir(unreadable)
+    await fs.writeFile(copy.uri, bytes)
+    assert.equal((await first.list(true)).length, 1)
+    assert.equal(first.unreadableCount, 0)
     const damaged = Buffer.from(bytes)
     damaged[10] ^= 1
     await fs.writeFile(copy.uri, damaged)
@@ -219,6 +230,50 @@ test('publishes one verified copy under competing commits and preserves a damage
     }
     await assert.rejects(() => replacement.commit(), { code: 'corruptBackup' })
     assert.deepEqual(await fs.readFile(copy.uri), damaged)
+    await fs.writeFile(copy.uri, bytes)
+    // Inject two real commits inside a metadata read, including one from another workspace.
+    const store = async (library, name) => {
+      const photo = await readFile(new URL('../../Prototype/assets/' + name, import.meta.url))
+      const writer = await library.begin({
+        displayName: name, byteCount: photo.length, digest: createHash('sha256').update(photo).digest('hex'),
+      })
+      for (let offset = 0; offset < photo.length; offset += 64 * 1024) {
+        await writer.write(photo.subarray(offset, offset + 64 * 1024))
+      }
+      assert.ok(await writer.commit())
+    }
+    await fs.mkdir(unreadable)
+    let injected = false
+    const readText = facade.readText
+    facade.readText = async (file, options) => {
+      if (file.endsWith('/metadata.json') && !injected) {
+        injected = true
+        await store(first, 'lake.jpg')
+        await store(second, 'coast.jpg')
+      }
+      return readText(file, options)
+    }
+    const beforeRefresh = scans.get(root)
+    const [updates, concurrent] = await Promise.all([first.list(true), first.list(true)])
+    assert.deepEqual(updates.map(item => item.displayName), ['coast.jpg', 'lake.jpg', 'magnolia.jpg'])
+    assert.equal(concurrent, updates)
+    assert.equal(first.unreadableCount, 1)
+    assert.equal(scans.get(root), beforeRefresh + 1)
+    assert.deepEqual(inventory.map(item => item.displayName), ['magnolia.jpg'])
+    await store(second, 'hills.jpg')
+    const downstream = await first.list()
+    assert.deepEqual(downstream.map(item => item.displayName), ['coast.jpg', 'hills.jpg', 'lake.jpg', 'magnolia.jpg'])
+    assert.equal(scans.get(root), beforeRefresh + 1)
+    assert.equal(updates.length, 3)
+    const listFile = facade.listFile
+    facade.listFile = () => Promise.reject(new Error('temporary storage failure'))
+    await assert.rejects(first.list(true), /temporary storage failure/)
+    assert.equal(await first.list(), downstream)
+    assert.equal(first.unreadableCount, 1)
+    facade.listFile = listFile
+    await fs.rmdir(unreadable)
+    assert.equal((await first.list(true)).length, 4)
+    assert.equal(first.unreadableCount, 0)
     assert.equal((await fs.readdir(path.join(work, 'Memolight'))).some(name => name.startsWith('.pending-')), false)
     assert.equal((await fs.readdir(work)).some(name => name.startsWith('.original-')), false)
     assert.equal(files.size, 0)

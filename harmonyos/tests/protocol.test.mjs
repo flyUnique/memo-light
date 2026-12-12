@@ -21,10 +21,11 @@ registerHooks({
 
 const { Invitation } = await import('../entry/src/main/ets/protocol/Invitation.ts');
 const { BYTE_LIMIT, Control, ProtocolError, Wire } = await import('../entry/src/main/ets/protocol/Wire.ts');
-const { HostInvitation, joinInvitation, joinNearby } = await import('../entry/src/main/ets/protocol/Pairing.ts');
+const { HostInvitation, PairingConnection, joinInvitation, joinNearby } = await import('../entry/src/main/ets/protocol/Pairing.ts');
 const { NearbyOffer } = await import('../entry/src/main/ets/protocol/NearbyOffer.ts');
-const { BackupSession, PhotoError } = await import('../entry/src/main/ets/protocol/Session.ts');
+const { BackupSession, PhotoError, OFFER_DECISION_MS } = await import('../entry/src/main/ets/protocol/Session.ts');
 const { LinkTlsChannel } = await import('../entry/src/main/ets/network/LinkTlsChannel.ts');
+const { BufferedByteChannel } = await import('../entry/src/main/ets/network/BufferedByteChannel.ts');
 const fixture = JSON.parse(await readFile(new URL('../../Tests/Fixtures/Protocol/v3.json', import.meta.url), 'utf8'));
 const nearbyFixture = JSON.parse(await readFile(new URL('../../Tests/Fixtures/Protocol/nearby-v1.json', import.meta.url), 'utf8'));
 const invitation = Invitation.parse(fixture.invitation);
@@ -126,6 +127,8 @@ async function pair(channels = duplex(), remoteInvitation = invitation, leaf = r
     joinInvitation(remoteInvitation, { channel: channels[0], fingerprint: leaf }),
     publisher.accept(channels[1]),
   ]);
+  assert.equal(client.displayId, remoteInvitation.id.slice(0, 6).toUpperCase());
+  assert.equal(host.displayId, client.displayId);
   await Promise.all([client.approve(), host.approve()]);
   return [client, host];
 }
@@ -587,6 +590,7 @@ test('probe receipts reach progress before disconnect even while an earlier snap
     const last = progress.at(-1);
     assert.deepEqual([last.stored, last.skipped, last.failed], [0, 2, 1]);
     assert.deepEqual(last.failures, ['storage']);
+    assert.deepEqual(last.failedIndices, [1]);
   } finally {
     disposal.resolve();
     await send.closeAndWait();
@@ -646,6 +650,7 @@ test('a repeated digest uses a fresh probe after the earlier upload and per-phot
       if (index === 2) return prepare(PHOTO.subarray(1), 'unreadable.jpg')();
       return Promise.reject(new PhotoError('sourceUnavailable'));
     });
+    assert.deepEqual(result.progress.failedIndices.slice().sort(), [2, 3]);
     for (const progress of [result.progress, completed[0]]) {
       assert.deepEqual([progress.stored, progress.skipped, progress.failed, progress.pending], [1, 1, 2, 0]);
       assert.deepEqual(progress.failures.slice().sort(), ['corruptBackup', 'sourceUnavailable']);
@@ -659,4 +664,200 @@ test('a repeated digest uses a fresh probe after the earlier upload and per-phot
   } finally {
     await Promise.all([send.closeAndWait(), receive.closeAndWait()]);
   }
+});
+
+test('only the receiver identifies the local review deadline and no originals open before approval', async context => {
+  const [client, host] = await pair();
+  const pending = Promise.withResolvers();
+  const offered = Promise.withResolvers();
+  const send = client.start(library(), async () => 'accept');
+  const receive = host.start(library(), async () => {
+    offered.resolve();
+    return pending.promise;
+  });
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let reads = 0;
+    const ended = assert.rejects(send.send(1, async () => { reads++; return await prepare()(); }));
+    await offered.promise;
+    assert.equal(OFFER_DECISION_MS, 90000);
+    context.mock.timers.tick(OFFER_DECISION_MS - 1);
+    assert.equal(receive.reviewExpired, false);
+    context.mock.timers.tick(1);
+    await ended;
+    pending.resolve('accept');
+    assert.equal(receive.reviewExpired, true);
+    assert.equal(send.reviewExpired, false);
+    assert.equal(reads, 0);
+  } finally {
+    context.mock.timers.reset();
+    await Promise.all([send.closeAndWait(), receive.closeAndWait()]);
+  }
+});
+
+test('source changes stay local, skip the probe and leave other photos transferable over v3', async () => {
+  const [first, second] = await pair();
+  const storage = library();
+  const probes = [];
+  storage.contains = async photo => { probes.push(photo.digest); return false; };
+  const sender = first.start(library(), async () => true);
+  let received;
+  const receiver = second.start(storage, async () => true, (progress, done) => {
+    if (done) received = progress;
+  });
+  try {
+    const result = await sender.send(2, async index => {
+      if (index === 0) throw new PhotoError('sourceChanged');
+      return prepare()();
+    });
+    assert.deepEqual(probes, [DIGEST]);
+    assert.deepEqual(result.progress.failedIndices, [0]);
+    assert.deepEqual(result.progress.failures, ['sourceChanged']);
+    assert.deepEqual(received.failures, ['sourceUnavailable']);
+    assert.deepEqual([received.stored, received.failed], [1, 1]);
+    assert.deepEqual(storage.originals.get(DIGEST), Buffer.from(PHOTO));
+  } finally {
+    await sender.closeAndWait();
+    await receiver.closeAndWait();
+  }
+});
+
+const SMALL = 56 * 1024;
+
+test('four small bodies fit the production queue while the receiver is still saving the first', { timeout: 4000 }, async () => {
+  const left = new BufferedByteChannel(async bytes => right.push(bytes), () => right.end());
+  const right = new BufferedByteChannel(async bytes => left.push(bytes), () => left.end());
+  const [client, host] = await pair([left, right]);
+  const repository = library();
+  const blocked = Promise.withResolvers();
+  const transmitted = Promise.withResolvers();
+  const begin = repository.begin;
+  let attempted = 0;
+  repository.begin = async photo => {
+    attempted++;
+    await blocked.promise;
+    return await begin(photo);
+  };
+  const send = client.start(library(), async () => true);
+  const receive = host.start(repository, async () => true);
+  let finished = 0;
+  const outgoing = send.send(4, index => prepare(Buffer.alloc(SMALL, index), '\u0001'.repeat(1024))(), progress => {
+    if (progress.stage === 'finalizing' && ++finished === 4) transmitted.resolve();
+  });
+  outgoing.catch(() => {});
+  try {
+    const receivedAll = await Promise.race([transmitted.promise.then(() => true), delay(500, false)]);
+    assert.ok(receivedAll, 'the sender must not wait for receipt #1 before writing #4');
+    assert.equal(attempted, 1);
+    assert.ok(right.isOpen);
+    assert.equal(repository.originals.size, 0);
+    blocked.resolve();
+    assert.equal((await outgoing).progress.stored, 4);
+    assert.equal(repository.originals.size, 4);
+    assert.equal((await receive.send(1, prepare())).progress.stored, 1);
+  } finally {
+    blocked.resolve();
+    await send.closeAndWait();
+    await receive.closeAndWait();
+  }
+});
+
+async function smallCommitPeer(commitWindow, sizes) {
+  const [local, remote] = duplex();
+  const pairing = new PairingConnection(new Wire(local), invitation.id);
+  const peer = new Wire(remote);
+  const approval = pairing.approve();
+  const ready = await peer.control(500);
+  await peer.send(new Control('ready', { requiresBatch: true, commitWindow }));
+  await approval;
+  const opened = [];
+  const disposed = [];
+  const progress = [];
+  const sender = pairing.start(library(), async () => false);
+  const outgoing = sender.send(sizes.length, async index => {
+    const photo = await prepare(Buffer.alloc(sizes[index], index))();
+    return { ...photo, open: async () => {
+      opened.push(index);
+      return photo.open();
+    }, dispose: async () => { disposed.push(index); } };
+  }, update => progress.push(update));
+  outgoing.catch(() => {});
+  const offer = await peer.control(500);
+  await peer.send(new Control('batchDecision', { id: offer.id(), accepted: true }));
+  for (let i = 0; i < sizes.length; i++) {
+    const probe = await peer.control(500);
+    assert.equal(probe.name, 'probe');
+    await peer.send(new Control('presence', { id: probe.id(), result: 'missing' }));
+  }
+  const read = async index => {
+    const request = await peer.control(500);
+    assert.equal(request.name, 'commit');
+    const frame = await peer.read(500);
+    assert.equal(frame.bytes.length, sizes[index]);
+    assert.equal(frame.bytes[0], index);
+    const tail = await peer.control(500);
+    assert.equal(tail.name, 'endBody');
+    assert.equal(tail.id(), request.id());
+    return request.id();
+  };
+  const finish = async expected => {
+    const end = await peer.control(500);
+    assert.equal(end.name, 'finishBatch');
+    assert.equal(end.integer('failed'), expected);
+    await peer.send(new Control('batchFinished', { id: end.id() }));
+    return (await outgoing).progress;
+  };
+  return {
+    ready, read, finish, progress, outgoing, opened, disposed,
+    commit: (id, result = 'stored') => peer.send(new Control('committed', { id, result })),
+    fail: id => peer.send(new Control('itemError', { id, failure: { code: 'storage' } })),
+    close: async () => { peer.close(); await sender.closeAndWait(); },
+  };
+}
+
+test('v3 negotiates four ordered commits and accounts for each synchronous receipt exactly once', { timeout: 4000 }, async () => {
+  const session = await smallCommitPeer(4, [1, SMALL, 1, 2]);
+  try {
+    assert.equal(session.ready.integer('commitWindow'), 4);
+    const ids = [];
+    for (let i = 0; i < 4; i++) ids.push(await session.read(i));
+    assert.equal(session.progress.at(-1).stored, 0);
+    await session.commit(ids[0]);
+    await session.fail(ids[1]);
+    await session.commit(ids[2], 'alreadyPresent');
+    await session.commit(ids[3]);
+    const result = await session.finish(1);
+    assert.deepEqual([result.stored, result.skipped, result.failed, result.pending], [2, 1, 1, 0]);
+    assert.deepEqual(result.failedIndices, [1]);
+    assert.deepEqual(session.disposed, [0, 1, 2, 3]);
+  } finally { await session.close(); }
+});
+
+test('unadvertised, malformed and unknown windows and larger photos each preserve strict serial commits', { timeout: 4000 }, async () => {
+  for (const window of [undefined, '4', 3, 8, 4]) {
+    const session = await smallCommitPeer(window, [1, window === 4 ? SMALL + 1 : 1, 2]);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const id = await session.read(i);
+        await delay(0);
+        assert.equal(session.opened.length, i + 1);
+        await session.commit(id);
+      }
+      assert.equal((await session.finish(0)).stored, 3);
+    } finally { await session.close(); }
+  }
+});
+
+test('a mismatched pipelined receipt stops the session while the confirmed prefix is preserved', { timeout: 4000 }, async () => {
+  const session = await smallCommitPeer(4, [1, 1, 1, 1]);
+  try {
+    const ids = [];
+    for (let i = 0; i < 4; i++) ids.push(await session.read(i));
+    await session.commit(ids[0]);
+    await session.commit(ids[2]);
+    await assert.rejects(session.outgoing, { code: 'closed' });
+    const last = session.progress.at(-1);
+    assert.deepEqual([last.stored, last.pending], [1, 3]);
+    assert.deepEqual(session.disposed, [0, 1, 2, 3]);
+  } finally { await session.close(); }
 });

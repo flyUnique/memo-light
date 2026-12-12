@@ -24,6 +24,10 @@ ArkUI 根据当前窗口宽高切换布局。宽度至少为 840 vp 且宽于高
 
 电脑可复制、粘贴和显示配对码。「选择照片」打开系统文件选择器，只请求用户选中的文件。手机和平板打开系统相册选择器。按钮支持原生鼠标点击与键盘焦点。渠道继续按设备能力启用。 [系统文件选择器](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/select-user-file) · [ArkUI 焦点控制](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-universal-attributes-focus/)
 
+接收卡和跨页提示共用会话时限，按设备启动后的时间显示倒计时。超过时限只结束相应连接。收发中仍可添加或重新配对设备。已有配对流程、待确认的接收请求或八条连接时，暂时不能添加。新设备默认勾选，从下一次提交起生效。同时最多处理两批，其中蓝牙最多一批。
+
+设备行的原选片和新草稿可分别展开，缩略图只读取已授权条目。接收端同意后才为传输准备原件。选片中还有条目上次未能读到时，再次使用这份选片会提示「核对上次选片」。已读原件如发生变化，发送端在查重前将对应条目标为失败。发送修改后的版本需要重新选择。多目标发送、重试、重发和结果按[统一交互规则](design-guidelines.md#选片设备与批次)处理。
+
 ## 模块与数据边界
 
 | 目录 | 职责 |
@@ -35,6 +39,12 @@ ArkUI 根据当前窗口宽高切换布局。宽度至少为 840 vp 且宽于高
 | `storage/` | 系统相册或文件选择授权、限长读取、SHA-256 和 JPEG／PNG／HEIC 校验。保存到沙盒备份库，用同卷的暂存目录发布原件与元数据。提交锁覆盖已存在检查与发布，任何旧文件异常均保留旧文件。 |
 | `backup/` 与 `pages/` | 组合配对渠道、工作台状态和设备批次。提供「备份」「备份库」「设置」「使用指南」。独立保存各设备结果，所有目标读完或退出后释放共享原件快照。 |
 
+ArkUI 观察工作台和各连接行，页面与动作入口共用可用性判断。点击发送、重试或确认时重新核对提交、设备批次或接收请求的编号。每份选片按条目在内存保留首次成功读取的摘要和长度，直到草稿和相关设备行都已释放该选片。读取中的临时快照随最后一位使用者释放。进度更新共享不可修改的失败序号记录，展示结果时才展开完整序号。
+
+v3 双方仍须手动确认。仅当对方在 `ready` 中明确声明数值 `commitWindow` 为 4，发送端才会连续发送最多四张查重结果为缺失、单张不超过 56 KiB 的照片。每份正文仍按原顺序发送，每条回执单独校验请求编号并计数。遇到较大照片或同批重复摘要时先等前面的回执。未声明或声明无法识别时，逐张提交并等待回执。接收端仍逐张校验并落盘后确认，套接字缓存上限保留 256 KiB。
+
+同一进程中打开同一备份库的窗口共用清单读取。扫描期间完成的本地写入按摘要合并，无须重新扫描整个目录。部分条目异常时显示可读条目和异常数量。「重新读取」从目录重建清单，失败时保留上次可用结果。最后一个窗口关闭后释放清单。查重始终校验备份库原件。
+
 鸿蒙的蓝牙和公网中继均使用原生 OpenSSL 内存 BIO。创建端和加入端直接在 LE L2CAP 或中继密文字节流上建立设备 TLS 1.3 会话。因此 HarmonyOS 5 可以通过公网中继创建和加入邀请。进入后台撤销尚待接入的局域网及蓝牙邀请并停止附近发现。远程邀请可在原有效期内短暂切换应用分享。配对和收发都在前台操作。
 
 通过「设置」独立保存各渠道参数。中继访问密钥存入应用的加密关系数据库，修改服务器或端口后须提供对应凭证。长期设备证书和私钥保留在应用沙盒的专用目录，已损坏的身份文件保留并报告错误。协议错误映射为稳定中文提示。配对码、沙盒路径及照片 URI 保留在各自边界内。图片按系统选片授权读取，本机库的 SHA-256 以正式提交的原件为准。 [PhotoViewPicker](https://developer.huawei.com/consumer/en/doc/harmonyos-references-V5/js-apis-photoaccesshelper-V5/) · [Socket](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-socket/)
@@ -43,7 +53,7 @@ ArkUI 根据当前窗口宽高切换布局。宽度至少为 840 vp 且宽于高
 
 - 原生界面和 Kit 适配用 `.ets`，共享协议和夹具用 TypeScript。明确类型和资源所有权。ArkUI 回调只更新状态，文件和网络通过异步接口处理。保留 API 12 基线，并单独检查 API 20 能力启用与取消时的资源释放。
 - 按创建、加入、两端确认、选片、收发、拒收、断线和重试逐项核对。系统扫码、权限、BLE 广播与发现、LE L2CAP、NFC 实物标签和 Picker 分别在受支持的原生设备上验证。互通测试覆盖真实 TLS、双向收发、拒绝和重发去重。构建产物与本地签名材料留在工作区。
-- 构建使用 DevEco Studio 或官方命令行工具中的 Hvigor、OHPM 和 Native SDK。原生库还需要完整 Perl 和 GNU Make。构建下载固定版本的 OpenSSL 3.5.10，校验归档的 SHA-256，再为 ARM64 和 x86_64 静态链接。可将已下载的同一归档通过环境变量 `MEMOLIGHT_OPENSSL_ARCHIVE` 传给构建。真机安装需要开放平台证书和设备调试描述文件。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/) · [Hvigor 构建](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-command-line-building-app/)
+- 完整构建使用带 API 20 或更新声明的 DevEco Studio 或官方命令行工具中的 Hvigor、OHPM 和 Native SDK。蓝牙直传通过系统版本和接口能力检查后才启用，安装兼容基线仍为 API 12。原生库还需要完整 Perl 和 GNU Make。构建下载固定版本的 OpenSSL 3.5.10，校验归档的 SHA-256，再为 ARM64 和 x86_64 静态链接。可将已下载的同一归档通过环境变量 `MEMOLIGHT_OPENSSL_ARCHIVE` 传给构建。真机安装需要开放平台证书和设备调试描述文件。 [DevEco Studio 安装](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-software-install/) · [Hvigor 构建](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-command-line-building-app/)
 
 ```sh
 node --test harmonyos/tests/*.test.mjs
@@ -57,6 +67,11 @@ scripts/package-harmonyos.sh debug
 公开 OpenHarmony SDK 缺少华为 Scan Kit，命令中的 `--without-scan-kit` 仅用于公开 SDK 的检查。完整扫码构建使用华为 HarmonyOS SDK。
 
 ### 验证记录
+
+- 2026-12-12，DevEco Node 运行协议、存储和工作台测试，加载本机 N-API 库。共享设备动作表覆盖空闲、传输中、接收待确认、正在配对和满额。验证同一 URI 的同长度替换、重新配对后重试、明确重新选择和迟到的确认。公开 API 12 SDK 的类型检查排除 Scan Kit。使用 DevEco Studio 完整 SDK 生成未签名调试 HAP，核对两个原生库架构、ArkTS 字节码和离线指南。
+- 在本机真实 TLS 回环中，Node 鸿蒙协议客户端分别与 Swift 和 Kotlin/JVM 主机完成拒绝、双向收发、重发去重。另用独立测试程序发送四张内容不同、每张 54,825 字节的 JPEG。鸿蒙接收时暂扣回执，收到第四份正文后再发出首份回执。两条链路均通过双向字节核对及四张重发去重。
+- 用 Node 内存通道传输相同的 100 张小图，给每份提交回执加入 4 毫秒模拟延迟。逐张提交与每组最多四张交替执行各三轮，每轮结束后核对内容。发送耗时中位数分别为 594.19 毫秒和 169.89 毫秒。此项只衡量会话协议，未计入真实网络、TLS 和磁盘写入。
+- 存储测试通过 Node 文件系统适配器读取同一组 100 张样片，每读取五份元数据插入一张，共写入五张。首次展示 105 张所需目录扫描从两次降至一次，元数据读取从 205 次降至 100 次。缓存命中仍为零次读取，手动刷新仍读 105 份元数据。另在 Node 中连续记录 500 项失败、保留每次进度，单批数组切片复制的元素数从 125,750 降至零。100 批耗时五轮中位数从 4.13 毫秒降至 1.23 毫秒。这些数据只覆盖本机适配层与纯逻辑，未测设备峰值内存或界面帧时间。
 
 - 自动化测试覆盖共用帧、证书固定、双向备份、同时发起、拒收、失败恢复、共享快照和独立去重。用 SQLite 验证配置重新打开后仍可读取、两个渠道分别保存和中继凭证对应原端点。该测试通过替代关系数据库接口运行，应用加密由设备上的 ArkData 管理。
 - 原生 OpenSSL 在 macOS 主机通过 TLS 1.3 双向传输、错误指纹拒绝和缓冲上限测试，C++ 测试也通过 ASan 和 UBSan。Node 使用主机 N-API 库和实际的 ArkTS 流适配交换并去重照片。另通过运行中的 Python 中继建立双层 TLS，核对错误 CA 或域名时不发送中继凭证，并验证中继在正确票据下双向转发。

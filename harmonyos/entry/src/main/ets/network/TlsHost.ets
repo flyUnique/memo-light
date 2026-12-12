@@ -11,7 +11,7 @@ const HOST_API = 20;
 const UNSUPPORTED = '当前系统无法创建配对邀请。可以加入其他设备的邀请。';
 
 // Network Kit exposes this member on API 20 and later. The rest of the app can build against API 12.
-interface ClosableTlsServer extends socket.TLSSocketServer {
+interface ClosableTlsServer {
   close?: () => Promise<void>;
 }
 
@@ -37,7 +37,7 @@ export function canHostTls(): boolean {
   if (deviceInfo.sdkApiVersion < HOST_API) return false;
   try {
     const server: socket.TLSSocketServer = socket.constructTLSSocketServerInstance();
-    return typeof (server as ClosableTlsServer).close === 'function';
+    return typeof (server as Object as ClosableTlsServer).close === 'function';
   } catch (_) {
     return false;
   }
@@ -97,7 +97,7 @@ export async function startTlsHost(identity: HostIdentity, bindAddress: string,
   if (deviceInfo.sdkApiVersion < HOST_API) throw new Error(UNSUPPORTED);
   const address = numericAddress(bindAddress, 0);
   const server: socket.TLSSocketServer = socket.constructTLSSocketServerInstance();
-  const closable = server as ClosableTlsServer;
+  const closable = server as Object as ClosableTlsServer;
   if (typeof closable.close !== 'function') throw new Error(UNSUPPORTED);
   let listening = false;
   let closed = false;

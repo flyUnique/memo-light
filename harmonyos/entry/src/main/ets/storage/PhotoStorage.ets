@@ -320,12 +320,12 @@ class StagedIncomingPhoto implements IncomingPhoto {
   private descriptor: PhotoDescriptor
   private stage: string
   private file: fileIo.File | undefined
-  private publish: (stage: string, photo: PhotoDescriptor) => Promise<boolean>
+  private publish: (stage: string, photo: StoredPhoto) => Promise<boolean>
   private digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
   private count: number = 0
 
   constructor(descriptor: PhotoDescriptor, stage: string, file: fileIo.File,
-    publish: (stage: string, photo: PhotoDescriptor) => Promise<boolean>) {
+    publish: (stage: string, photo: StoredPhoto) => Promise<boolean>) {
     this.descriptor = descriptor
     this.stage = stage
     this.file = file
@@ -374,7 +374,7 @@ class StagedIncomingPhoto implements IncomingPhoto {
       const metadata: StoredPhoto = { photo: this.descriptor, fileExtension: extension }
       await writeDurably(this.stage + '/metadata.json', encode(JSON.stringify(metadata)))
       await syncDirectory(this.stage)
-      return await this.publish(this.stage, this.descriptor)
+      return await this.publish(this.stage, metadata)
     } catch (error) {
       if (error instanceof PhotoError) {
         throw error
@@ -399,14 +399,52 @@ class StagedIncomingPhoto implements IncomingPhoto {
   }
 }
 
+// Windows sharing one sandbox library share a read and the commits made during that read.
+// A single scan always completes, even when writes continue throughout the scan.
+class LibraryInventory {
+  users: number = 0
+  reading?: Promise<void>
+  records?: LibraryPhoto[]
+  unreadable = new Set<string>()
+  additions = new Map<string, LibraryPhoto>()
+  invalidated: boolean = false
+
+  merge(): void {
+    if (this.records === undefined || this.additions.size === 0) return
+    const records = this.records.filter((photo: LibraryPhoto) => !this.additions.has(photo.id))
+    for (const photo of this.additions.values()) {
+      this.unreadable.delete(photo.id)
+      records.push(photo)
+    }
+    this.additions.clear()
+    this.records = records.sort(byName)
+  }
+}
+
+function byName(a: LibraryPhoto, b: LibraryPhoto): number {
+  return a.displayName.localeCompare(b.displayName)
+}
+
+const openInventories = new Map<string, LibraryInventory>()
+
 export class HarmonyPhotoLibrary implements BackupLibrary {
   private root: string
   private cache: string
   private initialization: Promise<void> | undefined
   private originalRecovery: Promise<void> | undefined
-  private inventory: LibraryPhoto[] | undefined
-  private inventoryRead: Promise<void> | undefined
-  private inventoryEpoch: number = 0
+  private inventory?: LibraryInventory
+  private closed: boolean = false
+
+  get unreadableCount(): number { return this.inventory?.unreadable.size ?? 0 }
+
+  close(): void {
+    this.closed = true
+    if (this.inventory !== undefined) {
+      this.inventory.users--
+      if (this.inventory.users === 0) openInventories.delete(this.root)
+      this.inventory = undefined
+    }
+  }
 
   constructor(filesDir: string, cacheDir: string) {
     this.root = filesDir + '/Memolight'
@@ -515,7 +553,7 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
       stage = await createStage(this.root + '/.pending-XXXXXX')
       file = await fileIo.open(stage + '/payload', PRIVATE_WRITE)
       return new StagedIncomingPhoto(photo, stage, file,
-        (directory: string, descriptor: PhotoDescriptor): Promise<boolean> => this.finishStagedPhoto(directory, descriptor))
+        (directory: string, metadata: StoredPhoto): Promise<boolean> => this.finishStagedPhoto(directory, metadata))
     } catch {
       try {
         await closeFile(file)
@@ -528,42 +566,58 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
     }
   }
 
-  async list(): Promise<LibraryPhoto[]> {
+  async list(refresh: boolean = false): Promise<LibraryPhoto[]> {
     await this.ensureReady()
-    while (this.inventory === undefined) {
-      if (this.inventoryRead === undefined) {
-        const epoch = this.inventoryEpoch
-        this.inventoryRead = this.scanInventory().then((records: LibraryPhoto[]) => {
-          if (this.inventoryEpoch === epoch) this.inventory = records
-        }).finally(() => { this.inventoryRead = undefined })
-      }
-      await this.inventoryRead
+    if (this.closed) throw new PhotoError('storage')
+    if (this.inventory === undefined) {
+      this.inventory = openInventories.get(this.root) ?? new LibraryInventory()
+      this.inventory.users++
+      openInventories.set(this.root, this.inventory)
     }
-    return this.inventory
+    const inventory = this.inventory
+    if (inventory.reading === undefined && (refresh || inventory.records === undefined || inventory.invalidated)) {
+      // Keep the prior readable list intact if an explicit refresh fails.
+      inventory.merge()
+      const invalidated = inventory.invalidated
+      inventory.invalidated = false
+      inventory.reading = this.scanInventory(inventory).catch((error: Error) => {
+        inventory.invalidated = inventory.invalidated || invalidated
+        throw error
+      }).finally(() => { inventory.reading = undefined })
+    }
+    if (inventory.reading !== undefined) await inventory.reading
+    inventory.merge()
+    if (inventory.records === undefined || this.closed) throw new PhotoError('storage')
+    return inventory.records
   }
 
-  private async scanInventory(): Promise<LibraryPhoto[]> {
+  private record(metadata: StoredPhoto): LibraryPhoto {
+    const photo = metadata.photo
+    const path = this.root + '/' + photo.digest + '/photo.' + metadata.fileExtension
+    return {
+      id: photo.digest, displayName: photo.displayName, byteCount: photo.byteCount,
+      uri: fileUri.getUriFromPath(path), fileExtension: metadata.fileExtension
+    }
+  }
+
+  private async scanInventory(inventory: LibraryInventory): Promise<void> {
+    const unreadable = new Set<string>()
     const records: LibraryPhoto[] = []
     for (const id of await fileIo.listFile(this.root)) {
-      if (!DIGEST_PATTERN.test(id)) {
-        continue
-      }
+      if (inventory.users === 0) throw new PhotoError('storage')
+      if (!DIGEST_PATTERN.test(id)) continue
       try {
         const metadata = await this.metadata(id)
-        const path = this.root + '/' + id + '/photo.' + metadata.fileExtension
-        const info = await status(path)
+        const info = await status(this.root + '/' + id + '/photo.' + metadata.fileExtension)
         if (info !== undefined && info.isFile() && info.size === metadata.photo.byteCount) {
-          records.push({
-            id: id, displayName: metadata.photo.displayName, byteCount: metadata.photo.byteCount,
-            uri: fileUri.getUriFromPath(path), fileExtension: metadata.fileExtension
-          })
-        }
+          records.push(this.record(metadata))
+        } else unreadable.add(id)
       } catch {
-        // An unreadable record is left in place; a future duplicate probe validates it independently.
+        unreadable.add(id)
       }
     }
-    records.sort((a: LibraryPhoto, b: LibraryPhoto): number => a.displayName.localeCompare(b.displayName))
-    return records
+    inventory.records = records.sort(byName)
+    inventory.unreadable = unreadable
   }
 
   async exportPhoto(record: LibraryPhoto, context: common.UIAbilityContext): Promise<boolean> {
@@ -604,18 +658,25 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
     return true
   }
 
-  private async finishStagedPhoto(stage: string, photo: PhotoDescriptor): Promise<boolean> {
+  private async finishStagedPhoto(stage: string, metadata: StoredPhoto): Promise<boolean> {
+    const photo = metadata.photo
+    let published: boolean
     try {
-      const published = await this.publishIfAbsent(stage, this.root + '/' + photo.digest)
-      if (!published) {
-        await this.contains(photo)
-      }
-      return published
-    } finally {
-      // Refresh even when a rename succeeds but a later sync fails.
-      this.inventoryEpoch++
-      this.inventory = undefined
+      published = await this.publishIfAbsent(stage, this.root + '/' + photo.digest)
+      if (!published) await this.contains(photo)
+    } catch (error) {
+      // A rename may have succeeded even when directory sync failed.
+      const inventory = openInventories.get(this.root)
+      if (inventory !== undefined) inventory.invalidated = true
+      throw error as Error
     }
+    const inventory = openInventories.get(this.root)
+    if (published && inventory !== undefined) {
+      // Already verified and durably published. A display error cannot undo this receipt.
+      try { inventory.additions.set(photo.digest, this.record(metadata)) }
+      catch { inventory.invalidated = true }
+    }
+    return published
   }
 
   private async metadata(digest: string): Promise<StoredPhoto> {

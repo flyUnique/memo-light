@@ -33,7 +33,7 @@ export interface BackupLibrary {
 }
 
 export type PhotoFailure = 'integrity' | 'unsupportedFormat' | 'corruptBackup' | 'incompatibleLibrary' |
-  'invalidDescriptor' | 'sourceUnavailable' | 'rejected' | 'storage';
+  'invalidDescriptor' | 'sourceUnavailable' | 'sourceChanged' | 'rejected' | 'storage';
 
 export class PhotoError extends Error {
   readonly code: PhotoFailure;
@@ -52,12 +52,24 @@ export function isValidDescriptor(photo: PhotoDescriptor): boolean {
 
 export type PhotoStage = 'preparing' | 'checking' | 'transferring' | 'finalizing' | 'idle';
 
+/** Progress snapshots share only an immutable prefix. Materialize indices at result display. */
+class FailedIndex {
+  readonly index: number;
+  readonly previous?: FailedIndex;
+
+  constructor(index: number, previous?: FailedIndex) {
+    this.index = index;
+    this.previous = previous;
+  }
+}
+
 export class BatchProgress {
   readonly total: number;
   stored = 0;
   skipped = 0;
   failed = 0;
-  failures: PhotoFailure[] = [];
+  private reasons: PhotoFailure[] = [];
+  private lastFailure?: FailedIndex;
   stage: PhotoStage = 'idle';
   bytes = 0;
   byteCount = 0;
@@ -70,25 +82,37 @@ export class BatchProgress {
     return this.total - this.stored - this.skipped - this.failed;
   }
 
+  get failures(): PhotoFailure[] { return this.reasons.slice(); }
+
+  get hasFailedIndices(): boolean { return this.lastFailure !== undefined; }
+
+  get failedIndices(): number[] {
+    const indices: number[] = [];
+    for (let step = this.lastFailure; step !== undefined; step = step.previous) indices.push(step.index);
+    return indices.reverse();
+  }
+
   copy(stage: PhotoStage = 'idle', bytes = 0, byteCount = 0): BatchProgress {
     const copy = new BatchProgress(this.total);
     copy.stored = this.stored;
     copy.skipped = this.skipped;
     copy.failed = this.failed;
-    copy.failures = this.failures.slice();
+    copy.lastFailure = this.lastFailure;
+    copy.reasons = this.reasons;
     copy.stage = stage;
     copy.bytes = bytes;
     copy.byteCount = byteCount;
     return copy;
   }
 
-  markFailure(code: PhotoFailure): void {
+  markFailure(code: PhotoFailure, index?: number): void {
+    if (index !== undefined) this.lastFailure = new FailedIndex(index, this.lastFailure);
     this.failed++;
     this.addFailure(code);
   }
 
   addFailure(code: PhotoFailure): void {
-    if (!this.failures.includes(code)) this.failures.push(code);
+    if (!this.reasons.includes(code)) this.reasons = this.reasons.concat([code]);
   }
 }
 
@@ -113,9 +137,12 @@ export type PreparePhoto = (index: number, cancelled: () => boolean) => Promise<
 type Phase = 'idle' | 'offering' | 'sending' | 'reviewing' | 'receiving' | 'closed';
 type RequestName = 'offerBatch' | 'probe' | 'commit' | 'finishBatch';
 const OFFER_WAIT_MS = 100_000;
-const OFFER_DECISION_MS = 90_000;
+export const OFFER_DECISION_MS = 90_000;
 const MAX_BATCH_COUNT = 2_147_483_647;
 const PROBE_WINDOW = 4;
+// Four bodies leave 32 KiB for escaped names, framing and TLS in the 256 KiB socket queue.
+export const COMMIT_WINDOW = 4;
+const SMALL_PHOTO_LIMIT = 56 * 1024;
 const GROUP_BYTE_TARGET = 8 * 1024 * 1024;
 
 class Pending {
@@ -147,11 +174,13 @@ class Pending {
 
 class PreparedItem {
   photo: PreparedPhoto | null;
+  readonly index: number;
   readonly failure: PhotoFailure | null;
   probe: Pending | null = null;
   missing = true;
 
-  constructor(photo: PreparedPhoto | null, failure: PhotoFailure | null = null) {
+  constructor(index: number, photo: PreparedPhoto | null, failure: PhotoFailure | null = null) {
+    this.index = index;
     this.photo = photo;
     this.failure = failure;
   }
@@ -167,6 +196,8 @@ class PreparedItem {
 export class BackupSession {
   private readonly wire: Wire;
   private readonly library: BackupLibrary;
+  private expired = false;
+  get reviewExpired(): boolean { return this.expired; }
   private readonly onOffer: OfferHandler;
   private readonly onReceive: ReceiveProgress;
   private readonly onClosed: () => void;
@@ -175,11 +206,14 @@ export class BackupSession {
   private finishStopping: () => void = () => {};
   private phase: Phase = 'idle';
   private readonly pending: Pending[] = [];
+  private readonly commitWindow: number;
   private incoming: BatchProgress | null = null;
   private requestSequence = 0;
   private notifyClosed = true;
 
-  constructor(wire: Wire, library: BackupLibrary, onOffer: OfferHandler, onReceive: ReceiveProgress, onClosed: () => void) {
+  constructor(wire: Wire, library: BackupLibrary, onOffer: OfferHandler, onReceive: ReceiveProgress,
+    onClosed: () => void, commitWindow: number = 1) {
+    this.commitWindow = commitWindow === COMMIT_WINDOW ? COMMIT_WINDOW : 1;
     this.wire = wire;
     this.library = library;
     this.onOffer = onOffer;
@@ -197,7 +231,7 @@ export class BackupSession {
     let current: PreparedItem[] = [];
     let upcoming: Promise<PreparedItem[]> | null = null;
     try {
-      const decision = await this.request('offerBatch', { total: count }, ['batchDecision', 'batchBusy'], null, OFFER_WAIT_MS);
+      const decision = await this.request('offerBatch', { total: count }, ['batchDecision', 'batchBusy'], OFFER_WAIT_MS);
       if (decision.name === 'batchBusy') return new SendResult('busy');
       if (!decision.boolean('accepted')) return new SendResult('declined');
       const progress = new BatchProgress(count);
@@ -247,11 +281,11 @@ export class BackupSession {
       try {
         photo = await prepare(index, cancelled);
       } catch (error) {
-        items.push(new PreparedItem(null, error instanceof PhotoError ? error.code : 'sourceUnavailable'));
+        items.push(new PreparedItem(index, null, error instanceof PhotoError ? error.code : 'sourceUnavailable'));
         continue;
       }
       const isValid = isValidDescriptor(photo.descriptor);
-      const item = new PreparedItem(photo, isValid ? null : 'invalidDescriptor');
+      const item = new PreparedItem(index, photo, isValid ? null : 'invalidDescriptor');
       items.push(item);
       if (isValid) bytes += photo.descriptor.byteCount;
       else await item.dispose();
@@ -273,11 +307,12 @@ export class BackupSession {
     // Drain the ordered probe replies before sending any commit frame or body.
     for (const item of items) {
       if (item.failure) {
-        progress.markFailure(item.failure);
+        progress.markFailure(item.failure, item.index);
         update(progress.copy(stage));
       } else if (item.probe) await this.reply(item.probe);
     }
     if (items.every(item => !item.photo || !item.missing)) update(progress.copy());
+    const commits: Pending[] = [];
     for (const item of items) {
       const photo = item.photo;
       if (!photo) continue;
@@ -285,35 +320,38 @@ export class BackupSession {
         await item.dispose();
         continue;
       }
-      try {
-        if (!item.probe) {
-          update(progress.copy('checking'));
-          await this.reply(this.beginProbe(item, photo, progress, update));
-        }
-        if (item.missing) {
-          if (await this.upload(photo, progress, update)) progress.stored++;
-          else progress.skipped++;
-        }
-      } catch (error) {
-        if (!(error instanceof PhotoError)) throw error;
-        progress.markFailure(error.code);
+      const small = photo.descriptor.byteCount <= SMALL_PHOTO_LIMIT;
+      // Repeated digests must be probed again after their earlier commit has settled.
+      if (!item.probe || !small) await this.drainCommits(commits);
+      if (!item.probe) {
+        update(progress.copy('checking'));
+        await this.reply(this.beginProbe(item, photo, progress, update));
       }
-      update(progress.copy());
+      if (item.missing) {
+        commits.push(await this.beginCommit(photo, item.index, progress, update));
+      }
       await item.dispose();
+      if (!small || commits.length >= this.commitWindow) await this.drainCommits(commits);
     }
+    await this.drainCommits(commits);
+  }
+
+  private async drainCommits(commits: Pending[]): Promise<void> {
+    for (const commit of commits) await this.reply(commit);
+    commits.length = 0;
   }
 
   private beginProbe(item: PreparedItem, photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Pending {
     return this.beginRequest('probe', { photo: descriptorFields(photo.descriptor) }, ['presence', 'itemError'], reply => {
-      item.missing = this.needsUpload(reply, progress);
+      item.missing = this.needsUpload(reply, progress, item.index);
       // Publish confirmed items before a later reply or the connection can fail.
       if (!item.missing) update(progress.copy('checking'));
     });
   }
 
-  private needsUpload(probe: Control, progress: BatchProgress): boolean {
+  private needsUpload(probe: Control, progress: BatchProgress, index: number): boolean {
     if (probe.name === 'itemError') {
-      progress.markFailure(readFailure(probe));
+      progress.markFailure(readFailure(probe), index);
       return false;
     }
     const result = probe.string('result');
@@ -323,18 +361,30 @@ export class BackupSession {
     return false;
   }
 
-  private async upload(photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Promise<boolean> {
+  private async beginCommit(photo: PreparedPhoto, index: number, progress: BatchProgress,
+    update: SendProgress): Promise<Pending> {
     let completed = false;
-    const reply = await this.request('commit', { photo: descriptorFields(photo.descriptor) }, ['committed', 'itemError'], async id => {
-      completed = await this.sendBody(photo, progress, update);
-      await this.wire.send(new Control(completed ? 'endBody' : 'abortBody', { id }));
-      if (completed) update(progress.copy('finalizing', photo.descriptor.byteCount, photo.descriptor.byteCount));
-    });
-    if (!completed) throw new PhotoError('sourceUnavailable');
-    if (reply.name === 'itemError') throw new PhotoError(readFailure(reply));
-    const result = reply.string('result');
-    if (result !== 'stored' && result !== 'alreadyPresent') throw new ProtocolError('protocol');
-    return result === 'stored';
+    let ended = false;
+    const request = this.beginRequest('commit', { photo: descriptorFields(photo.descriptor) },
+      ['committed', 'itemError'], (reply: Control) => {
+        // Record each matched receipt immediately, even if a later body or acknowledgement fails.
+        if (!ended || (!completed && reply.name !== 'itemError')) throw new ProtocolError('protocol');
+        if (reply.name === 'itemError') {
+          progress.markFailure(completed ? readFailure(reply) : 'sourceUnavailable', index);
+        } else {
+          const result = reply.string('result');
+          if (result === 'stored') progress.stored++;
+          else if (result === 'alreadyPresent') progress.skipped++;
+          else throw new ProtocolError('protocol');
+        }
+        update(progress.copy());
+      });
+    await request.written;
+    completed = await this.sendBody(photo, progress, update);
+    if (completed) update(progress.copy('finalizing', photo.descriptor.byteCount, photo.descriptor.byteCount));
+    ended = true;
+    await this.wire.send(new Control(completed ? 'endBody' : 'abortBody', { id: request.id }));
+    return request;
   }
 
   private async sendBody(photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Promise<boolean> {
@@ -361,20 +411,14 @@ export class BackupSession {
     }
   }
 
-  private async request(name: RequestName, fields: Fields, allowed: string[], body: ((id: string) => Promise<void>) | null = null,
-    timeout = IO_TIMEOUT_MS): Promise<Control> {
-    const request = this.beginRequest(name, fields, allowed);
-    if (body) {
-      await request.written;
-      await body(request.id);
-    }
-    return await this.reply(request, timeout);
+  private async request(name: RequestName, fields: Fields, allowed: string[], timeout = IO_TIMEOUT_MS): Promise<Control> {
+    return await this.reply(this.beginRequest(name, fields, allowed), timeout);
   }
 
   private beginRequest(name: RequestName, fields: Fields, allowed: string[], onReply: ((message: Control) => void) | null = null): Pending {
     this.ensureOpen();
-    if (this.pending.length > 0 &&
-      (name !== 'probe' || this.pending[0].name !== 'probe' || this.pending.length >= PROBE_WINDOW)) {
+    const limit = name === 'probe' ? PROBE_WINDOW : name === 'commit' ? this.commitWindow : 1;
+    if (this.pending.length > 0 && (this.pending[0].name !== name || this.pending.length >= limit)) {
       throw new ProtocolError('protocol');
     }
     // Sequence numbers are unique per connection and encoded as UUIDs for v3.
@@ -432,7 +476,10 @@ export class BackupSession {
   private async decideOffer(id: string, count: number): Promise<void> {
     const decision = await before(() => Promise.race([
       this.onOffer(count), this.stopping.then(() => false),
-    ]), OFFER_DECISION_MS, () => this.stop());
+    ]), OFFER_DECISION_MS, () => {
+      this.expired = true;
+      this.stop();
+    });
     if (this.phase !== 'reviewing') return;
     const accepted = decision === true || decision === 'accept';
     this.phase = accepted ? 'receiving' : 'idle';
@@ -594,7 +641,9 @@ function readDescriptor(message: Control): PhotoDescriptor {
 }
 
 function itemError(id: string, code: PhotoFailure): Control {
-  return new Control('itemError', { id, failure: { code } });
+  // Changed-source detail belongs to this sender only. Keep v3 wire codes unchanged.
+  const failure = code === 'sourceChanged' ? 'sourceUnavailable' : code;
+  return new Control('itemError', { id, failure: { code: failure } });
 }
 
 function readFailure(reply: Control): PhotoFailure {

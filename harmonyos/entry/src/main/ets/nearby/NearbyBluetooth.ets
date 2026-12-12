@@ -25,18 +25,6 @@ export interface NearbyPublication {
   close(): void;
 }
 
-interface SocketKinds {
-  SPP_L2CAP_BLE?: number;
-}
-
-interface LeSocketFeatures {
-  SppType: SocketKinds;
-  getL2capPsm?: (server: number) => number;
-  sppReadAsync(client: number): Promise<ArrayBuffer>;
-  sppWriteAsync(client: number, bytes: ArrayBuffer): Promise<void>;
-  getMaxTransmitDataSize?: (client: number) => number;
-}
-
 interface LeSocketOptions {
   uuid: string;
   secure: boolean;
@@ -45,15 +33,14 @@ interface LeSocketOptions {
 }
 
 type SocketCallback = (error: BusinessError, handle: number) => void;
-const leSocket = socket as Object as LeSocketFeatures;
 
 export function nearbyBluetoothAvailable(): boolean {
   return typeof ble.startBLEScan === 'function' && typeof ble.createGattClientDevice === 'function';
 }
 
 export function bluetoothTransportAvailable(): boolean {
-  return leSocket.SppType?.SPP_L2CAP_BLE === 2 && typeof leSocket.getL2capPsm === 'function' &&
-    typeof leSocket.sppReadAsync === 'function' && typeof leSocket.sppWriteAsync === 'function';
+  return socket.SppType?.SPP_L2CAP_BLE === 2 && typeof socket.getL2capPsm === 'function' &&
+    typeof socket.sppReadAsync === 'function' && typeof socket.sppWriteAsync === 'function';
 }
 
 function errorFor(error: BusinessError, fallback: string): Error {
@@ -304,13 +291,13 @@ async function openSocket(start: (callback: SocketCallback) => void, close: (han
 }
 
 function socketChannel(client: number, onClose: () => void): ByteChannel {
-  if (typeof leSocket.sppWriteAsync !== 'function' || typeof leSocket.sppReadAsync !== 'function') {
+  if (typeof socket.sppWriteAsync !== 'function' || typeof socket.sppReadAsync !== 'function') {
     closeClient(client);
     throw new Error('此设备不支持蓝牙数据传输。');
   }
   let limit = CO_C_MIN_MTU;
   try {
-    const negotiated = leSocket.getMaxTransmitDataSize?.(client);
+    const negotiated = socket.getMaxTransmitDataSize?.(client);
     if (negotiated !== undefined && Number.isInteger(negotiated) && negotiated > 0) {
       limit = Math.min(negotiated, CO_C_MAX_PAYLOAD, 16 * 1024);
     }
@@ -326,7 +313,7 @@ function socketChannel(client: number, onClose: () => void): ByteChannel {
     try {
       for (let start = 0; start < bytes.byteLength; start += limit) {
         if (!channel.isOpen) throw new Error('蓝牙连接已结束。');
-        await leSocket.sppWriteAsync(client, bytes.slice(start, start + limit));
+        await socket.sppWriteAsync(client, bytes.slice(start, start + limit));
       }
     } catch (_) {
       channel.close();
@@ -337,7 +324,7 @@ function socketChannel(client: number, onClose: () => void): ByteChannel {
     try {
       // Continuously drain the native receive queue, including during confirmation.
       while (channel.isOpen) {
-        const bytes: ArrayBuffer = await leSocket.sppReadAsync(client);
+        const bytes: ArrayBuffer = await socket.sppReadAsync(client);
         if (bytes.byteLength === 0) break;
         if (bytes.byteLength > CO_C_MAX_PAYLOAD) {
           channel.close();
@@ -359,7 +346,7 @@ function socketChannel(client: number, onClose: () => void): ByteChannel {
 export async function connectBluetooth(device: NearbyDevice, psm: number,
   cancelled: () => boolean = () => false): Promise<ByteChannel> {
   if (!bluetoothTransportAvailable()) throw new Error('此系统版本不支持蓝牙数据传输，请使用局域网配对。');
-  const type = leSocket.SppType.SPP_L2CAP_BLE;
+  const type = socket.SppType.SPP_L2CAP_BLE;
   if (type === undefined || !Number.isInteger(psm) || psm < 1 || psm > 255 || cancelled()) {
     throw new Error('蓝牙配对邀请无效或已取消。');
   }
@@ -536,8 +523,8 @@ export async function startBluetoothOffer(makeOffer: (psm: number) => string,
   cancelled: () => boolean = () => false): Promise<NearbyPublication> {
   if (!bluetoothTransportAvailable()) throw new Error('此系统版本不支持蓝牙数据传输，请使用局域网配对。');
   requireRadio();
-  const type = leSocket.SppType.SPP_L2CAP_BLE;
-  if (type === undefined || leSocket.getL2capPsm === undefined) throw new Error('此设备不支持蓝牙数据传输。');
+  const type = socket.SppType.SPP_L2CAP_BLE;
+  if (type === undefined || socket.getL2capPsm === undefined) throw new Error('此设备不支持蓝牙数据传输。');
   const options: LeSocketOptions = { uuid: '', secure: false, type: type as socket.SppType };
   const server = await openSocket((callback: SocketCallback): void => {
     socket.sppListen('Memolight', options, callback);
@@ -546,7 +533,7 @@ export async function startBluetoothOffer(makeOffer: (psm: number) => string,
   publication.holdServer(server);
   try {
     if (cancelled()) throw new Error('已取消蓝牙配对。');
-    const psm: number = leSocket.getL2capPsm(server);
+    const psm: number = socket.getL2capPsm(server);
     if (!Number.isInteger(psm) || psm < 1 || psm > 255) throw new Error('无法分配蓝牙端口，请重试。');
     await publication.start(makeOffer(psm), psm);
     if (cancelled()) throw new Error('已取消蓝牙配对。');

@@ -1,4 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import pasteboard from '@ohos.pasteboard';
@@ -6,7 +7,7 @@ import { BackupWorkspace, RecipientView, WorkspaceView } from '../backup/BackupW
 import { HostRoute, routeName } from '../backup/ChannelHost';
 import { NearbyDevice } from '../nearby/NearbyBluetooth';
 import { NfcCancelled, NfcTags } from '../nearby/NfcTags';
-import { LibraryThumbnail, RecipientCard, WorkbenchAction } from './BackupComponents';
+import { LibraryThumbnail, RecipientCard, SelectedPhotos, WorkbenchAction } from './BackupComponents';
 import { canScanInvitations, scanInvitation } from './CameraScanner';
 import { LibraryPhoto } from '../storage/PhotoStorage';
 import { SIDE_NAVIGATION_WIDTH, usesWideLayout } from './WindowLayout';
@@ -24,6 +25,9 @@ struct Index {
   @State private routeIndex: number = 0;
   @State private scanning: boolean = false;
   @State private inviteSeconds: number = 0;
+  @State private reviewSeconds: number = 0;
+  @State private requestVisible: boolean = false;
+  @State private previewFailed: boolean = false;
   @State private nfcAvailable: boolean = false;
   @State private nfcBusy: boolean = false;
   @State private tailnetDraft: string = '';
@@ -53,10 +57,9 @@ struct Index {
     const context = getContext(this) as common.UIAbilityContext;
     this.context = context;
     this.workspace = new BackupWorkspace(context, (state: WorkspaceView) => {
-      const incoming = state.incomingCount !== undefined && this.state.incomingCount === undefined;
+      if (state.incomingCount === undefined) this.requestVisible = false;
       this.state = state;
       this.updateInviteClock();
-      if (incoming && this.tab === 0 && !this.previewVisible) this.workbenchScroll.scrollEdge(Edge.Top);
     });
     this.workspace.load();
     this.nfcAvailable = this.nfc.available();
@@ -73,7 +76,7 @@ struct Index {
   }
 
   private updateInviteClock(): void {
-    if (this.state.invitation === undefined) {
+    if (this.state.invitation === undefined && this.state.incomingCount === undefined) {
       if (this.inviteTimer !== undefined) clearTimeout(this.inviteTimer);
       this.inviteTimer = undefined;
       return;
@@ -88,14 +91,24 @@ struct Index {
   }
 
   private tickInviteClock(): void {
+    if (this.state.incomingCount !== undefined) {
+      const now = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+      this.reviewSeconds = Math.max(0, Math.ceil((this.state.incomingDeadline - now) / 1000));
+    }
     const invitation = this.state.invitation;
     if (invitation !== undefined) this.inviteSeconds = Math.max(0, Math.ceil(invitation.expiresAt - Date.now() / 1000));
+  }
+
+  private reviewTime(): string {
+    return (this.reviewSeconds <= 15 ? '即将超时 · ' : '') + `剩余 ${this.reviewSeconds} 秒`;
   }
 
   private showIncoming(): void {
     this.previewVisible = false;
     this.tab = 0;
-    this.workbenchScroll.scrollEdge(Edge.Top);
+    setTimeout(() => {
+      if (this.tab === 0 && this.state.incomingCount !== undefined) this.workbenchScroll.scrollEdge(Edge.Top);
+    }, 0);
   }
 
   private async confirmPairing(): Promise<void> {
@@ -260,22 +273,25 @@ struct Index {
     }
   }
 
-  private connected(): number {
-    return this.state.devices.filter((device: RecipientView) => device.connected).length;
+  private send(retry: number | undefined, displayedId: number): void {
+    const workspace = this.workspace;
+    if (workspace === undefined || workspace.sendSelected(retry, displayedId) !== 'review') return;
+    AlertDialog.show({
+      title: '核对上次选片',
+      message: '上次有照片未能读取。请确认选片未变，或重新选择照片。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '确认发送', action: () => { workspace.sendSelected(retry, displayedId, true); } }
+    });
   }
 
-  private canEdit(): boolean {
-    return !this.state.connecting && !this.state.confirming && !this.state.sending &&
-      this.state.incomingCount === undefined && !this.state.receiving;
-  }
-
-  private canSend(): boolean {
-    return this.canEdit() && !this.state.pairing && this.state.selectedPhotos > 0 &&
-      this.state.devices.some((device: RecipientView) => device.connected && device.selected);
+  private targetSummary(): string {
+    const devices = this.state.targets;
+    return devices.length === 0 ? '请先勾选接收设备。' :
+      `发给 ${devices.length} 台设备\n` + devices.map((device: RecipientView) => device.label).join('、');
   }
 
   private canCreate(): boolean {
-    if (!this.canEdit() || this.scanning || this.nfcBusy || this.connected() >= 8) return false;
+    if (!this.state.canPair || this.scanning || this.nfcBusy) return false;
     switch (this.route()) {
       case 'tailscale': return this.state.canHostLan && this.tailnetConfigured;
       case 'relay': return this.relayConfigured;
@@ -288,7 +304,8 @@ struct Index {
   pairing() {
     Column({ space: 12 }) {
       if (this.state.confirming) {
-        Text('确认配对').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
+        Text(this.state.connecting ? '等待另一端确认' : '确认配对').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
+        Text(this.state.confirmationLabel).fontColor($r('app.color.ink'));
         if (this.state.verification.length > 0) {
           Text('核对校验码').fontSize(14).fontColor($r('app.color.muted'));
           Text(this.state.verification).fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
@@ -302,6 +319,8 @@ struct Index {
           .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (this.state.invitation.label.length > 0) {
           Text(this.state.invitation.label).fontColor($r('app.color.muted'));
+        } else {
+          Text(this.state.invitation.device).fontColor($r('app.color.muted'));
         }
         if (this.state.invitation.code.length > 0) {
           QRCode(this.state.invitation.code).width(208).height(208).color(Color.Black).backgroundColor(Color.White);
@@ -313,9 +332,10 @@ struct Index {
           .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (canScanInvitations()) {
           WorkbenchAction({ label: this.scanning ? '正在扫码…' : '扫描配对码', prominent: this.code.trim().length === 0,
-            available: this.canEdit() && !this.scanning && !this.nfcBusy,
+            available: this.state.canPair && !this.scanning && !this.nfcBusy,
             onPress: () => { this.scan(); } });
         }
+        Text('使用配对码连接').fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium);
         TextInput({ placeholder: '粘贴配对码', text: this.code })
           .maxLength(1024)
           .backgroundColor($r('app.color.canvas'))
@@ -325,14 +345,14 @@ struct Index {
         WorkbenchAction({
           label: this.state.connecting ? '正在连接…' : '连接设备',
           prominent: this.code.trim().length > 0,
-          available: this.code.trim().length > 0 && this.canEdit() && !this.scanning && !this.nfcBusy && this.connected() < 8,
+          available: this.code.trim().length > 0 && this.state.canPair && !this.scanning && !this.nfcBusy,
           onPress: () => { this.workspace?.join(this.code); }
         });
         Divider().color($r('app.color.outline'));
         this.createInvitation();
         this.nearbyActions();
       }
-      if (this.connected() > 0 || this.state.connecting || this.state.confirming ||
+      if (this.state.devices.length > 0 || this.state.connecting || this.state.confirming ||
         this.state.invitation !== undefined || this.state.finding || this.nfcBusy || this.state.nearby.length > 0) {
         WorkbenchAction({ label: '取消配对', onPress: () => { this.abandonPairing(); } });
       }
@@ -348,15 +368,15 @@ struct Index {
       Select([{ value: '局域网' }, { value: 'Tailscale' }, { value: '公网中继' }, { value: '蓝牙' }])
         .selected(this.routeIndex)
         .value(routeName(this.route()))
-        .enabled(this.canEdit() && !this.scanning && !this.nfcBusy)
+        .enabled(this.state.canPair && !this.scanning && !this.nfcBusy)
         .onSelect((index: number) => { this.routeIndex = index; });
       if ((this.route() === 'lan' || this.route() === 'tailscale') && !this.state.canHostLan) {
         Text('创建此渠道的邀请需要 HarmonyOS 6.0 或更新版本。可以加入其他设备的邀请。')
           .fontSize(13).fontColor($r('app.color.muted'));
       } else if (this.route() === 'tailscale' && !this.tailnetConfigured) {
-        Text('尚未配置 Tailscale 地址。').fontSize(13).fontColor($r('app.color.muted'));
+        Text('请在「设置」保存本机 Tailscale 地址。').fontSize(13).fontColor($r('app.color.muted'));
       } else if (this.route() === 'relay' && !this.relayConfigured) {
-        Text('尚未配置公网中继参数。').fontSize(13).fontColor($r('app.color.muted'));
+        Text('请在「设置」保存公网中继参数。').fontSize(13).fontColor($r('app.color.muted'));
       } else if (this.route() === 'bluetooth' && !this.state.canBluetooth) {
         Text('蓝牙传输需要 HarmonyOS 6.0 或更新版本及兼容设备。').fontSize(13).fontColor($r('app.color.muted'));
       }
@@ -367,6 +387,7 @@ struct Index {
         onPress: () => { this.workspace?.host(this.route()); }
       });
       if (this.route() === 'lan' && this.state.canDiscover && this.state.canHostLan) {
+        Text('蓝牙发现，局域网传输。蓝牙直传请选「蓝牙」。').fontSize(13).fontColor($r('app.color.muted'));
         WorkbenchAction({ label: '开启附近配对', available: this.canCreate(),
           onPress: () => { this.workspace?.host('lan', true); } });
       }
@@ -378,34 +399,37 @@ struct Index {
     Column({ space: 8 }) {
       if (this.state.canDiscover) {
         WorkbenchAction({ label: this.state.finding ? '正在查找附近设备…' : '查找附近设备',
-          available: this.canEdit() && !this.scanning && !this.nfcBusy && !this.state.finding,
+          available: this.state.canPair && !this.scanning && !this.nfcBusy && !this.state.finding,
           onPress: () => { this.workspace?.findNearby(); } });
         ForEach(this.state.nearby, (device: NearbyDevice, index: number) => {
-          WorkbenchAction({ label: this.nearbyName(device, index), available: this.canEdit() && !this.nfcBusy,
+          WorkbenchAction({ label: this.nearbyName(device, index), available: this.state.canPair && !this.nfcBusy,
             onPress: () => { this.workspace?.joinNearbyDevice(device); } });
         }, (device: NearbyDevice) => device.id + (device.hint ?? ''));
       }
       if (this.nfcAvailable) {
-        WorkbenchAction({ label: '读取 NFC 标签', available: this.canEdit() && this.state.canDiscover &&
+        Text('读取 NFC 标签会打开附近设备列表。').fontSize(13).fontColor($r('app.color.muted'));
+        WorkbenchAction({ label: '读取 NFC 标签', available: this.state.canPair && this.state.canDiscover &&
           !this.scanning && !this.nfcBusy, onPress: () => { this.useNfc(false); } });
-        WorkbenchAction({ label: '写入 NFC 标签', available: this.canEdit() && !this.scanning && !this.nfcBusy,
+        WorkbenchAction({ label: '写入 NFC 标签', available: this.state.canPair && !this.scanning && !this.nfcBusy,
           onPress: () => { this.useNfc(true); } });
       }
     }.width('100%').alignItems(HorizontalAlign.Start);
   }
 
   @Builder
-  incoming() {
+  incoming(requestId: number) {
     Column({ space: 12 }) {
       if (this.state.incomingCount !== undefined) {
         Text(`确认接收 ${this.state.incomingCount} 张照片`)
           .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-        Text(`这批照片来自设备 ${this.state.incomingDevice}，接收后将保存到本机备份库。`)
+        Text(`来自${this.state.incomingLabel}，将保存到本机备份库。`).fontColor($r('app.color.ink'));
+        Text(this.reviewTime() + '，超时将断开这台设备。')
           .fontSize(14).fontColor($r('app.color.muted'));
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-          WorkbenchAction({ label: '确认接收', prominent: true, onPress: () => { this.workspace?.decideIncoming(true); } });
-          WorkbenchAction({ label: '拒绝本批', onPress: () => { this.workspace?.decideIncoming(false); } });
-        }.width('100%');
+          WorkbenchAction({ label: '确认接收', prominent: true, available: this.reviewSeconds > 0, onPress: () => { this.workspace?.decideIncoming(true, requestId); } });
+          WorkbenchAction({ label: '拒绝本批', available: this.reviewSeconds > 0, onPress: () => { this.workspace?.decideIncoming(false, requestId); } });
+        }.width('100%')
+          .onVisibleAreaChange([0, 0.5], (_visible: boolean, ratio: number) => { this.requestVisible = ratio >= 0.5; });
       }
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.panel')).borderRadius(16);
@@ -415,7 +439,7 @@ struct Index {
   incomingReminder() {
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
       space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
-      Text(`设备 ${this.state.incomingDevice} 请求发送照片`).fontColor($r('app.color.ink')).fontSize(14);
+      Text(`${this.state.incomingLabel} · ${this.state.incomingCount} 张 · ${this.reviewTime()}`).fontColor($r('app.color.ink')).fontSize(14);
       WorkbenchAction({ label: '查看接收请求', compact: true, onPress: () => { this.showIncoming(); } });
     }.padding(8).width('100%').backgroundColor($r('app.color.panel')).borderRadius(12);
   }
@@ -427,21 +451,30 @@ struct Index {
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         Text('已配对设备').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
         if (!this.state.pairing) {
-          WorkbenchAction({ label: '添加设备', compact: true, available: this.canEdit() && this.connected() < 8,
+          WorkbenchAction({ label: this.state.connected === 0 ? '连接其他设备' : '添加设备', compact: true, available: this.state.canAdd,
             onPress: () => { this.workspace?.beginPairing(); } });
         }
       }.width('100%');
+      if (this.state.full) {
+        Text('最多连接 8 台设备。请先断开一台，再添加或重新配对。').fontSize(13).fontColor($r('app.color.muted'));
+      } else if (this.state.incomingCount !== undefined) {
+        Text('请先处理接收请求，再添加或重新配对。').fontSize(13).fontColor($r('app.color.muted'));
+      } else if (this.state.connected === 0 && !this.state.pairing) {
+        Text('要继续原任务，请在对应设备上点「重新配对」。可另选「连接其他设备」。')
+          .fontSize(13).fontColor($r('app.color.muted'));
+      }
       ForEach(this.state.devices, (device: RecipientView) => {
         Divider().color($r('app.color.outline'));
         RecipientCard({
           device: device,
-          editable: this.canEdit() && !this.state.pairing,
-          reconnectAvailable: this.canEdit() && this.connected() < 8,
-          retryAvailable: this.state.incomingDevice !== device.id && !device.receiving && !device.outgoing,
-          removeAvailable: this.canEdit() && this.state.replacing !== device.id,
+          editable: this.state.canEditSelection,
+          reconnectAvailable: this.state.canAdd,
+          removeAvailable: this.state.canRemove(device.id),
           setSelected: (id: number, selected: boolean) => { this.workspace?.setRecipientSelected(id, selected); },
-          retry: (id: number) => { this.workspace?.sendSelected(id); },
-          disconnect: (id: number) => { this.workspace?.disconnect(id); },
+          retry: (id: number, batchId: number) => { this.send(id, batchId); },
+          disconnect: (id: number) => {
+            if (this.state.devices.includes(device)) this.workspace?.disconnect(id);
+          },
           reconnect: (id: number) => { this.workspace?.beginPairing(id); },
           remove: (id: number) => { this.workspace?.remove(id); },
           openLibrary: () => { this.tab = 1; }
@@ -454,15 +487,25 @@ struct Index {
   @Builder
   selection() {
     Column({ space: 12 }) {
-      Text(this.state.selectedPhotos > 0 ? `已选 ${this.state.selectedPhotos} 张照片` : '选择要备份的照片')
+      Text(this.state.draft.uris.length > 0 ? `已选 ${this.state.draft.uris.length} 张照片` : '选择要备份的照片')
         .fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        if (this.state.selectedPhotos > 0) {
-          WorkbenchAction({ label: '发送照片', prominent: true, available: this.canSend(),
-            onPress: () => { this.workspace?.sendSelected(); } });
+      Text('支持 JPEG、HEIC 和 PNG 静态照片。').fontSize(13).fontColor($r('app.color.muted'));
+      if (this.state.draft.uris.length > 0) {
+        SelectedPhotos({ photos: this.state.draft.uris });
+        Text(this.targetSummary()).fontSize(14).fontColor($r('app.color.ink'));
+        if (this.state.busyHint.length > 0) {
+          Text(this.state.busyHint).fontSize(13).fontColor($r('app.color.muted'));
         }
-        WorkbenchAction({ label: this.state.selectedPhotos > 0 ? '重新选择' : '选择照片',
-          prominent: this.state.selectedPhotos === 0, available: this.canEdit() && !this.state.pairing,
+      }
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        if (this.state.draft.uris.length > 0) {
+          ForEach([this.state.submissionId], (submissionId: number) => {
+            WorkbenchAction({ label: '发送照片', prominent: true, available: this.state.canSend,
+              onPress: () => { this.send(undefined, submissionId); } });
+          }, (submissionId: number) => String(submissionId));
+        }
+        WorkbenchAction({ label: this.state.draft.uris.length > 0 ? '重新选择' : '选择照片',
+          prominent: this.state.draft.uris.length === 0, available: this.state.canPick,
           onPress: () => { this.workspace?.pick(); } });
       }.width('100%');
     }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
@@ -480,7 +523,9 @@ struct Index {
             .width('100%').backgroundColor($r('app.color.panel')).borderRadius(12);
         }
         if (this.state.incomingCount !== undefined) {
-          this.incoming();
+          ForEach([this.state.requestId], (requestId: number) => {
+            this.incoming(requestId);
+          }, (requestId: number) => String(requestId));
         }
         if (this.state.pairing) {
           this.pairing();
@@ -488,7 +533,7 @@ struct Index {
         if (this.state.devices.length > 0) {
           this.devices();
         }
-        if (this.connected() > 0) {
+        if (this.state.connected > 0) {
           this.selection();
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start);
@@ -500,12 +545,11 @@ struct Index {
     Scroll() {
       Column({ space: 12 }) {
         Text('备份库').fontSize(29).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
-        if (this.state.libraryFeedback.length > 0) {
-          Text(this.state.libraryFeedback).fontColor($r('app.color.ink'));
-        }
-        if (this.state.libraryNotice.length > 0) {
+        if (this.state.libraryLoading) {
+          Text('正在读取备份库…').fontColor($r('app.color.muted'));
+        } else if (this.state.libraryNotice.length > 0) {
           Text(this.state.libraryNotice).fontColor($r('app.color.ink'));
-          WorkbenchAction({ label: '重新载入', prominent: false, available: true, onPress: () => { this.workspace?.refreshLibrary(); } });
+          WorkbenchAction({ label: '重新读取', onPress: () => { this.workspace?.refreshLibrary(true); } });
         } else if (this.state.library.length === 0) {
           Text('完成备份后，收到的照片会显示在这里。').fontColor($r('app.color.muted'));
         }
@@ -518,16 +562,20 @@ struct Index {
                     photo.fileExtension.toUpperCase() });
                   Text(photo.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
                   Text(`${Math.ceil(photo.byteCount / 1024)} KB`).fontSize(12).fontColor($r('app.color.muted'));
-                  WorkbenchAction({ label: '预览照片', prominent: false, available: true, onPress: () => {
+                  WorkbenchAction({ label: '预览照片', contextLabel: photo.displayName, onPress: () => {
+                    this.previewFailed = false;
                     this.preview = photo;
                     this.previewVisible = true;
                   } });
-                  WorkbenchAction({ label: '导出照片', prominent: false, available: true,
+                  WorkbenchAction({ label: '导出照片', contextLabel: photo.displayName, available: !this.state.exporting,
                     onPress: () => { this.workspace?.exportPhoto(photo); } });
+                  if (this.state.feedbackId === photo.id && this.state.libraryFeedback.length > 0) {
+                    Text(this.state.libraryFeedback).fontColor($r('app.color.ink')).fontSize(14);
+                  }
                 }.padding(12).width('100%').alignItems(HorizontalAlign.Start)
                   .backgroundColor($r('app.color.panel')).borderRadius(12);
               }
-            }, (photo: LibraryPhoto) => photo.id);
+            }, (photo: LibraryPhoto) => photo.id + '-' + String(this.state.libraryRevision));
           }.width('100%');
           if (this.libraryLimit < this.state.library.length) {
             WorkbenchAction({ label: '显示更多', prominent: false, available: true, onPress: () => { this.libraryLimit += 40; } });
@@ -545,7 +593,12 @@ struct Index {
       }
       if (this.preview !== undefined) {
         Text(this.preview.displayName).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
-        Image(this.preview.uri).width('100%').layoutWeight(1).objectFit(ImageFit.Contain);
+        if (this.previewFailed) {
+          Text('无法预览照片。请返回备份库，尝试导出后查看。').fontColor($r('app.color.ink'));
+        } else {
+          Image(this.preview.uri).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
+            .onError(() => { this.previewFailed = true; });
+        }
       }
       WorkbenchAction({ label: '关闭', prominent: false, available: true, onPress: () => {
         this.previewVisible = false;
@@ -587,6 +640,9 @@ struct Index {
           TextInput({ text: this.relayPort }).type(InputType.Number).maxLength(5).constraintSize({ maxWidth: 112 })
             .enabled(!this.loadingSettings && !this.savingRelay)
             .onChange((value: string) => { this.relayPort = value; this.relayStatus = ''; });
+          if (this.relayConfigured && (this.relayHost !== this.savedRelayHost || this.relayPort !== this.savedRelayPort)) {
+            Text('已更改服务器或端口，请重新输入中继访问密钥。').fontSize(13).fontColor($r('app.color.muted'));
+          }
           Text('中继访问密钥').fontSize(13).fontColor($r('app.color.muted'));
           TextInput({ placeholder: '管理员提供的 64 位十六进制密钥', text: this.relayKey })
             .type(InputType.Password).maxLength(64).enabled(!this.loadingSettings && !this.savingRelay)
@@ -612,8 +668,18 @@ struct Index {
       Row() {
         Text('光影拾记').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'));
       }.padding({ left: 16, right: 16, top: 12, bottom: 6 }).width('100%');
-      if (this.tab !== 0 && !this.previewVisible && this.state.incomingCount !== undefined) {
+      if ((this.tab !== 0 || !this.requestVisible) && !this.previewVisible && this.state.incomingCount !== undefined) {
         Column() { this.incomingReminder(); }.width('100%').padding({ left: 16, right: 16, bottom: 4 });
+      }
+      if (this.state.expiredRequest.length > 0 && !this.previewVisible) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+          Text(this.state.expiredRequest).fontSize(14).fontColor($r('app.color.ink'));
+          WorkbenchAction({ label: '查看设备', compact: true, onPress: () => {
+            this.workspace?.dismissExpiredRequest();
+            this.tab = 0;
+            this.workbenchScroll.scrollEdge(Edge.Top);
+          } });
+        }.width('100%').padding({ left: 16, right: 16, bottom: 4 });
       }
       Tabs({ barPosition: this.wide ? BarPosition.Start : BarPosition.End, index: this.tab }) {
         TabContent() { this.workbench(); }.tabBar('备份');

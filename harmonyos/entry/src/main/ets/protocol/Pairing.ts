@@ -1,5 +1,5 @@
 import { Invitation, equalKey } from './Invitation';
-import { BackupSession } from './Session';
+import { BackupSession, COMMIT_WINDOW } from './Session';
 import type { BackupLibrary, ReceiveProgress, OfferHandler } from './Session';
 import { Control, ProtocolError, SESSION_VERSION, Wire, before } from './Wire';
 import type { ByteChannel } from './Wire';
@@ -17,14 +17,14 @@ const APPROVAL_TIMEOUT_MS = 120_000;
 
 /** Sends the one-time token only after the encrypted peer's leaf fingerprint matches. */
 export async function joinInvitation(invitation: Invitation, peer: VerifiedPeer): Promise<PairingConnection> {
-  return await joinPeer(peer, invitation.fingerprint, () => invitation.checkExpiry(),
+  return await joinPeer(peer, invitation.id, invitation.fingerprint, () => invitation.checkExpiry(),
     new Control('hello', { version: SESSION_VERSION, token: invitation.token }));
 }
 
 export async function joinNearby(offer: NearbyOffer, peer: VerifiedPeer, nonce: string,
   digest: NearbyDigest): Promise<PairingConnection> {
   try {
-    return await joinPeer(peer, offer.fingerprint, () => offer.checkExpiry(), offer.hello(nonce),
+    return await joinPeer(peer, offer.id, offer.fingerprint, () => offer.checkExpiry(), offer.hello(nonce),
       await offer.verification(nonce, digest));
   } catch (error) {
     peer.channel.close();
@@ -32,7 +32,7 @@ export async function joinNearby(offer: NearbyOffer, peer: VerifiedPeer, nonce: 
   }
 }
 
-async function joinPeer(peer: VerifiedPeer, fingerprint: string, checkExpiry: () => void,
+async function joinPeer(peer: VerifiedPeer, invitationId: string, fingerprint: string, checkExpiry: () => void,
   hello: Control, verificationCode?: string): Promise<PairingConnection> {
   const wire = new Wire(peer.channel);
   try {
@@ -45,7 +45,7 @@ async function joinPeer(peer: VerifiedPeer, fingerprint: string, checkExpiry: ()
     switch (reply.name) {
       case 'accepted':
         if (reply.integer('version') !== SESSION_VERSION) throw new ProtocolError('version');
-        return new PairingConnection(wire, verificationCode);
+        return new PairingConnection(wire, invitationId, verificationCode);
       case 'incompatibleVersion': throw new ProtocolError('version');
       case 'expiredInvitation': throw new ProtocolError('expiredInvitation');
       case 'rejectedInvitation': throw new ProtocolError('invalidInvitation');
@@ -112,7 +112,7 @@ export class HostInvitation {
       this.pending.forEach(candidate => { if (candidate !== wire) candidate.close(); });
       await wire.send(new Control('accepted', { version: SESSION_VERSION }));
       if (this.cancelled) throw new ProtocolError('closed');
-      return new PairingConnection(wire, verificationCode);
+      return new PairingConnection(wire, this.invitation.id, verificationCode);
     } catch (error) {
       wire.close();
       if (error instanceof ProtocolError) throw error;
@@ -132,11 +132,14 @@ export class HostInvitation {
 
 export class PairingConnection {
   private readonly wire: Wire;
+  readonly displayId: string;
   readonly verificationCode?: string;
   private state = 'pending';
+  private commitWindow: number = 1;
   private session: BackupSession | null = null;
 
-  constructor(wire: Wire, verificationCode?: string) {
+  constructor(wire: Wire, invitationId: string, verificationCode?: string) {
+    this.displayId = invitationId.substring(0, 6).toUpperCase();
     this.wire = wire;
     this.verificationCode = verificationCode;
   }
@@ -147,11 +150,12 @@ export class PairingConnection {
     this.state = 'approving';
     try {
       const ready = await before(async () => {
-        await this.wire.send(new Control('ready', { requiresBatch: true }));
+        await this.wire.send(new Control('ready', { requiresBatch: true, commitWindow: COMMIT_WINDOW }));
         return await this.wire.control();
       }, APPROVAL_TIMEOUT_MS, () => this.close());
       if (this.state !== 'approving') throw new ProtocolError('closed');
       if (ready.name !== 'ready' || !ready.boolean('requiresBatch')) throw new ProtocolError('version');
+      if (ready.fields['commitWindow'] === COMMIT_WINDOW) this.commitWindow = COMMIT_WINDOW;
       this.state = 'approved';
     } catch (error) {
       this.close();
@@ -165,7 +169,7 @@ export class PairingConnection {
     onReceive: ReceiveProgress = () => {}, onClosed: () => void = () => {}): BackupSession {
     if (this.state !== 'approved') throw new ProtocolError('closed');
     this.state = 'started';
-    this.session = new BackupSession(this.wire, library, onOffer, onReceive, onClosed);
+    this.session = new BackupSession(this.wire, library, onOffer, onReceive, onClosed, this.commitWindow);
     return this.session;
   }
 

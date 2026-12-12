@@ -19,6 +19,7 @@ export type HostRoute = 'lan' | 'tailscale' | 'relay' | 'bluetooth';
 export class HostedDetails {
   code: string = '';
   label: string = '';
+  device: string = '';
   expiresAt: number = 0;
 }
 
@@ -84,6 +85,7 @@ export class ChannelHost {
     }
     const details = new HostedDetails();
     details.expiresAt = expires;
+    details.device = '设备 ' + uuid.substring(0, 6).toUpperCase() + ' · ' + routeName(route);
     const local = Invitation.local(uuid, token, identity.fingerprint, expires);
     let invite = local;
     if (route === 'tailscale') {

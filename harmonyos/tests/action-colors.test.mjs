@@ -25,6 +25,7 @@ for (const appearance of ['base', 'dark']) {
     assert.match(secondary, /^#[0-9A-Fa-f]{6}$/);
     assert.ok(contrast(palette.accent_text, palette.accent) >= 4.5, 'primary label');
     assert.ok(contrast(secondary, palette.canvas) >= 4.5, 'secondary label');
-    assert.ok(contrast(secondary, palette.panel) >= 3, 'focus outline');
+    assert.ok(contrast(secondary, palette.panel) >= 4.5, 'focus, checkbox and progress against card');
+    assert.ok(contrast(palette.muted, palette.panel) >= 3, 'unchecked checkbox');
   });
 }

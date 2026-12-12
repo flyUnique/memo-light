@@ -3,7 +3,15 @@ import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { BatchSnapshots } from '../entry/src/main/ets/backup/BatchSnapshots.ts';
+import { registerHooks } from 'node:module';
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    return next(['../protocol/Session', './Wire'].includes(specifier) ? specifier + '.ts' : specifier, context);
+  },
+});
+const { BatchSnapshots, PhotoSelection } = await import('../entry/src/main/ets/backup/BatchSnapshots.ts');
+hooks.deregister();
 
 test('a batch prepares once, opens separate readers, and releases the last retained snapshot', async () => {
   let preparations = 0;
@@ -150,6 +158,28 @@ test('a queued recipient cannot send a different original after the first snapsh
   }), () => true);
   await (await snapshots.borrow(0, 1)).dispose();
   digest = 'different';
-  await assert.rejects(() => snapshots.borrow(0, 2), /Selected photo unavailable/);
+  await assert.rejects(() => snapshots.borrow(0, 2), { code: 'sourceChanged' });
   assert.equal(disposed, 2);
+});
+
+test('concurrent preparations in separate retries bind the first completed digest and length', async () => {
+  const selection = new PhotoSelection(['uri']);
+  selection.submitted = true;
+  const barrier = Promise.withResolvers();
+  let released = 0;
+  const prepare = (digest, byteCount, wait) => new BatchSnapshots([1], async () => {
+    if (wait) await barrier.promise;
+    return {
+      descriptor: { digest, byteCount, displayName: 'sample.png' },
+      dispose: async () => { released++; },
+    };
+  }, () => true, selection);
+  const delayed = prepare('a', 1, true).borrow(0, 1);
+  assert.ok(selection.needsReview);
+  await (await prepare('b', 1, false).borrow(0, 1)).dispose();
+  assert.equal(selection.needsReview, false);
+  barrier.resolve();
+  await assert.rejects(delayed, { code: 'sourceChanged' });
+  await assert.rejects(prepare('b', 2, false).borrow(0, 1), { code: 'sourceChanged' });
+  assert.equal(released, 3);
 });

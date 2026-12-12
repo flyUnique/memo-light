@@ -1,4 +1,33 @@
 import type { PhotoDescriptor, PhotoReader, PreparedPhoto } from '../protocol/Session';
+import { PhotoError } from '../protocol/Session';
+
+interface OriginalIdentity {
+  digest: string;
+  byteCount: number;
+}
+
+/** A picker result, shared by the draft, submitted rows and retries. Holds no file leases. */
+export class PhotoSelection {
+  readonly uris: string[];
+  private readonly originals = new Map<number, OriginalIdentity>();
+  submitted: boolean = false;
+
+  constructor(uris: string[]) {
+    this.uris = uris.slice();
+  }
+
+  get needsReview(): boolean {
+    return this.submitted && this.originals.size < this.uris.length;
+  }
+
+  matches(index: number, photo: PhotoDescriptor): boolean {
+    // Check and record in the same synchronous turn, including simultaneous retries.
+    const first = this.originals.get(index);
+    if (first !== undefined) return first.digest === photo.digest && first.byteCount === photo.byteCount;
+    this.originals.set(index, { digest: photo.digest, byteCount: photo.byteCount });
+    return true;
+  }
+}
 
 class SnapshotEntry {
   readonly borrowers = new Set<number>();
@@ -14,15 +43,16 @@ class SnapshotEntry {
 export class BatchSnapshots {
   private readonly recipients: Set<number>;
   private readonly entries = new Map<number, SnapshotEntry>();
-  private readonly descriptors = new Map<number, PhotoDescriptor>();
+  private readonly selection: PhotoSelection;
   private readonly prepare: (index: number, cancelled: () => boolean) => Promise<PreparedPhoto>;
   private readonly isConnected: (recipient: number) => boolean;
 
   constructor(recipients: number[], prepare: (index: number, cancelled: () => boolean) => Promise<PreparedPhoto>,
-    isConnected: (recipient: number) => boolean) {
+    isConnected: (recipient: number) => boolean, selection: PhotoSelection = new PhotoSelection([])) {
     this.recipients = new Set(recipients);
     this.prepare = prepare;
     this.isConnected = isConnected;
+    this.selection = selection;
   }
 
   async borrow(index: number, recipient: number): Promise<PreparedPhoto> {
@@ -76,13 +106,11 @@ export class BatchSnapshots {
 
   private async prepareSnapshot(index: number, cancelled: () => boolean): Promise<PreparedPhoto> {
     const photo = await this.prepare(index, cancelled);
-    const first = this.descriptors.get(index);
-    if (cancelled() || (first !== undefined &&
-      (first.digest !== photo.descriptor.digest || first.byteCount !== photo.descriptor.byteCount))) {
+    const abandoned = cancelled();
+    if (abandoned || !this.selection.matches(index, photo.descriptor)) {
       await photo.dispose();
-      throw new Error('Selected photo unavailable');
+      throw new PhotoError(abandoned ? 'sourceUnavailable' : 'sourceChanged');
     }
-    if (first === undefined) this.descriptors.set(index, photo.descriptor);
     return photo;
   }
 
