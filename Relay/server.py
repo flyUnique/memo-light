@@ -112,8 +112,10 @@ class Relay:
         loop = asyncio.get_running_loop()
         last_activity = loop.time()
         transferred = 0
+        # The idle watcher also bounds each stalled drain, even if the reverse pump is busy.
+        writing_since = [None, None]
 
-        async def pump(reader, writer):
+        async def pump(reader, writer, direction):
             nonlocal last_activity, transferred
             while True:
                 data = await reader.read(CHUNK)
@@ -124,17 +126,23 @@ class Relay:
                     return
                 last_activity = loop.time()
                 writer.write(data)
-                await asyncio.wait_for(writer.drain(), self.idle)
+                writing_since[direction] = last_activity
+                await writer.drain()
+                writing_since[direction] = None
 
         async def watch_idle():
             while True:
-                remaining = self.idle - (loop.time() - last_activity)
+                oldest = last_activity
+                for started in writing_since:
+                    if started is not None:
+                        oldest = min(oldest, started)
+                remaining = self.idle - (loop.time() - oldest)
                 if remaining <= 0:
                     return
                 await asyncio.sleep(remaining)
 
-        tasks = [asyncio.create_task(pump(first_reader, second_writer)),
-                 asyncio.create_task(pump(second_reader, first_writer)),
+        tasks = [asyncio.create_task(pump(first_reader, second_writer, 0)),
+                 asyncio.create_task(pump(second_reader, first_writer, 1)),
                  asyncio.create_task(watch_idle())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

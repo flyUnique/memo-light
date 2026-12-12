@@ -73,6 +73,58 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await reader.readexactly(1), b"M")
         return host_reader, host_writer, join_reader, join_writer
 
+    async def test_pumps_do_not_spawn_a_task_for_each_chunk(self):
+        # Both directions can stream many chunks through the same bounded set of pumps.
+        class Chunks:
+            def __init__(self):
+                self.remaining = 200
+                self.bytes = 0
+                self.writers = set()
+
+            async def read(self, _):
+                if not self.remaining:
+                    return b""
+                self.remaining -= 1
+                return b"photo"
+
+            def write(self, data):
+                self.bytes += len(data)
+
+            async def drain(self):
+                self.writers.add(asyncio.current_task())
+                await asyncio.sleep(0)
+
+        source, target = Chunks(), Chunks()
+        await self.relay.bridge(source, source, target, target)
+        self.assertEqual((source.bytes, target.bytes), (1000, 1000))
+        self.assertEqual(len(target.writers), 1)
+
+    async def test_blocked_direction_times_out_even_with_reverse_traffic(self):
+        class Peer:
+            def __init__(self, slow):
+                self.slow = slow
+                self.cancelled = False
+
+            async def read(self, _):
+                await asyncio.sleep(0.005)
+                return b"photo"
+
+            def write(self, data):
+                pass
+
+            async def drain(self):
+                if self.slow:
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        self.cancelled = True
+                        raise
+
+        slow, fast = Peer(True), Peer(False)
+        self.relay.idle = 0.05
+        await asyncio.wait_for(self.relay.bridge(slow, slow, fast, fast), 1)
+        self.assertTrue(slow.cancelled)
+
     async def test_payload_flows_both_ways_with_backpressure(self):
         host_reader, host_writer, join_reader, join_writer = await self.handshake()
         a, b = os.urandom(400_000), os.urandom(180_000)
