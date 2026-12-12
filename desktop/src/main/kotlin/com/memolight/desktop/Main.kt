@@ -91,7 +91,7 @@ fun main() = application {
         val relay = remember(settings.relayHost, settings.relayPort, settings.relayKey) {
             RelayDraft(settings.relayHost, settings.relayPort)
         }
-        val thumbnails = remember(settings.folder) { LibraryThumbnails() }
+        val thumbnails = remember(settings.folder, settings.folderIdentity) { LibraryThumbnails() }
         val settingsScroll = rememberScrollState()
         val selectFolder: () -> Unit = {
             scope.launch {
@@ -130,7 +130,15 @@ fun main() = application {
         val fontScale = appearance.fontScale ?: density.fontScale
         val pageContent: @Composable () -> Unit = {
             DesktopPage(state, workspace, code, { code = it }, tailnet, relay, thumbnails, selectFolder, {
-                scope.launch { workspace.setSelection(choosePhotos(frame)) }
+                scope.launch {
+                    try {
+                        workspace.setSelection(choosePhotos(frame))
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        workspace.show("无法打开照片选择器，请重试。")
+                    }
+                }
             }, settingsScroll)
         }
         CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
@@ -203,12 +211,24 @@ internal fun DesktopPage(
 ) {
     Column(Modifier.fillMaxSize()) {
         val incoming = state.incoming
+        var openRequest by remember(incoming) { mutableStateOf(false) }
+        var revealDevice by remember { mutableStateOf<Int?>(null) }
         if (state.page != Page.WORKBENCH && incoming != null) {
-            IncomingRequestBanner(incoming) { workspace.navigate(Page.WORKBENCH) }
+            IncomingRequestBanner(incoming, state.label(incoming.id)) {
+                openRequest = true
+                workspace.navigate(Page.WORKBENCH)
+            }
+        } else if (incoming == null && state.expiredRequest != null) {
+            val id = state.expiredRequest
+            RequestBanner("${state.label(id)} · ${DevicePhase.TIMED_OUT.title}", "查看设备") {
+                revealDevice = id
+                workspace.viewExpiredRequest(id)
+            }
         }
         Box(Modifier.weight(1f)) {
             when (state.page) {
-                Page.WORKBENCH -> WorkbenchPage(state, workspace, code, editCode, chooseFolder, choosePhotos)
+                Page.WORKBENCH -> WorkbenchPage(state, workspace, code, editCode, chooseFolder, choosePhotos,
+                    thumbnails = thumbnails, openRequest = openRequest, revealDevice = revealDevice, opened = { openRequest = false; revealDevice = null })
                 Page.LIBRARY -> LibraryPage(state, workspace, thumbnails)
                 Page.SETTINGS -> SettingsPage(state, workspace, tailnet, relay, chooseFolder, settingsScroll)
                 Page.GUIDE -> GuidePage()
@@ -217,9 +237,14 @@ internal fun DesktopPage(
     }
 }
 
+@Composable
+internal fun IncomingRequestBanner(incoming: Incoming, label: String, open: () -> Unit) {
+    RequestBanner("$label 请求发送 ${incoming.count} 张照片。", "查看接收请求", incoming, open)
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun IncomingRequestBanner(incoming: Incoming, open: () -> Unit) {
+private fun RequestBanner(message: String, action: String, incoming: Incoming? = null, open: () -> Unit) {
     Surface(
         Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -227,12 +252,13 @@ private fun IncomingRequestBanner(incoming: Incoming, open: () -> Unit) {
     ) {
         FlowRow(Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween) {
-            Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
-                Text("设备 ${incoming.id} 要发送 ${incoming.count} 张照片。",
+            Column(Modifier.heightIn(min = 44.dp)) {
+                Text(message,
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.onSecondaryContainer)
+                if (incoming != null) ReviewTime(incoming)
             }
-            Button(open) { Text("查看接收请求") }
+            Button(open) { Text(action) }
         }
     }
 }

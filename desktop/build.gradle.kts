@@ -57,6 +57,9 @@ val prepareAssets by tasks.registering(Sync::class) {
     into("Brand") {
         from(rootProject.file("../harmonyos/AppScope/resources/base/media/app_icon.png"))
     }
+    into("Web") {
+        from(rootProject.file("../Sources/BackupLAN/Web/index.html"))
+    }
 }
 
 sourceSets.main {

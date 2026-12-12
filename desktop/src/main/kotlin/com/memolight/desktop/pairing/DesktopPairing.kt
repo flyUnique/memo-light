@@ -49,7 +49,24 @@ internal class DesktopPairing(
     private val dataDirectory: Path,
     private val protection: SecretProtection = desktopSecretProtection(dataDirectory),
     private val services: DesktopLanServices = DesktopMdns(),
+    private val webAddress: () -> WebAddress = ::localWebAddress,
 ) {
+    suspend fun hostWeb(onInvitation: (String, Instant, String) -> Unit): LanConnection {
+        val route = withContext(Dispatchers.IO) {
+            val address = webAddress()
+            HostRoute.Lan(address.ip, DesktopWeb(address))
+        }
+        return hostInvitation(
+            route,
+            nearby = false,
+            publish = {
+                onInvitation(checkNotNull(it.invitationCode), it.expiresAt, it.displayId)
+                null
+            },
+            finish = { accepted, _ -> accepted.connection },
+        )
+    }
+
     suspend fun host(route: HostRoute, onInvitation: (String, Instant) -> Unit): LanConnection {
         require(route != HostRoute.Bluetooth)
         return hostInvitation(
@@ -147,7 +164,9 @@ internal class DesktopPairing(
             pairingCall(onCancel = host::close, block = host::start)
             val remaining = Duration.between(Instant.now(), host.expiresAt).toMillis()
             if (withTimeoutOrNull(remaining) {
-                if (route is HostRoute.Lan) lan = services.publish(host.serviceName, host.localPort, route.bindAddress)
+                if (route is HostRoute.Lan && route.web == null) {
+                    lan = services.publish(host.serviceName, host.localPort, route.bindAddress)
+                }
                 publication = publish(host)
                 true
             } != true) throw PairingException(PairingFailure.EXPIRED)

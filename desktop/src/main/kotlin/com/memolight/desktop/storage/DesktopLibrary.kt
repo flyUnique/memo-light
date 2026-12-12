@@ -8,18 +8,8 @@ import com.memolight.protocol.PhotoFailure
 import com.memolight.protocol.PreparedPhoto
 import com.sun.jna.Platform
 import com.sun.jna.platform.win32.Kernel32
-import com.sun.jna.platform.win32.WinBase.FILE_ID_INFO
-import com.sun.jna.platform.win32.WinBase.FileIdInfo
-import com.sun.jna.platform.win32.WinBase.INVALID_HANDLE_VALUE
 import com.sun.jna.platform.win32.WinBase.MOVEFILE_WRITE_THROUGH
 import com.sun.jna.platform.win32.WinDef.DWORD
-import com.sun.jna.platform.win32.WinNT.FILE_FLAG_BACKUP_SEMANTICS
-import com.sun.jna.platform.win32.WinNT.FILE_FLAG_OPEN_REPARSE_POINT
-import com.sun.jna.platform.win32.WinNT.FILE_READ_ATTRIBUTES
-import com.sun.jna.platform.win32.WinNT.FILE_SHARE_DELETE
-import com.sun.jna.platform.win32.WinNT.FILE_SHARE_READ
-import com.sun.jna.platform.win32.WinNT.FILE_SHARE_WRITE
-import com.sun.jna.platform.win32.WinNT.OPEN_EXISTING
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -34,26 +24,49 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
+internal data class LibraryListing(val photos: List<LibraryPhoto>, val unreadable: Int)
+
 internal data class LibraryPhoto(val name: String, val file: Path, val byteCount: Long)
 
 /** The backing root is the selected Memolight directory. Run all methods on an I/O dispatcher. */
-internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
+internal class DesktopLibrary(root: Path, cache: Path, private val expectedIdentity: String? = null) : BackupLibrary {
     private data class Record(val photo: BackupPhoto, val file: Path, val format: DesktopPhotoFormat)
     private class InterruptedBody(val failure: IOException) : IOException()
     private val root = root.toAbsolutePath().normalize()
     private val cache = cache.toAbsolutePath().normalize()
 
-    fun validate() {
-        prepareLibrary()
+    private val changes = AtomicLong()
+    val revision: Long get() = changes.get()
+
+    /** Only the explicit folder picker may create a library, never a restored path. */
+    fun initialize(): String = storage {
+        if (Files.notExists(root, NOFOLLOW_LINKS)) Files.createDirectory(root)
+        if (!Files.isWritable(root)) throw PhotoException(PhotoFailure.STORAGE)
+        val key = libraryIdentity()
+        val marker = root.resolve(".memolight-format")
+        if (Files.notExists(marker, NOFOLLOW_LINKS)) {
+            val staged = Files.createTempFile(root, ".pending-format-", ".tmp")
+            try {
+                writeSynced(staged, FORMAT)
+                checkLibraryIdentity(key)
+                publish(staged, marker)
+            } finally {
+                if (runCatching { libraryIdentity() == key }.getOrDefault(false)) {
+                    runCatching { Files.deleteIfExists(staged) }
+                }
+            }
+        }
+        validate().also { if (it != key) throw PhotoException(PhotoFailure.STORAGE) }
     }
 
     fun prepare(source: Path, checkActive: () -> Unit): PreparedPhoto {
-        val snapshot = storage {
+        val snapshot = storage(PhotoFailure.STAGING) {
             prepareDesktopDataDirectory(cache)
             Files.createTempFile(cache, "original-", ".part")
         }
@@ -61,18 +74,20 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
         try {
             val digest = sha256()
             val length = Files.newInputStream(source).use { input ->
-                DigestOutputStream(Files.newOutputStream(snapshot), digest).use { target ->
-                    val buffer = ByteArray(PHOTO_CHUNK_SIZE)
-                    var count = 0L
-                    while (true) {
-                        checkActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) throw PhotoException(PhotoFailure.SOURCE)
-                        target.write(buffer, 0, read)
-                        count += read
+                storage(PhotoFailure.STAGING) {
+                    DigestOutputStream(Files.newOutputStream(snapshot), digest).use { target ->
+                        val buffer = ByteArray(PHOTO_CHUNK_SIZE)
+                        var count = 0L
+                        while (true) {
+                            checkActive()
+                            val read = storage(PhotoFailure.SOURCE) { input.read(buffer) }
+                            if (read < 0) break
+                            if (read == 0) throw PhotoException(PhotoFailure.SOURCE)
+                            target.write(buffer, 0, read)
+                            count += read
+                        }
+                        count
                     }
-                    count
                 }
             }
             if (length == 0L) throw PhotoException(PhotoFailure.SOURCE)
@@ -90,12 +105,12 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
     }
 
     override fun contains(photo: BackupPhoto): Boolean {
-        prepareLibrary()
-        return containsVerified(photo)
+        val key = validate()
+        return containsVerified(photo).also { checkLibraryIdentity(key) }
     }
 
     override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean {
-        val rootKey = prepareLibrary()
+        val rootKey = validate(requireWritable = true)
         val stage = storage { Files.createTempDirectory(root, ".pending-") }
         var published = false
         try {
@@ -134,9 +149,10 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
 
             checkLibraryIdentity(rootKey)
             published = publish(stage, root.resolve(photo.digest))
-            if (published) return true
-            if (!containsVerified(photo)) throw PhotoException(PhotoFailure.STORAGE)
-            return false
+            if (published) changes.incrementAndGet()
+            else if (!containsVerified(photo)) throw PhotoException(PhotoFailure.STORAGE)
+            checkLibraryIdentity(rootKey)
+            return published
         } catch (failure: PhotoException) {
             throw failure
         } catch (failure: InterruptedBody) {
@@ -150,17 +166,23 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
         }
     }
 
-    fun list(): List<LibraryPhoto> {
-        prepareLibrary()
-        return storage {
+    fun list(): List<LibraryPhoto> = listing().photos
+
+    fun listing(checkActive: () -> Unit = {}): LibraryListing {
+        checkActive()
+        val key = validate()
+        var unreadable = 0
+        val photos = storage {
             Files.newDirectoryStream(root).use { entries ->
                 entries.asSequence()
+                    .onEach { checkActive() }
                     .map { it.fileName.toString() }
                     .filter(DIGEST_NAME::matches)
                     .mapNotNull { digest ->
                         try {
                             readRecord(digest).let { LibraryPhoto(it.photo.displayName, it.file, it.photo.byteCount) }
                         } catch (_: PhotoException) {
+                            unreadable++
                             null
                         }
                     }
@@ -168,6 +190,9 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
                     .toList()
             }
         }
+        checkActive()
+        checkLibraryIdentity(key)
+        return LibraryListing(photos, unreadable)
     }
 
     private fun containsVerified(photo: BackupPhoto): Boolean {
@@ -216,22 +241,10 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
     private fun JsonObject.string(key: String): String =
         (get(key) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content ?: corrupt()
 
-    private fun prepareLibrary(): Any? = storage {
-        Files.createDirectories(root)
+    fun validate(requireWritable: Boolean = false): String = storage {
         val key = libraryIdentity()
+        if (requireWritable && !Files.isWritable(root)) throw PhotoException(PhotoFailure.STORAGE)
         val marker = root.resolve(".memolight-format")
-        if (Files.notExists(marker, NOFOLLOW_LINKS)) {
-            val staged = Files.createTempFile(root, ".pending-format-", ".tmp")
-            try {
-                writeSynced(staged, FORMAT)
-                checkLibraryIdentity(key)
-                publish(staged, marker)
-            } finally {
-                if (runCatching { libraryIdentity() == key }.getOrDefault(false)) {
-                    runCatching { Files.deleteIfExists(staged) }
-                }
-            }
-        }
         if (!Files.isRegularFile(marker, NOFOLLOW_LINKS)) throw PhotoException(PhotoFailure.LIBRARY)
         val version = Files.newInputStream(marker, NOFOLLOW_LINKS).use { it.readNBytes(FORMAT.size + 1) }
         if (!FORMAT.contentEquals(version)) throw PhotoException(PhotoFailure.LIBRARY)
@@ -242,31 +255,13 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
     private fun directoryAttributes(directory: Path): BasicFileAttributes =
         Files.readAttributes(directory, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
-    private fun libraryIdentity(): Any? {
-        val attributes = directoryAttributes(root)
-        if (!attributes.isDirectory || attributes.isOther) throw PhotoException(PhotoFailure.STORAGE)
-        if (Platform.isWindows()) {
-            val native = Kernel32.INSTANCE
-            val handle = native.CreateFile(
-                root.win32Path(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
-                null, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OPEN_REPARSE_POINT, null,
-            )
-            if (handle == null || handle == INVALID_HANDLE_VALUE) throw PhotoException(PhotoFailure.STORAGE)
-            try {
-                val id = FILE_ID_INFO()
-                if (!native.GetFileInformationByHandleEx(handle, FileIdInfo, id.pointer, DWORD(id.size().toLong()))) {
-                    throw PhotoException(PhotoFailure.STORAGE)
-                }
-                id.read()
-                return id.VolumeSerialNumber to id.FileId.Identifier.map { it.toInt() }
-            } finally {
-                native.CloseHandle(handle)
-            }
-        }
-        return attributes.fileKey()
+    private fun libraryIdentity(): String {
+        val identity = root.directoryId()
+        if (expectedIdentity != null && identity != expectedIdentity) throw PhotoException(PhotoFailure.STORAGE)
+        return identity
     }
 
-    private fun checkLibraryIdentity(expected: Any?) {
+    private fun checkLibraryIdentity(expected: String) = storage {
         if (libraryIdentity() != expected) throw PhotoException(PhotoFailure.STORAGE)
     }
 
@@ -295,11 +290,6 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
                 }
             }
         }
-    }
-
-    private fun Path.win32Path(): String {
-        val path = toString()
-        return if (path.startsWith("\\\\")) "\\\\?\\UNC\\${path.drop(2)}" else "\\\\?\\$path"
     }
 
     private fun removeStage(stage: Path) {
@@ -331,14 +321,14 @@ internal class DesktopLibrary(root: Path, cache: Path) : BackupLibrary {
         }
     }
 
-    private inline fun <T> storage(action: () -> T): T = try {
+    private inline fun <T> storage(kind: PhotoFailure = PhotoFailure.STORAGE, action: () -> T): T = try {
         action()
     } catch (failure: PhotoException) {
         throw failure
     } catch (_: IOException) {
-        throw PhotoException(PhotoFailure.STORAGE)
+        throw PhotoException(kind)
     } catch (_: SecurityException) {
-        throw PhotoException(PhotoFailure.STORAGE)
+        throw PhotoException(kind)
     }
 
     private fun corrupt(): Nothing = throw PhotoException(PhotoFailure.CORRUPT)

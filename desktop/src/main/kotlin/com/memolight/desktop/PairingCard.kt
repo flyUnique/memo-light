@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,7 +68,11 @@ internal fun PairingCard(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val sideBySide = maxWidth >= maxOf(520.dp, 500.dp * fontScale)
-            val minimum = if (sideBySide) 240.dp + 110.dp * (fontScale - 1f) else 322.dp + 190.dp * (fontScale - 1f)
+            val minimum = when {
+                sideBySide -> 240.dp + 184.dp * (fontScale - 1f)
+                state.selectedChannel == PairingChannel.LAN -> 390.dp + 300.dp * (fontScale - 1f)
+                else -> 322.dp + 190.dp * (fontScale - 1f)
+            }
             Column(Modifier.fillMaxWidth().heightIn(min = minimum), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (pairing.phase) {
                     PairingPhase.ENTRY -> PairingEntry(pairing, state, workspace, code, editCode)
@@ -82,7 +88,7 @@ internal fun PairingCard(
                         if (pairing.offers.isNotEmpty()) {
                             Column(Modifier.heightIn(max = 128.dp * fontScale).verticalScroll(rememberScrollState())) {
                                 for (offer in pairing.offers) {
-                                    OutlinedButton({ workspace.joinNearby(offer) }) {
+                                    OutlinedButton({ workspace.joinNearby(offer) }, enabled = state.canStartPairing) {
                                         Text("设备 ${offer.displayId} · ${offer.channel.label}")
                                     }
                                 }
@@ -90,15 +96,22 @@ internal fun PairingCard(
                         }
                         val searching = pairing.offers.isEmpty() && pairing.feedback == null
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(workspace::findNearby, enabled = !searching) {
+                            OutlinedButton(workspace::findNearby, enabled = !searching && state.canStartPairing) {
                                 Text(if (searching) "正在查找…" else "重新查找")
                             }
-                            TextButton({ workspace.cancelPairing(keepEntry = true) }) { Text("取消配对") }
+                            TextButton({ workspace.cancelPairing(keepEntry = true) }) {
+                                Text(if (pairing.feedback == null) "取消配对" else "使用配对码连接")
+                            }
                         }
                     }
                     PairingPhase.CONFIRMING, PairingPhase.APPROVING -> {
                         TaskTitle("确认配对")
-                        Body("本次接入渠道  ${pairing.channel.label}")
+                        Body("设备 ${pairing.displayId.orEmpty()} · ${pairing.channelLabel}")
+                        pairing.webFingerprint?.let {
+                            Body("请核对设备标识和浏览器证书指纹。无法核对或不一致请取消。网页收到的照片需下载保存。")
+                            CertificatePin(it)
+                        }
+                        pairing.replacement?.let { Body("请核对新连接。将沿用${state.label(it)}的记录，不会自动发送。") }
                         pairing.verification?.let {
                             Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                             Body("请在两台设备上核对同一个校验码。")
@@ -134,24 +147,42 @@ private fun PairingEntry(
     editCode: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TaskTitle(if (pairing.replacement == null) "连接设备" else "重新配对设备 ${pairing.replacement}")
+        val previous = state.devices.firstOrNull { it.id == pairing.replacement }
+        when {
+            previous != null -> {
+                TaskTitle("重新配对 ${previous.label}")
+                val remaining = previous.sent?.remaining ?: 0
+                if (remaining > 0) Body("上次发送还有 $remaining 张未完成。配对后可手动重试。")
+                TextButton({ workspace.beginPairing() }, enabled = state.canReconnect) { Text("连接其他设备") }
+            }
+            state.devices.any { !it.connected } -> {
+                TaskTitle("连接其他设备")
+                Body("如需恢复上次任务，请在原设备行点「重新配对」。")
+            }
+            else -> TaskTitle("连接设备")
+        }
         val channel = state.selectedChannel
         val needsSettings = channel.requiresSettings(state.settings)
         Body(when {
-            needsSettings -> "缺少已保存的 ${channel.label} 参数。"
-            channel == PairingChannel.BLUETOOTH -> "在两台设备上开启蓝牙。另一端使用附近查找。"
+            needsSettings -> "请先在「设置」保存 ${channel.label} 参数。仍可粘贴对方的配对码。"
+            channel == PairingChannel.BLUETOOTH -> "仅支持 Windows 与 Ubuntu 电脑蓝牙直传。请在另一端查找附近设备。"
+            channel == PairingChannel.LAN && state.nearbyAvailable -> "附近配对通过蓝牙发现设备。对方未安装客户端时，可开启网页传输。"
+            channel == PairingChannel.LAN -> "对方未安装客户端时，可开启网页传输，分享链接或二维码。"
             else -> "为本次连接生成配对码，也可以粘贴对方设备生成的配对码。"
         })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val canHost = !needsSettings && (channel != PairingChannel.BLUETOOTH || state.nearbyAvailable)
-            Button({ workspace.createInvitation() }, enabled = canHost) {
+            Button({ workspace.createInvitation() }, enabled = canHost && state.canStartPairing) {
                 Text(if (channel == PairingChannel.BLUETOOTH) "开始蓝牙配对" else "生成配对码")
             }
-            if (channel == PairingChannel.LAN && state.nearbyAvailable) {
-                OutlinedButton({ workspace.createInvitation(throughNearby = true) }) { Text("开启附近配对") }
+            if (channel == PairingChannel.LAN) {
+                OutlinedButton(workspace::startWebTransfer, enabled = state.canStartPairing) { Text("开启网页传输") }
             }
-            OutlinedButton(workspace::findNearby, enabled = state.nearbyAvailable) { Text("查找附近设备") }
-            if (state.nfcAvailable) OutlinedButton({ workspace.useNfc(false) }, enabled = !state.nfcBusy) {
+            if (channel == PairingChannel.LAN && state.nearbyAvailable) {
+                OutlinedButton({ workspace.createInvitation(throughNearby = true) }, enabled = state.canStartPairing) { Text("开启附近配对") }
+            }
+            OutlinedButton(workspace::findNearby, enabled = state.nearbyAvailable && state.canStartPairing) { Text("查找附近设备") }
+            if (state.nfcAvailable) OutlinedButton({ workspace.useNfc(false) }, enabled = !state.nfcBusy && state.canStartPairing) {
                 Text("读取 NFC 标签")
             }
         }
@@ -159,13 +190,16 @@ private fun PairingEntry(
         OutlinedTextField(code, { editCode(it.take(4096)) }, Modifier.fillMaxWidth(),
             label = { Text("粘贴配对码") }, singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ workspace.join(code) }, enabled = code.isNotBlank()) { Text("连接设备") }
+            OutlinedButton({ workspace.join(code) }, enabled = code.isNotBlank() && state.canStartPairing) { Text("连接设备") }
             if (state.devices.any { it.connected } || pairing.replacement != null) {
                 TextButton({ workspace.cancelPairing() }) { Text("取消配对") }
             }
         }
     }
 }
+
+private val PairingState.channelLabel: String
+    get() = if (webFingerprint != null) "${channel.label} · 网页" else channel.label
 
 @Composable
 private fun WaitingPairing(
@@ -183,7 +217,7 @@ private fun WaitingPairing(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 WaitingDetails(pairing)
-                WaitingActions(ticket, workspace, copyInvitation)
+                WaitingActions(ticket, pairing.webFingerprint != null, workspace, copyInvitation)
             }
             QrCode(ticket, 184.dp)
         }
@@ -193,30 +227,46 @@ private fun WaitingPairing(
             if (ticket != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 QrCode(ticket, 152.dp)
             }
-            WaitingActions(ticket, workspace, copyInvitation)
+            WaitingActions(ticket, pairing.webFingerprint != null, workspace, copyInvitation)
         }
     }
 }
 
 @Composable
 private fun WaitingDetails(pairing: PairingState) {
-    TaskTitle(if (pairing.code == null) "等待附近设备" else "等待另一台设备连接")
-    Body(if (pairing.code == null) "在另一台设备上查找附近设备，再核对两端的校验码。" else "用另一台设备扫码，或粘贴完整配对码。")
-    val expiry by produceState(0L, pairing.expiresAt) {
-        val deadline = pairing.expiresAt ?: return@produceState
-        do {
-            value = Duration.between(Instant.now(), deadline).seconds.coerceAtLeast(0)
-            if (value == 0L) break
-            delay(1000)
-        } while (true)
+    if (pairing.webFingerprint != null) {
+        TaskTitle("等待浏览器连接")
+        Body("同一局域网内用相机扫码或打开链接，限一台设备。")
+        Body("打开网页前请核对浏览器证书详情中的指纹。无法核对或不一致请取消。")
+        CertificatePin(pairing.webFingerprint)
+    } else {
+        TaskTitle(if (pairing.code == null) "等待附近设备" else "等待另一台设备连接")
+        Body(if (pairing.code == null) "在另一台设备上查找附近设备，再核对两端的校验码。" else "用另一台设备扫码，或粘贴完整配对码。")
     }
-    Body(listOfNotNull(pairing.nearbyId?.let { "设备 $it" }, pairing.channel.label,
+    val deadline = pairing.expiresAt
+    val expiry by produceState(deadline.secondsLeft(), deadline) {
+        while (value > 0L) {
+            delay(1000)
+            value = deadline.secondsLeft()
+        }
+    }
+    Body(listOfNotNull(pairing.displayId?.let { "设备 $it" }, pairing.channelLabel,
         "有效期 ${expiry / 60}:${(expiry % 60).toString().padStart(2, '0')}").joinToString("  ·  "))
+}
+
+private fun Instant?.secondsLeft(): Long =
+    if (this == null) 0 else (Duration.between(Instant.now(), this).toMillis().coerceAtLeast(0) + 999) / 1000
+
+@Composable
+private fun CertificatePin(pin: String) {
+    val formatted = remember(pin) { "SHA-256  " + pin.uppercase().chunked(8).joinToString(" ") }
+    Text(formatted,
+        style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WaitingActions(ticket: String?, workspace: DesktopWorkspace, copyInvitation: (String) -> Boolean) {
+private fun WaitingActions(ticket: String?, browser: Boolean, workspace: DesktopWorkspace, copyInvitation: (String) -> Boolean) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (ticket != null) {
             var copyFeedback by remember(ticket) { mutableStateOf<String?>(null) }
@@ -234,7 +284,8 @@ private fun WaitingActions(ticket: String?, workspace: DesktopWorkspace, copyInv
                 },
                 modifier = Modifier.widthIn(min = 124.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
             ) {
-                Text(copyFeedback ?: "复制配对码", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(copyFeedback ?: if (browser) "复制链接" else "复制配对码",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
         OutlinedButton({ workspace.cancelPairing() }) { Text("取消配对") }
@@ -243,8 +294,10 @@ private fun WaitingActions(ticket: String?, workspace: DesktopWorkspace, copyInv
 
 @Composable
 private fun QrCode(ticket: String, size: Dp) {
-    val image by produceState<ImageBitmap?>(null, ticket) {
-        value = withContext(Dispatchers.Default) { pairCodeImage(ticket) }
+    val image by key(ticket) {
+        produceState<ImageBitmap?>(null) {
+            value = withContext(Dispatchers.Default) { pairCodeImage(ticket) }
+        }
     }
     Box(Modifier.size(size).background(Color.White, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
         image?.let { Image(it, "本次配对二维码", Modifier.size(size - 8.dp), contentScale = ContentScale.Fit) }

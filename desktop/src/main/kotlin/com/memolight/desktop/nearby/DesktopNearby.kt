@@ -22,26 +22,33 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Nearby LAN works with mobile and desktop peers. Desktop peers also share a GATT byte stream. */
-internal class DesktopNearby(private val command: List<String> = installedHelper()) {
+internal class DesktopNearby(
+    private val command: List<String> = installedHelper(),
+    private val discoveryTimeoutMs: Long = 28_000,
+    private val publishTimeoutMs: Long = 10_000,
+) {
     private val peers = AtomicReference<Map<String, NearbyCandidate>>(emptyMap())
     val available: Boolean get() = command.isNotEmpty()
 
-    suspend fun discover(): List<NearbyOffer> = withTimeout(28_000) {
+    suspend fun discover(): List<NearbyOffer> {
         peers.set(emptyMap())
-        runHelper("scan") { child ->
-            val candidates = LinkedHashMap<String, NearbyCandidate>()
-            while (true) {
-                val line = child.inputStream.readBoundedLine() ?: break
-                val candidate = NearbyCandidate.parse(line) ?: continue
-                if (candidates.size < 24) candidates.putIfAbsent(candidate.offer.serviceName, candidate)
+        val candidates = withTimeoutOrNull(discoveryTimeoutMs) {
+            runHelper("scan") { child ->
+                val found = LinkedHashMap<String, NearbyCandidate>()
+                while (true) {
+                    val line = child.inputStream.readBoundedLine() ?: break
+                    val candidate = NearbyCandidate.parse(line) ?: continue
+                    if (found.size < 24) found.putIfAbsent(candidate.offer.serviceName, candidate)
+                }
+                if (child.waitFor() != 0) throw bluetoothFailure()
+                found
             }
-            if (child.waitFor() != 0) throw bluetoothFailure()
-            peers.set(candidates)
-            candidates.values.map(NearbyCandidate::offer)
-        }
+        } ?: throw bluetoothFailure()
+        peers.set(candidates)
+        return candidates.values.map(NearbyCandidate::offer)
     }
 
     suspend fun publish(payload: ByteArray, expiresAt: Instant, onUnexpectedExit: () -> Unit): Closeable =
@@ -70,14 +77,21 @@ internal class DesktopNearby(private val command: List<String> = installedHelper
     ): Closeable {
         val offer = NearbyOffer.parse(payload)
         require(offer.expiresAt == expiresAt && offer.psm == if (openBridge == null) 0 else DESKTOP_GATT_PSM)
-        return withTimeout(10_000) {
-            runHelper("publish", mode, expiresAt.epochSecond.toString(), keep = true) { child ->
-                child.outputStream.write(payload.size)
-                child.outputStream.write(payload)
-                child.outputStream.flush()
-                if (child.inputStream.readBoundedLine() != "READY") throw bluetoothFailure()
-                Publication(child, openBridge, onUnexpectedExit)
-            }
+        // Keep ownership across the timeout boundary until the caller receives the publication.
+        var ready: Process? = null
+        try {
+            withTimeoutOrNull(publishTimeoutMs) {
+                ready = runHelper("publish", mode, expiresAt.epochSecond.toString(), keep = true) { child ->
+                    child.outputStream.write(payload.size)
+                    child.outputStream.write(payload)
+                    child.outputStream.flush()
+                    if (child.inputStream.readBoundedLine() != "READY") throw bluetoothFailure()
+                    child
+                }
+            } ?: throw bluetoothFailure()
+            return Publication(checkNotNull(ready), openBridge, onUnexpectedExit).also { ready = null }
+        } finally {
+            ready?.destroyForcibly()
         }
     }
 

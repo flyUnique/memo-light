@@ -38,7 +38,7 @@ class DesktopSwiftInteropTest {
         val photo = Path.of(requireNotNull(System.getenv("MEMOLIGHT_ANDROID_INTEROP_PHOTO")))
         val relay = System.getenv("MEMOLIGHT_ANDROID_INTEROP_CHANNEL") == "relay"
         val cache = work.resolve("WindowsSnapshots")
-        val library = DesktopLibrary(work.resolve("WindowsLibrary"), cache)
+        val library = DesktopLibrary(work.resolve("WindowsLibrary"), cache).apply { initialize() }
         val services = DesktopMdns()
         val desktop = DesktopPairing(work.resolve("WindowsIdentity"), FixtureProtection, services)
         val oldContext = if (relay) installFixtureRelayTrust() else null

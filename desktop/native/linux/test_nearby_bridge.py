@@ -14,6 +14,7 @@ import subprocess
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 
 import dbus
 import dbus.service
@@ -187,6 +188,40 @@ class Adapter(dbus.service.Object):
             value, dbus.Dictionary({"device": device}, signature="sv"),
             dbus_interface=GATT_CHARACTERISTIC, timeout=3,
         )
+
+
+class TransferTest(unittest.TestCase):
+    def simulate(self, frames, write_time=0.001, short=False):
+        writes, reads = [], []
+        pending = iter(frames)
+
+        class Pipe:
+            def WriteValue(self, value, *_args, **_kwargs):
+                writes.append(bytes(value))
+
+            def ReadValue(self, *_args, **_kwargs):
+                reads.append(len(writes))
+                return next(pending)
+
+        with patch.object(select, "select", return_value=([0], [], [])), \
+                patch.object(os, "read", return_value=b"x" * (19 if short else 20)), \
+                patch.object(time, "monotonic", side_effect=lambda: len(writes) * write_time), \
+                patch("sys.stdout") as output:
+            PROTOCOL["transfer"](Pipe(), Pipe(), 20)
+        return reads, output.buffer
+
+    def test_empty_reads_are_bounded_without_delaying_active_downlink(self):
+        reads, output = self.simulate([
+            PROTOCOL["WAITING"], PROTOCOL["DATA"] + b"receipt", PROTOCOL["FINISHED"],
+        ])
+        self.assertEqual([1, 5, 6], reads)
+        output.write.assert_called_once_with(b"receipt")
+        output.flush.assert_called_once_with()
+
+    def test_short_packets_and_slow_writes_check_immediately(self):
+        frames = [PROTOCOL["WAITING"], PROTOCOL["FINISHED"]]
+        self.assertEqual([1, 2], self.simulate(frames, short=True)[0])
+        self.assertEqual([1, 2], self.simulate(frames, write_time=0.04)[0])
 
 
 class NearbyTest(unittest.TestCase):

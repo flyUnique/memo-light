@@ -9,6 +9,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JFileChooser
 import kotlin.coroutines.resume
@@ -72,14 +73,16 @@ internal suspend fun openPath(path: Path): Boolean = withContext(Dispatchers.IO)
         val desktop = if (Desktop.isDesktopSupported()) Desktop.getDesktop() else null
         if (desktop?.isSupported(Desktop.Action.OPEN) == true) {
             desktop.open(path.toFile())
+            true
         } else {
             if (System.getProperty("os.name") != "Linux") throw IOException("Desktop open unavailable")
-            ProcessBuilder("xdg-open", path.toAbsolutePath().toString())
+            val opener = ProcessBuilder("xdg-open", path.toAbsolutePath().toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
+            !opener.waitFor(5, TimeUnit.SECONDS) || opener.exitValue() == 0
         }
-    }.isSuccess
+    }.getOrDefault(false)
 }
 
 private suspend fun selectFolderWith(vararg command: String): Path? =

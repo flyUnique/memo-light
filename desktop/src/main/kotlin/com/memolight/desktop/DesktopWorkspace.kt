@@ -5,6 +5,7 @@ import com.memolight.protocol.BackupPhoto
 import com.memolight.protocol.BackupSession
 import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.HostRoute
+import com.memolight.protocol.OutgoingTransfer
 import com.memolight.protocol.LanConnection
 import com.memolight.protocol.LanInvitation
 import com.memolight.protocol.NearbyOffer
@@ -13,10 +14,8 @@ import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
-import com.memolight.protocol.PreparedPhoto
 import com.memolight.protocol.ReceiveDecision
 import com.memolight.protocol.SendResult
-import com.memolight.protocol.SharedPhotoSnapshots
 import com.memolight.protocol.TransferSlots
 import com.memolight.desktop.nearby.DesktopNearby
 import com.memolight.desktop.nearby.DesktopNfc
@@ -41,7 +40,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 
 internal class DesktopWorkspace(
@@ -49,6 +47,7 @@ internal class DesktopWorkspace(
     directory: Path,
     private val pairingAdapter: DesktopPairing = DesktopPairing(directory),
     private val cache: Path = directory.resolve("cache"),
+    private val nearby: DesktopNearby = DesktopNearby(),
 ) {
     private data class Candidate(val connection: LanConnection, val nearby: DesktopNearbyPairing? = null) : Closeable {
         override fun close() {
@@ -57,9 +56,14 @@ internal class DesktopWorkspace(
     }
 
     private class Attempt(var job: Job? = null, var candidate: Candidate? = null)
-    private class Peer(val id: Int, val channel: PairingChannel, val candidate: Candidate, val session: BackupSession) {
-        var sending: Job? = null
-        var sendLease: Closeable? = null
+    private class Peer(
+        val id: Int,
+        val channel: PairingChannel,
+        val candidate: Candidate,
+        val session: BackupSession,
+        val destination: SessionLibrary,
+    ) {
+        var sending: OutgoingTransfer? = null
         var receiveLease: Closeable? = null
         fun releaseReceive() {
             receiveLease?.close()
@@ -69,36 +73,37 @@ internal class DesktopWorkspace(
     private class Consent(val incoming: Incoming, val decision: CompletableDeferred<Boolean> = CompletableDeferred())
 
     private val settingsStore = DesktopSettings(directory)
-    private val nearby = DesktopNearby()
     private val nfc = DesktopNfc()
     private val snapshotLibrary = DesktopLibrary(directory.resolve("unselected"), cache)
     private val transferSlots = TransferSlots()
     private val peers = mutableMapOf<Int, Peer>()
     private var attempt: Attempt? = null
     private var consent: Consent? = null
-    private var selection: List<Path> = emptyList()
     private var nextId = 1
-    private var libraryRefresh: Job? = null
-    private var loadedLibrary: DesktopLibrary? = null
-    @Volatile private var activeLibrary: DesktopLibrary? = null
-    private val writableLibrary = object : BackupLibrary {
+    private var nextSendAttempt = 1L
+
+    /** A closing session must never follow a later folder selection. */
+    private class SessionLibrary : BackupLibrary {
+        @Volatile var accepted: DesktopLibrary? = null
+
         override fun contains(photo: BackupPhoto): Boolean = selectedLibrary().contains(photo)
 
         override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean =
             selectedLibrary().store(photo, body)
 
-        private fun selectedLibrary(): DesktopLibrary = activeLibrary ?: throw PhotoException(PhotoFailure.STORAGE)
+        private fun selectedLibrary(): DesktopLibrary = accepted ?: throw PhotoException(PhotoFailure.STORAGE)
     }
 
     private val mutable = MutableStateFlow(WorkspaceState(nearbyAvailable = nearby.available))
     val state = mutable.asStateFlow()
+    private val catalog = DesktopCatalog(scope, cache, settingsStore, mutable)
 
     init {
         scope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) { settingsStore.load() }
-                useSettings(saved)
-                mutate { it.copy(settingsLoaded = true) }
+                mutate { it.copy(settings = saved, settingsLoaded = true) }
+                catalog.open()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -115,7 +120,7 @@ internal class DesktopWorkspace(
 
     fun navigate(page: Page) {
         mutate { it.copy(page = page) }
-        if (page == Page.LIBRARY && loadedLibrary !== activeLibrary) refreshLibrary()
+        if (page == Page.LIBRARY) catalog.open()
         if (page == Page.SETTINGS || page == Page.WORKBENCH) scope.launch { refreshNfcReader() }
     }
 
@@ -128,8 +133,19 @@ internal class DesktopWorkspace(
     }
 
     fun beginPairing(replacement: Int? = null) {
-        if (attempt != null || peers.size >= MAX_DEVICES) return
-        mutate { it.copy(pairing = PairingState(replacement = replacement), notice = null) }
+        if (attempt != null || !state.value.canReconnect) return
+        if (replacement != null && state.value.devices.none { it.id == replacement && !it.connected }) return
+        mutate { state -> state.copy(pairing = PairingState(replacement = replacement), notice = null,
+            expiredRequest = state.expiredRequest?.takeUnless { it == replacement }) }
+    }
+
+    fun startWebTransfer() {
+        if (state.value.selectedChannel != PairingChannel.LAN) return
+        startAttempt(PairingChannel.LAN, browser = true) { pending ->
+            Candidate(pairingAdapter.hostWeb { link, expiry, id ->
+                waiting(pending, link, expiry, id, webFingerprint = link.substringAfterLast('.'))
+            })
+        }
     }
 
     fun createInvitation(throughNearby: Boolean = false) {
@@ -171,7 +187,8 @@ internal class DesktopWorkspace(
                 Candidate(paired.connection, paired)
             } else {
                 Candidate(pairingAdapter.host(route) { code, expiry ->
-                    scope.launch { waiting(pending, code, expiry) }
+                    val displayId = LanInvitation.parse(code).displayId
+                    scope.launch { waiting(pending, code, expiry, displayId) }
                 })
             }
         }
@@ -188,7 +205,7 @@ internal class DesktopWorkspace(
     }
 
     fun findNearby() {
-        if (!nearby.available || attempt != null || peers.size >= MAX_DEVICES) return
+        if (!nearby.available || attempt != null || !state.value.canStartPairing) return
         val entry = state.value.pairing ?: PairingState()
         beginSearch(entry)
     }
@@ -222,9 +239,9 @@ internal class DesktopWorkspace(
         }
     }
 
-    private fun startAttempt(channel: PairingChannel, open: suspend (Attempt) -> Candidate) {
+    private fun startAttempt(channel: PairingChannel, browser: Boolean = false, open: suspend (Attempt) -> Candidate) {
         val entry = state.value.pairing ?: return
-        if (attempt != null || peers.size >= MAX_DEVICES) return
+        if (attempt != null || !state.value.canStartPairing) return
         val pending = Attempt()
         attempt = pending
         mutate { it.copy(pairing = entry.copy(phase = PairingPhase.STARTING, channel = channel, offers = emptyList(), feedback = null), notice = null) }
@@ -237,21 +254,28 @@ internal class DesktopWorkspace(
                 }
                 pending.candidate = candidate
                 mutate { it.copy(pairing = entry.copy(phase = PairingPhase.CONFIRMING, channel = channel,
-                    verification = candidate.nearby?.verificationCode, feedback = null)) }
+                    webFingerprint = it.pairing?.webFingerprint,
+                    verification = candidate.nearby?.verificationCode, displayId = candidate.connection.displayId, feedback = null)) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: PairingException) {
-                if (attempt === pending) cancelPairing(error.failure.message, keepEntry = true)
+                val message = when {
+                    browser && error.failure == PairingFailure.EXPIRED -> "网页链接已过期，请重新开启网页传输。"
+                    browser && error.failure == PairingFailure.NETWORK ->
+                        "网页传输不可用。请连接有局域网 IPv4 地址的 Wi-Fi 或有线网络，并检查防火墙设置。"
+                    else -> error.failure.messageFor(channel)
+                }
+                if (attempt === pending) cancelPairing(message, keepEntry = true)
             } catch (_: Exception) {
-                if (attempt === pending) cancelPairing("无法建立连接。请检查所选渠道后重试。", keepEntry = true)
+                if (attempt === pending) cancelPairing(PairingFailure.NETWORK.messageFor(channel), keepEntry = true)
             }
         }
     }
 
-    private fun waiting(pending: Attempt, code: String?, expiry: java.time.Instant, id: String? = null) {
+    private fun waiting(pending: Attempt, code: String?, expiry: Instant, id: String, webFingerprint: String? = null) {
         if (attempt !== pending || state.value.pairing?.phase != PairingPhase.STARTING) return
         mutate { state -> state.copy(pairing = state.pairing?.copy(
-            phase = PairingPhase.WAITING, code = code, expiresAt = expiry, nearbyId = id,
+            phase = PairingPhase.WAITING, code = code, expiresAt = expiry, displayId = id, webFingerprint = webFingerprint,
         )) }
     }
 
@@ -271,39 +295,48 @@ internal class DesktopWorkspace(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: PairingException) {
-                if (attempt === pending) cancelPairing(error.failure.message, keepEntry = true)
+                val message = if (entry.webFingerprint != null && error.failure == PairingFailure.NETWORK) {
+                    "浏览器连接已断开。请重新开启网页传输。"
+                } else error.failure.messageFor(entry.channel)
+                if (attempt === pending) cancelPairing(message, keepEntry = true)
             } catch (_: Exception) {
-                if (attempt === pending) cancelPairing("配对已中断。请重新配对。", keepEntry = true)
+                if (attempt === pending) cancelPairing(PairingFailure.NETWORK.messageFor(entry.channel), keepEntry = true)
             }
         }
     }
 
     private fun attach(candidate: Candidate, entry: PairingState) {
         val id = entry.replacement ?: nextId++
+        val destination = SessionLibrary()
         val session = BackupSession(
-            connection = candidate.connection, scope = scope, library = writableLibrary,
+            connection = candidate.connection, scope = scope, library = destination,
             onOffer = { count -> askToReceive(id, candidate, count) },
             onReceive = { progress, finished ->
                 scope.launch {
                     val peer = peers[id]?.takeIf { it.candidate === candidate } ?: return@launch
-                    updateDevice(id) { it.copy(receiving = !finished, received = progress,
-                        status = if (finished) "接收完成" else "正在接收照片") }
+                    updateDevice(id) { it.copy(received = progress, receivedFrom = it.label, declined = false,
+                        phase = if (finished) DevicePhase.CONNECTED else DevicePhase.RECEIVING) }
                     if (finished) {
                         peer.releaseReceive()
-                        loadedLibrary = null
-                        if (state.value.page == Page.LIBRARY) refreshLibrary()
+                        catalog.refreshIfChanged()
                     }
                 }
             },
             onDisconnected = { scope.launch { if (peers[id]?.candidate === candidate) disconnect(id) } },
+            onReviewTimeout = {
+                scope.launch { if (peers[id]?.candidate === candidate) disconnect(id, timedOut = true) }
+            },
         )
-        peers[id] = Peer(id, entry.channel, candidate, session)
+        peers[id] = Peer(id, entry.channel, candidate, session, destination)
         mutate { state ->
             val previous = state.devices.firstOrNull { it.id == id }
-            val device = DeviceState(id, entry.channel, sent = previous?.sent, received = previous?.received,
-                canRetry = previous?.canRetry == true)
+            val device = (previous ?: DeviceState(id, entry.channel)).copy(
+                channel = entry.channel, displayId = candidate.connection.displayId, browser = entry.webFingerprint != null,
+                selected = true, phase = DevicePhase.CONNECTED, declined = false,
+            )
             val devices = if (previous == null) state.devices + device else state.devices.map { if (it.id == id) device else it }
-            state.copy(pairing = null, devices = devices, notice = null)
+            state.copy(pairing = null, devices = devices, notice = null,
+                expiredRequest = state.expiredRequest?.takeUnless { it == id })
         }
         session.start()
     }
@@ -321,65 +354,89 @@ internal class DesktopWorkspace(
         }
     }
 
-    fun setSelection(paths: List<Path>) {
-        if (paths.isEmpty() || !state.value.canChoose) return
-        selection = paths.distinct()
-        mutate { it.copy(selectedCount = selection.size, devices = it.devices.map { device -> device.copy(sent = null, canRetry = false) }) }
+    suspend fun setSelection(paths: List<Path>) {
+        if (paths.isEmpty() || state.value.preparingSelection) return
+        mutate { it.copy(preparingSelection = true, selectionFeedback = null) }
+        try {
+            val selection = withContext(Dispatchers.IO) { DesktopSelection(paths, snapshotLibrary) }
+            mutate { it.copy(selection = selection) }
+        } finally {
+            mutate { it.copy(preparingSelection = false) }
+        }
     }
 
     fun toggleDevice(id: Int) = updateDevice(id) { if (it.connected) it.copy(selected = !it.selected) else it }
 
-    fun send() {
-        val current = state.value
-        if (current.canSend) sendTo(current.sendTargets)
+    fun send(displayed: WorkspaceState) {
+        submit(SendReview(displayed.selection ?: return, displayed.selected, retry = false))
     }
 
-    fun retry(id: Int) {
-        val current = state.value
-        if (current.devices.any { it.id == id && current.canRetry(it) }) sendTo(listOf(id))
+    fun retry(device: DeviceState) {
+        submit(SendReview(device.lastSelection ?: return, listOf(device), retry = true))
     }
 
-    private fun sendTo(ids: List<Int>) {
-        val chosen = selection
-        val targets = ids.mapNotNull(peers::get)
-        if (chosen.isEmpty() || targets.isEmpty()) return
-        targets.forEach { peer -> updateDevice(peer.id) {
-            it.copy(sending = true, status = "等待发送", canRetry = false, sent = BatchProgress(chosen.size))
-        } }
-        scope.launch {
-            val prepare = { index: Int, check: () -> Unit -> snapshotLibrary.prepare(chosen[index], check) }
-            val snapshots = if (targets.size > 1) SharedPhotoSnapshots(chosen.size, prepare) else null
-            supervisorScope {
-                for (peer in targets) {
-                    peer.sending = launch(start = CoroutineStart.UNDISPATCHED) {
-                        sendToPeer(peer, chosen.size, snapshots?.let { it::acquire } ?: prepare)
-                    }
-                }
+    fun cancelReview(review: SendReview) {
+        if (state.value.review === review) mutate { it.copy(review = null) }
+    }
+
+    fun confirmReview(review: SendReview) {
+        if (state.value.review !== review) return
+        cancelReview(review)
+        submit(review, confirmed = true)
+    }
+
+    private fun submit(request: SendReview, confirmed: Boolean = false) {
+        val current = state.value
+        if (current.review != null) return
+        val chosen = request.selection
+        val valid = if (request.retry) {
+            val target = request.targets.single()
+            current.devices.any { it === target } && current.canRetry(target)
+        } else {
+            val selected = current.selected
+            current.canSend && chosen === current.selection && selected.size == request.targets.size &&
+                selected.indices.all { selected[it] === request.targets[it] }
+        }
+        if (!valid) {
+            mutate { it.copy(selectionFeedback = "设备或选片已变化，请重新核对后发送。") }
+            return
+        }
+        if (!confirmed && chosen.needsReview) {
+            mutate { it.copy(review = request) }
+            return
+        }
+        val ids = request.targets.map(DeviceState::id)
+        val targets = ids.map { peers[it] ?: return }
+        chosen.markSubmitted()
+        val attempt = nextSendAttempt++
+        mutate { state -> state.copy(selectionFeedback = null, devices = state.devices.map { device ->
+            if (device.id !in ids) device else device.copy(phase = DevicePhase.QUEUED,
+                sendAttempt = attempt, sendInterrupted = false, sentToBrowser = device.browser,
+                lastSelection = chosen, sent = BatchProgress(chosen.files.size), sentTo = device.label, sendNotice = null)
+        }) }
+        for (peer in targets) {
+            val transfer = OutgoingTransfer()
+            peer.sending = transfer
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                transfer.run(transferSlots, peer.channel) { sendToPeer(peer, attempt, chosen) }
             }
         }
     }
 
-    private suspend fun sendToPeer(peer: Peer, count: Int, prepare: (Int, () -> Unit) -> PreparedPhoto) {
-        val lease = transferSlots.reserve(peer.channel)
+    private suspend fun sendToPeer(peer: Peer, attempt: Long, selection: DesktopSelection) {
         try {
             if (peers[peer.id] !== peer) return
-            peer.sendLease = lease
-            updateDevice(peer.id) { it.copy(status = "等待接收端确认") }
-            val result = peer.session.send(count, prepare) { progress ->
-                scope.launch {
-                    if (peers[peer.id] === peer) updateDevice(peer.id) {
-                        if (it.sending) it.copy(sent = progress, status = "正在发送照片") else it
-                    }
-                }
+            updateDevice(peer.id) { it.copy(phase = DevicePhase.OFFERING) }
+            val result = peer.session.send(selection.files.size, selection::prepare) { progress ->
+                scope.launch { updateDevice(peer.id) { it.withSendProgress(attempt, progress) } }
             }
             if (peers[peer.id] !== peer) return
             updateDevice(peer.id) {
+                if (it.sendAttempt != attempt) return@updateDevice it
                 when (result) {
-                    is SendResult.Completed -> it.copy(sending = false, sent = result.progress,
-                        status = if (result.progress.failed > 0) "部分照片未备份" else "发送完成",
-                        canRetry = result.progress.failed > 0)
-                    SendResult.Declined -> it.copy(sending = false, status = "对方拒绝接收", canRetry = true)
-                    SendResult.Busy -> it.copy(sending = false, status = "对方正在处理其他批次", canRetry = true)
+                    is SendResult.Completed -> it.copy(sent = result.progress, phase = DevicePhase.CONNECTED)
+                    SendResult.Declined -> it.copy(sendNotice = "对方已拒绝本批", phase = DevicePhase.CONNECTED)
+                    SendResult.Busy -> it.copy(sendNotice = "对方正在处理其他批次", phase = DevicePhase.CONNECTED)
                 }
             }
         } catch (error: CancellationException) {
@@ -387,18 +444,18 @@ internal class DesktopWorkspace(
             throw error
         } catch (_: Exception) {
             if (peers[peer.id] === peer) disconnect(peer.id)
-        } finally {
-            if (peer.sendLease === lease) peer.sendLease = null
-            lease.close()
         }
     }
 
-    private suspend fun askToReceive(id: Int, candidate: Candidate, count: Int): ReceiveDecision =
-        withContext(Dispatchers.Main) {
+    private suspend fun askToReceive(id: Int, candidate: Candidate, count: Int): ReceiveDecision {
+        val incoming = Incoming(id, count)
+        return withContext(Dispatchers.Main) {
             val peer = peers[id]?.takeIf { it.candidate === candidate } ?: return@withContext ReceiveDecision.DECLINE
-            if (consent != null || state.value.savingFolder) return@withContext ReceiveDecision.BUSY
+            if (consent != null || state.value.savingFolder || state.value.devices.any { it.id == id && it.sending }) {
+                return@withContext ReceiveDecision.BUSY
+            }
             peer.receiveLease = transferSlots.tryReserve(peer.channel) ?: return@withContext ReceiveDecision.BUSY
-            val request = Consent(Incoming(id, count))
+            val request = Consent(incoming)
             consent = request
             mutate { it.copy(incoming = request.incoming) }
             var accepted = false
@@ -413,29 +470,51 @@ internal class DesktopWorkspace(
                 }
             }
         }
+    }
 
-    fun decide(accept: Boolean) {
+    fun decide(incoming: Incoming, accept: Boolean) {
         val request = consent ?: return
-        if (accept && (activeLibrary == null || state.value.savingFolder)) return
+        if (request.incoming !== incoming || incoming.secondsLeft() == 0L) return
+        if (!accept) return finishDecision(request, false)
+        val library = catalog.active ?: return
+        if (state.value.savingFolder || state.value.checkingFolder) return
+        mutate { it.copy(checkingFolder = true) }
+        scope.launch {
+            val valid = withContext(Dispatchers.IO) {
+                try {
+                    library.validate(requireWritable = true)
+                    true
+                } catch (_: PhotoException) { false }
+            }
+            mutate { it.copy(checkingFolder = false) }
+            if (consent !== request || library !== catalog.active || incoming.secondsLeft() == 0L) return@launch
+            if (valid) {
+                peers[incoming.id]?.destination?.accepted = library
+                finishDecision(request, true)
+            } else catalog.unavailable()
+        }
+    }
+
+    private fun finishDecision(request: Consent, accept: Boolean) {
         val incoming = request.incoming
         consent = null
         mutate { it.copy(incoming = null) }
-        updateDevice(incoming.id) { it.copy(receiving = accept, status = if (accept) "正在接收照片" else "已拒绝本批",
+        updateDevice(incoming.id) { it.copy(declined = !accept,
+            receiveInterrupted = !accept && it.receiveInterrupted,
+            phase = if (accept) DevicePhase.RECEIVING else DevicePhase.DECLINED,
+            receivedFrom = if (accept) it.label else it.receivedFrom,
             received = if (accept) BatchProgress(incoming.count) else it.received) }
         request.decision.complete(accept)
     }
 
-    fun disconnect(id: Int) {
+    fun disconnect(id: Int, timedOut: Boolean = false) {
         val peer = peers.remove(id) ?: return
         peer.sending?.cancel()
-        peer.sendLease?.close()
-        peer.sendLease = null
-        if (consent?.incoming?.id == id) decide(false)
-        updateDevice(id) { it.copy(connected = false, sending = false, receiving = false, selected = false,
-            status = if (it.sending || it.receiving) "传输已中断" else "连接已断开", canRetry = it.sending || it.canRetry,
-            sent = it.sent?.copy(stage = null, bytes = 0, byteCount = 0),
-            received = it.received?.copy(stage = null, bytes = 0, byteCount = 0)) }
-        if (peers.isEmpty() && state.value.pairing == null) mutate { it.copy(pairing = PairingState()) }
+        consent?.takeIf { it.incoming.id == id }?.let {
+            consent = null
+            it.decision.complete(false)
+        }
+        mutate { it.disconnected(id, timedOut) }
         scope.launch {
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
@@ -443,16 +522,23 @@ internal class DesktopWorkspace(
                 }
             } finally {
                 peer.releaseReceive()
-                loadedLibrary = null
-                if (state.value.page == Page.LIBRARY) refreshLibrary()
+                catalog.refreshIfChanged()
             }
         }
     }
 
     fun remove(id: Int) {
         if (id in peers || state.value.pairing?.replacement == id) return
-        mutate { state -> state.copy(devices = state.devices.filterNot { it.id == id }) }
+        mutate { state -> state.copy(devices = state.devices.filterNot { it.id == id },
+            expiredRequest = state.expiredRequest?.takeUnless { it == id }) }
     }
+
+    fun viewExpiredRequest(id: Int) = mutate {
+        if (it.expiredRequest == id) it.copy(page = Page.WORKBENCH, expiredRequest = null) else it
+    }
+
+    fun clearRelayFeedback() = mutate { it.copy(relayFeedback = null) }
+    fun clearTailnetFeedback() = mutate { it.copy(tailnetFeedback = null) }
 
     fun saveTailnet(address: String) {
         if (state.value.savingTailnet) return
@@ -464,7 +550,7 @@ internal class DesktopWorkspace(
         }
     }
 
-    fun saveRelay(host: String, port: String, key: String) {
+    fun saveRelay(host: String, port: String, key: String, onSaved: () -> Unit = {}) {
         if (state.value.savingRelay) return
         mutate { it.copy(savingRelay = true, relayFeedback = null) }
         scope.launch {
@@ -472,55 +558,20 @@ internal class DesktopWorkspace(
                 settingsStore.saveRelay(host, port.toInt(), key)
                 settingsStore.load()
             }
-            if (saved != null) mutate { it.copy(settings = it.settings.copy(
-                relayHost = saved.relayHost, relayPort = saved.relayPort, relayKey = saved.relayKey,
-            )) }
+            if (saved != null) {
+                mutate { it.copy(settings = it.settings.copy(
+                    relayHost = saved.relayHost, relayPort = saved.relayPort, relayKey = saved.relayKey,
+                )) }
+                onSaved()
+            }
             mutate { it.copy(savingRelay = false,
                 relayFeedback = if (saved != null) "已保存公网中继" else "无法保存，请检查地址、端口和访问密钥。") }
         }
     }
 
-    fun saveFolder(folder: Path) {
-        if (state.value.savingFolder || state.value.devices.any { it.receiving }) return
-        mutate { it.copy(savingFolder = true, folderFeedback = null) }
-        scope.launch {
-            val saved = persisted {
-                val root = folder.resolve("Memolight")
-                java.nio.file.Files.createDirectories(root)
-                check(java.nio.file.Files.isWritable(root))
-                DesktopLibrary(root, cache).validate()
-                settingsStore.saveFolder(root)
-                settingsStore.load()
-            }
-            if (saved != null) useSettings(state.value.settings.copy(folder = saved.folder))
-            val feedback = if (saved != null) "已保存接收位置" else "无法使用这个文件夹，请选择可写的位置。"
-            mutate { it.copy(savingFolder = false, folderFeedback = feedback) }
-            if (saved != null && state.value.page == Page.LIBRARY) refreshLibrary()
-        }
-    }
+    fun saveFolder(folder: Path) = catalog.select(folder)
 
-    fun refreshLibrary() {
-        libraryRefresh?.cancel()
-        val library = activeLibrary
-        if (library == null) {
-            mutate { it.copy(photos = emptyList(), libraryLoading = false, libraryFeedback = null) }
-            return
-        }
-        mutate { it.copy(libraryLoading = true, libraryFeedback = null) }
-        libraryRefresh = scope.launch {
-            try {
-                val photos = withContext(Dispatchers.IO) { library.list() }
-                if (library === activeLibrary) {
-                    loadedLibrary = library
-                    mutate { it.copy(photos = photos, libraryLoading = false) }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                if (library === activeLibrary) mutate { it.copy(libraryLoading = false, libraryFeedback = "无法读取备份库。") }
-            }
-        }
-    }
+    fun refreshLibrary() = catalog.open(force = true)
 
     fun useNfc(write: Boolean) {
         if (state.value.nfcBusy) return
@@ -547,7 +598,7 @@ internal class DesktopWorkspace(
         peers.clear()
         current?.job?.cancel()
         consent?.decision?.complete(false)
-        libraryRefresh?.cancel()
+        catalog.close()
         active.forEach { it.sending?.cancel() }
         withContext(NonCancellable + Dispatchers.IO) {
             runCatching { current?.candidate?.close() }
@@ -564,16 +615,6 @@ internal class DesktopWorkspace(
 
     fun show(message: String?) = mutate { it.copy(notice = message) }
 
-    private fun useSettings(saved: SavedSettings) {
-        if (saved.folder != state.value.settings.folder) {
-            activeLibrary = saved.folder?.let { DesktopLibrary(it, cache) }
-            loadedLibrary = null
-            libraryRefresh?.cancel()
-            mutate { it.copy(photos = emptyList(), libraryLoading = false, libraryFeedback = null) }
-        }
-        mutate { it.copy(settings = saved) }
-    }
-
     private suspend fun persisted(action: () -> SavedSettings): SavedSettings? =
         try { withContext(Dispatchers.IO) { action() } }
         catch (error: CancellationException) { throw error }
@@ -588,16 +629,22 @@ internal class DesktopWorkspace(
 
     private fun updateDevice(id: Int, edit: (DeviceState) -> DeviceState) =
         mutate { state -> state.copy(devices = state.devices.map { if (it.id == id) edit(it) else it }) }
-
-    companion object {
-        private const val MAX_DEVICES = 8
-    }
 }
 
 internal fun PairingChannel.requiresSettings(saved: SavedSettings): Boolean = when (this) {
     PairingChannel.TAILSCALE -> saved.tailnetAddress.isBlank()
     PairingChannel.RELAY -> saved.relayHost.isBlank() || saved.relayKey.isBlank()
     else -> false
+}
+
+private fun PairingFailure.messageFor(channel: PairingChannel): String {
+    if (this != PairingFailure.NETWORK) return message
+    return when (channel) {
+        PairingChannel.LAN -> message
+        PairingChannel.TAILSCALE -> PairingFailure.TAILSCALE.message
+        PairingChannel.RELAY -> "公网中继连接已中断。请检查网络并重新生成配对码。"
+        PairingChannel.BLUETOOTH -> PairingFailure.BLUETOOTH.message
+    }
 }
 
 private val PairingFailure.message: String

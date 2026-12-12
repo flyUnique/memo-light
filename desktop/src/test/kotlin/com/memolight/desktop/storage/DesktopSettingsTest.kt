@@ -41,16 +41,33 @@ class DesktopSettingsTest {
         val folder = Files.createDirectory(directory.resolve("照片"))
         source.saveTailnet("100.92.3.4")
         source.saveRelay("RELAY.EXAMPLE.TEST.", 9443, key)
-        source.saveFolder(folder)
+        source.saveFolder(folder, "volume-directory")
 
         val reopened = DesktopSettings(directory, protection)
-        assertEquals(SavedSettings("100.92.3.4", "relay.example.test", 9443, key, folder), reopened.load())
+        assertEquals(SavedSettings("100.92.3.4", "relay.example.test", 9443, key, folder, "volume-directory"), reopened.load())
         assertFalse(Files.readAllBytes(directory.resolve("settings.sqlite3")).decodeToString().contains(key))
         assertFalse(reopened.load().toString().contains(key))
         reopened.saveRelay("relay.example.test", 9443, "")
         assertEquals(key, reopened.load().relayKey)
         assertFailsWith<IllegalArgumentException> { reopened.saveRelay("relay.example.test", 9444, "") }
         assertEquals(9443, reopened.load().relayPort)
+    }
+
+    @Test
+    fun existingSettingsKeepTheirPathAndCanBindOnceWithoutReplacingAnotherChoice() = inTestDirectory { directory ->
+        val settings = DesktopSettings(directory, TestProtection())
+        val folder = Files.createDirectory(directory.resolve("library"))
+        settings.saveFolder(folder, "previous")
+        val database = "jdbc:sqlite:" + directory.resolve("settings.sqlite3")
+        DriverManager.getConnection(database).use { it.createStatement().use { sql ->
+            sql.executeUpdate("ALTER TABLE settings DROP COLUMN backup_identity")
+        } }
+        assertEquals(SavedSettings(folder = folder), settings.load())
+        settings.bindLegacyFolder(folder, "verified")
+        assertEquals("verified", settings.load().folderIdentity)
+        settings.saveFolder(directory, "chosen")
+        assertFailsWith<java.sql.SQLException> { settings.bindLegacyFolder(folder, "late") }
+        assertEquals(SavedSettings(folder = directory, folderIdentity = "chosen"), settings.load())
     }
 
     @Test

@@ -2,31 +2,43 @@ package com.memolight.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import com.memolight.desktop.storage.LibraryPhoto
+import com.memolight.desktop.storage.FileVersion
+import com.memolight.desktop.storage.fileVersion
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.FileTime
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
-internal class LibraryThumbnails {
-    private data class Entry(val file: Path, val bytes: Long, val modified: FileTime)
+internal class LibraryThumbnails(private val decode: (Path) -> ImageBitmap? = ::decodeThumbnail) {
+    private data class Entry(val file: Path, val version: FileVersion)
     private val recent = object : LinkedHashMap<Entry, ImageBitmap?>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Entry, ImageBitmap?>): Boolean = size > 48
     }
 
-    fun read(photo: LibraryPhoto): ImageBitmap? {
-        val modified = runCatching { Files.getLastModifiedTime(photo.file) }.getOrNull() ?: return null
-        val entry = Entry(photo.file, photo.byteCount, modified)
-        synchronized(recent) { if (recent.containsKey(entry)) return recent[entry] }
-        val extension = photo.file.fileName.toString().substringAfterLast('.').lowercase()
-        val image = imageThumbnail(photo.file) ?: when (extension) {
-            "heic", "heif" -> readHeifThumbnail(photo.file)
-            else -> null
+    // Stripes let unrelated decodes proceed without holding the LRU lock over file I/O.
+    private val locks = Array(16) { ReentrantLock() }
+
+    fun read(file: Path, selected: FileVersion? = null): ImageBitmap? {
+        val lock = locks[Math.floorMod(file.hashCode(), locks.size)]
+        lock.lockInterruptibly()
+        try {
+            val entry = Entry(file, file.fileVersion() ?: return null)
+            if (selected != null && entry.version != selected) return null
+            synchronized(recent) { if (recent.containsKey(entry)) return recent[entry] }
+            val image = decode(file)
+            if (Thread.currentThread().isInterrupted || file.fileVersion() != entry.version) return null
+            return image.also { synchronized(recent) { recent[entry] = it } }
+        } finally {
+            lock.unlock()
         }
-        return image.also { synchronized(recent) { recent[entry] = it } }
     }
+}
+
+private fun decodeThumbnail(file: Path) = imageThumbnail(file) ?: when (file.fileName.toString().substringAfterLast('.').lowercase()) {
+    "heic", "heif" -> readHeifThumbnail(file)
+    else -> null
 }
 
 private const val THUMBNAIL_SIZE = 384

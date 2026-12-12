@@ -24,7 +24,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -36,13 +35,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
-private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(2)
+internal val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(2)
 
 internal class TailnetDraft(address: String) {
     var address by mutableStateOf(address)
@@ -52,6 +54,13 @@ internal class RelayDraft(host: String, port: Int) {
     var host by mutableStateOf(host)
     var port by mutableStateOf(port.toString())
     var key by mutableStateOf("")
+
+    fun save(workspace: DesktopWorkspace) {
+        val submitted = Triple(host, port, key)
+        workspace.saveRelay(host, port, key) {
+            if (submitted == Triple(host, port, key)) key = ""
+        }
+    }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -66,52 +75,54 @@ internal fun SettingsPage(
 ) {
     val saved = state.settings
     val scope = rememberCoroutineScope()
-    LaunchedEffect(state.relayFeedback) {
-        if (state.relayFeedback == "已保存公网中继") relay.key = ""
-    }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageTitle("设置")
         CardBlock {
             TaskTitle("Tailscale")
-            OutlinedTextField(tailnet.address, { tailnet.address = it.take(255) }, Modifier.fillMaxWidth(),
+            OutlinedTextField(tailnet.address, { tailnet.address = it.take(255); workspace.clearTailnetFeedback() }, Modifier.fillMaxWidth(),
                 label = { Text("此电脑的 Tailscale 地址") }, singleLine = true, enabled = !state.savingTailnet)
             val changed = tailnet.address != saved.tailnetAddress
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button({ workspace.saveTailnet(tailnet.address) }, enabled = changed && !state.savingTailnet) { Text("保存 Tailscale") }
-                OutlinedButton({ tailnet.address = saved.tailnetAddress }, enabled = changed && !state.savingTailnet) { Text("放弃修改") }
+                OutlinedButton({ tailnet.address = saved.tailnetAddress; workspace.clearTailnetFeedback() }, enabled = changed && !state.savingTailnet) { Text("放弃修改") }
             }
             state.tailnetFeedback?.let { Body(it) }
         }
         CardBlock {
             TaskTitle("公网中继")
-            OutlinedTextField(relay.host, { relay.host = it.take(255) }, Modifier.fillMaxWidth(),
+            OutlinedTextField(relay.host, { relay.host = it.take(255); workspace.clearRelayFeedback() }, Modifier.fillMaxWidth(),
                 label = { Text("中继服务器") }, singleLine = true, enabled = !state.savingRelay)
-            OutlinedTextField(relay.port, { relay.port = it.filter(Char::isDigit).take(5) }, Modifier.width(128.dp),
+            OutlinedTextField(relay.port, { relay.port = it.filter(Char::isDigit).take(5); workspace.clearRelayFeedback() }, Modifier.width(128.dp),
                 label = { Text("TLS 端口") }, singleLine = true, enabled = !state.savingRelay)
-            OutlinedTextField(relay.key, { relay.key = it.take(256) }, Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(),
+            OutlinedTextField(relay.key, { relay.key = it.take(256); workspace.clearRelayFeedback() }, Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(),
                 label = { Text("中继访问密钥") }, singleLine = true, enabled = !state.savingRelay)
-            if (saved.relayKey.isNotEmpty()) Body("此电脑已加密保存当前中继的访问密钥。")
-            val changed = relay.host != saved.relayHost || relay.port != saved.relayPort.toString() || relay.key.isNotBlank()
+            val endpointChanged = relay.host != saved.relayHost || relay.port != saved.relayPort.toString()
+            val requiresKey = endpointChanged || saved.relayKey.isEmpty()
+            if (endpointChanged && saved.relayHost.isNotBlank()) Body("已更改服务器或端口，请重新输入中继访问密钥。")
+            else if (!requiresKey) Body("此电脑已加密保存当前中继的访问密钥。")
+            val changed = endpointChanged || relay.key.isNotBlank()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ workspace.saveRelay(relay.host, relay.port, relay.key) }, enabled = changed && !state.savingRelay) {
+                Button({ relay.save(workspace) }, enabled = changed && !state.savingRelay && (!requiresKey || relay.key.isNotBlank())) {
                     Text("保存公网中继")
                 }
-                OutlinedButton({ relay.host = saved.relayHost; relay.port = saved.relayPort.toString(); relay.key = "" },
+                OutlinedButton({ relay.host = saved.relayHost; relay.port = saved.relayPort.toString(); relay.key = ""; workspace.clearRelayFeedback() },
                     enabled = changed && !state.savingRelay) { Text("放弃修改") }
             }
             state.relayFeedback?.let { Body(it) }
         }
         CardBlock {
             TaskTitle("接收文件夹")
-            Body(saved.folder?.toString() ?: "尚未选择")
+            var openFailed by remember(saved.folder) { mutableStateOf(false) }
+            Body(saved.folder?.toString() ?: "首次接收时选择")
+            if (openFailed) Body("无法打开接收文件夹。请检查位置和访问权限。")
             state.folderFeedback?.let { Body(it) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(chooseFolder, enabled = !state.savingFolder && state.devices.none { it.receiving }) {
+                OutlinedButton(chooseFolder, enabled = state.settingsLoaded && !state.savingFolder && !state.checkingFolder && state.devices.none { it.receiving }) {
                     Text("更改文件夹")
                 }
                 saved.folder?.let { path ->
-                    OutlinedButton({ scope.launch { if (!openPath(path)) workspace.show("无法打开接收文件夹。") } }) {
+                    OutlinedButton({ scope.launch { openFailed = !openPath(path) } }) {
                         Text("在文件管理器查看")
                     }
                 }
@@ -140,7 +151,8 @@ internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thu
             CardBlock {
                 Body(when {
                     state.libraryFeedback != null -> state.libraryFeedback
-                    state.libraryLoading -> "正在读取备份库…"
+                    state.libraryLoading || (!state.settingsLoaded && state.notice == null) -> "正在读取备份库…"
+                    !state.settingsLoaded && state.settings.folder == null -> "无法读取接收位置。请在「设置」重新选择文件夹。"
                     state.settings.folder == null -> "首次接收照片时，可以选择保存位置。"
                     else -> "完成备份后，收到的照片会显示在这里。"
                 })
@@ -150,7 +162,7 @@ internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thu
         items(state.photos, key = { it.file.toString() }) { photo ->
             CardBlock {
                 val thumbnail by produceState<ImageBitmap?>(null, photo.file, photo.byteCount) {
-                    value = runInterruptible(thumbnailDispatcher) { thumbnails.read(photo) }
+                    value = runInterruptible(thumbnailDispatcher) { thumbnails.read(photo.file) }
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
@@ -160,11 +172,20 @@ internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thu
                 }
                 Text(photo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2)
                 Body("${(photo.byteCount + 1023) / 1024} KB")
-                OutlinedButton({ scope.launch { if (!openPath(photo.file)) workspace.show("无法打开这张照片。") } }) {
-                    Text("打开照片")
+                var failed by remember(photo.file) { mutableStateOf(false) }
+                var opening by remember(photo.file) { mutableStateOf(false) }
+                OutlinedButton({
+                    opening = true
+                    scope.launch {
+                        failed = !openPath(photo.file)
+                        opening = false
+                    }
+                }, enabled = !opening) {
+                    Text(if (failed) "重试打开" else "打开照片")
                 }
+                if (failed) Text("无法打开这张照片。请检查文件和默认查看应用。",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
-        state.notice?.let { message -> item(span = { GridItemSpan(maxLineSpan) }) { Body(message) } }
     }
 }

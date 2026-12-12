@@ -75,8 +75,8 @@ class UbuntuBackupTest {
         val copy = Files.copy(source, root.resolve("renamed.heic"))
         val first = DesktopPairing(root.resolve("first"), services = lan)
         val second = DesktopPairing(root.resolve("second"), services = lan)
-        val firstLibrary = DesktopLibrary(root.resolve("first-library"), root.resolve("first-cache"))
-        val secondLibrary = DesktopLibrary(root.resolve("second-library"), root.resolve("second-cache"))
+        val firstLibrary = DesktopLibrary(root.resolve("first-library"), root.resolve("first-cache")).apply { initialize() }
+        val secondLibrary = DesktopLibrary(root.resolve("second-library"), root.resolve("second-cache")).apply { initialize() }
 
         runBlocking(Dispatchers.IO) {
             withTimeout(60_000) {

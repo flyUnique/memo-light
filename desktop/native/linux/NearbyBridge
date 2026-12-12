@@ -411,19 +411,28 @@ class Publication:
 def transfer(reader, writer, chunk_size):
     sent = False
     idle = True
+    burst = 0
+    next_poll = 0.0
     while True:
-        if select.select([INPUT], [], [], 0.03 if idle else 0)[0]:
+        if select.select([INPUT], [], [], 0.03 if idle and not burst else 0)[0]:
             packet = os.read(INPUT, chunk_size)
             if not packet:
                 return
             writer.WriteValue(dbus.ByteArray(packet), options(type="request"), timeout=10)
             sent = True
+            burst += 1
+            # Coalesce empty polls only on a full, one-way stream. Probe the first
+            # write, short TLS records and active downlink traffic immediately.
+            if idle and len(packet) == chunk_size and burst < 4 and time.monotonic() < next_poll:
+                continue
         if sent:
+            burst = 0
             value = reader.ReadValue(options(), byte_arrays=True, timeout=10)
             if value == FINISHED:
                 return
             if value == WAITING:
                 idle = True
+                next_poll = time.monotonic() + 0.03
             elif 2 <= len(value) <= CHUNK_SIZE + 1 and value.startswith(DATA):
                 sys.stdout.buffer.write(value[1:])
                 sys.stdout.buffer.flush()

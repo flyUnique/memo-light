@@ -1,5 +1,9 @@
 package com.memolight.desktop.nearby
 
+import com.memolight.desktop.DesktopWorkspace
+import com.memolight.desktop.PairingPhase
+import com.memolight.protocol.PairingException
+import com.memolight.protocol.PairingFailure
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -7,6 +11,14 @@ import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -64,6 +76,39 @@ class DesktopNearbyTest {
             Files.deleteIfExists(stop)
             Files.deleteIfExists(helper)
             Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test
+    fun unresponsiveHelperEndsDiscoveryAndPublicationButHonorsCallerCancellation() = runBlocking {
+        if (!Files.isExecutable(Path.of("/bin/sh"))) return@runBlocking
+        val nearby = DesktopNearby(listOf("/bin/sh", "-c", "exec sleep 5"), discoveryTimeoutMs = 180, publishTimeoutMs = 180)
+        val expiry = Instant.ofEpochSecond(Instant.now().epochSecond + 90)
+        val payload = Base64.getDecoder().decode(packet("L", 0, expiry).substringAfterLast(' '))
+        val failed = assertFailsWith<PairingException> { nearby.publish(payload, expiry) {} }
+        assertEquals(PairingFailure.BLUETOOTH, failed.failure)
+        assertNull(withTimeoutOrNull(40) { nearby.discover() })
+        val directory = Files.createTempDirectory("memolight-timeout")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val workspace = DesktopWorkspace(scope, directory, nearby = nearby)
+        try {
+            withTimeout(5_000) {
+                withContext(Dispatchers.Main) { workspace.findNearby() }
+                val ended = workspace.state.first { it.pairing?.feedback != null }.pairing!!
+                assertEquals(PairingPhase.DISCOVERING, ended.phase)
+                assertTrue(ended.feedback!!.contains("配对码"))
+                withContext(Dispatchers.Main) {
+                    workspace.findNearby()
+                    assertNull(workspace.state.value.pairing?.feedback)
+                    workspace.cancelPairing(keepEntry = true)
+                    assertEquals(PairingPhase.ENTRY, workspace.state.value.pairing?.phase)
+                    assertNull(workspace.state.value.pairing?.feedback)
+                }
+            }
+        } finally {
+            withContext(Dispatchers.Main) { workspace.shutdown() }
+            scope.cancel()
+            directory.toFile().deleteRecursively()
         }
     }
 

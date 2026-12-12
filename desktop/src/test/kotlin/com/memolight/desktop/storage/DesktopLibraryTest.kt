@@ -24,6 +24,79 @@ import kotlin.test.assertTrue
 
 class DesktopLibraryTest {
     @Test
+    fun restoringAMissingLibraryNeverCreatesAReplacement() = withLibrary { directory, _ ->
+        val moved = directory.resolve("not-mounted/Memolight")
+        val library = DesktopLibrary(moved, directory.resolve("cache"))
+        val contents = photo("jpeg")
+        val metadata = descriptor(contents)
+        assertFailsWith<PhotoException> { library.listing() }
+        assertFailsWith<PhotoException> { library.contains(metadata) }
+        assertFailsWith<PhotoException> { library.store(metadata) { it.write(contents) } }
+        assertFalse(Files.exists(moved.parent))
+    }
+
+    @Test
+    fun losingFormatMarkerCannotTurnAnExistingLibraryIntoANewOne() = withLibrary { directory, library ->
+        val marker = directory.resolve("library/.memolight-format")
+        library.validate()
+        Files.delete(marker)
+        assertFailsWith<PhotoException> { library.listing() }
+        assertFalse(Files.exists(marker))
+    }
+
+    @Test
+    fun movingTheSavedLibraryAndReusingThePathNeverWritesIntoTheOtherLibrary() = withLibrary { directory, original ->
+        val path = directory.resolve("library")
+        val cache = directory.resolve("cache")
+        val restored = DesktopLibrary(path, cache, original.validate())
+        val contents = photo("jpeg")
+        val item = descriptor(contents)
+        assertTrue(original.store(item) { it.write(contents) })
+        val revision = original.revision
+        assertFalse(original.store(item) { it.write(contents) })
+        assertEquals(revision, original.revision)
+        Files.move(path, directory.resolve("removed"))
+        val replacement = DesktopLibrary(path, cache).apply { initialize() }
+        assertFailsWith<PhotoException> { restored.listing() }
+        assertFailsWith<PhotoException> { restored.contains(item) }
+        assertFailsWith<PhotoException> { restored.store(item) { it.write(contents) } }
+        assertTrue(replacement.list().isEmpty())
+        assertTrue(DesktopLibrary(directory.resolve("removed"), cache).contains(item))
+    }
+
+    @Test
+    fun readOnlyLibraryRemainsBrowsableButCannotReceive() = withLibrary { directory, library ->
+        val root = directory.resolve("library")
+        if (!Files.getFileStore(root).supportsFileAttributeView("posix")) return@withLibrary
+        val original = Files.getPosixFilePermissions(root)
+        try {
+            Files.setPosixFilePermissions(root, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"))
+            if (!Files.isWritable(root)) {
+                assertTrue(library.list().isEmpty())
+                assertFailsWith<PhotoException> { library.validate(requireWritable = true) }
+                val data = photo("jpeg")
+                assertFailsWith<PhotoException> { library.store(descriptor(data)) { it.write(data) } }
+                assertTrue(library.list().isEmpty())
+            }
+        } finally {
+            Files.setPosixFilePermissions(root, original)
+        }
+    }
+
+    @Test
+    fun stagingFailureIsLocalAndListingHonorsCancellation() = withLibrary { directory, library ->
+        val contents = photo("jpeg")
+        library.store(descriptor(contents)) { it.write(contents) }
+        assertFailsWith<java.util.concurrent.CancellationException> {
+            library.listing { throw java.util.concurrent.CancellationException() }
+        }
+        val source = Files.write(directory.resolve("original.jpg"), contents)
+        val invalidCache = DesktopLibrary(directory.resolve("library"), source)
+        assertEquals(PhotoFailure.STAGING, assertFailsWith<PhotoException> { invalidCache.prepare(source) {} }.failure)
+        assertEquals(PhotoFailure.SOURCE, assertFailsWith<PhotoException> { library.prepare(directory.resolve("absent")) {} }.failure)
+    }
+
+    @Test
     fun snapshotRemainsStableAndRenamedReplayUsesFirstDisplayName() = withLibrary { directory, library ->
         val source = directory.resolve("原件.png")
         val contents = photo("png")
@@ -105,6 +178,26 @@ class DesktopLibraryTest {
     }
 
     @Test
+    fun unreadableRecordsAreReportedEvenIfAllThumbnailsAreUnavailable() = withLibrary { directory, library ->
+        assertEquals(LibraryListing(emptyList(), 0), library.listing())
+        val original = photo("png")
+        val photo = descriptor(original)
+        assertTrue(library.store(photo) { it.write(original) })
+        val metadata = directory.resolve("library").resolve(photo.digest).resolve("metadata.json")
+        val saved = Files.readAllBytes(metadata)
+        Files.writeString(metadata, "broken")
+        assertEquals(LibraryListing(emptyList(), 1), library.listing())
+        val next = photo("jpeg")
+        assertTrue(library.store(descriptor(next)) { it.write(next) })
+        assertEquals(1, library.listing().photos.size)
+        assertEquals(1, library.listing().unreadable)
+        Files.write(metadata, saved)
+        assertEquals(0, library.listing().unreadable)
+        assertEquals(2, library.listing().photos.size)
+        assertTrue(library.contains(photo))
+    }
+
+    @Test
     fun unknownLibraryFormatIsPreserved() = withLibrary { directory, library ->
         val marker = directory.resolve("library").resolve(".memolight-format")
         Files.createDirectories(marker.parent)
@@ -170,7 +263,7 @@ class DesktopLibraryTest {
     private fun withLibrary(action: (Path, DesktopLibrary) -> Unit) {
         val directory = createTempDirectory("memolight-照片备份库-")
         try {
-            action(directory, DesktopLibrary(directory.resolve("library"), directory.resolve("cache")))
+            action(directory, DesktopLibrary(directory.resolve("library"), directory.resolve("cache")).apply { initialize() })
         } finally {
             directory.toFile().deleteRecursively()
         }

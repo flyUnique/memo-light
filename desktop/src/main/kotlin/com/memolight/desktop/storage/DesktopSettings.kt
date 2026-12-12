@@ -19,6 +19,7 @@ internal data class SavedSettings(
     val relayPort: Int = 443,
     val relayKey: String = "",
     val folder: Path? = null,
+    val folderIdentity: String? = null,
 ) {
     override fun toString(): String = "SavedSettings(tailnetConfigured=${tailnetAddress.isNotEmpty()}, " +
         "relayConfigured=${relayKey.isNotEmpty()}, folderConfigured=${folder != null})"
@@ -30,7 +31,7 @@ internal class DesktopSettings(
     private val protection: SecretProtection = desktopSecretProtection(dataDirectory),
 ) {
     fun load(): SavedSettings = database { db ->
-        val sql = "SELECT tailnet_address, relay_host, relay_port, relay_credential, backup_folder FROM settings WHERE id = 1"
+        val sql = "SELECT tailnet_address, relay_host, relay_port, relay_credential, backup_folder, backup_identity FROM settings WHERE id = 1"
         db.createStatement().use { statement ->
             statement.executeQuery(sql).use { row ->
                 if (!row.next()) throw SQLException("Settings row missing")
@@ -55,7 +56,7 @@ internal class DesktopSettings(
                 } catch (_: InvalidPathException) {
                     null
                 }
-                SavedSettings(row.getString("tailnet_address"), host, port, key, folder)
+                SavedSettings(row.getString("tailnet_address"), host, port, key, folder, row.getString("backup_identity"))
             }
         }
     }
@@ -85,10 +86,20 @@ internal class DesktopSettings(
         }
     }
 
-    fun saveFolder(path: Path) {
+    fun saveFolder(path: Path, identity: String) {
         val folder = path.toAbsolutePath().normalize()
         require(Files.isDirectory(folder))
-        update("UPDATE settings SET backup_folder = ? WHERE id = 1") { it.setString(1, folder.toString()) }
+        update("UPDATE settings SET backup_folder = ?, backup_identity = ? WHERE id = 1") {
+            it.setString(1, folder.toString())
+            it.setString(2, identity)
+        }
+    }
+
+    fun bindLegacyFolder(path: Path, identity: String) {
+        update("UPDATE settings SET backup_identity = ? WHERE id = 1 AND backup_folder = ? AND backup_identity IS NULL") {
+            it.setString(1, identity)
+            it.setString(2, path.toString())
+        }
     }
 
     private fun update(sql: String, bind: (PreparedStatement) -> Unit) {
@@ -115,8 +126,11 @@ internal class DesktopSettings(
                 if (!rows.next()) throw SQLException("Settings version is unavailable")
                 rows.getInt(1)
             }
+            fun hasIdentity() = statement.executeQuery(
+                "SELECT 1 FROM pragma_table_info('settings') WHERE name = 'backup_identity'",
+            ).use { it.next() }
             when (version()) {
-                1 -> return
+                1 -> if (hasIdentity()) return
                 0 -> Unit
                 else -> throw GeneralSecurityException("Settings version unsupported")
             }
@@ -132,14 +146,15 @@ internal class DesktopSettings(
                                 relay_host TEXT NOT NULL DEFAULT '',
                                 relay_port INTEGER NOT NULL DEFAULT 443 CHECK (relay_port BETWEEN 1 AND 65535),
                                 relay_credential BLOB,
-                                backup_folder TEXT
+                                backup_folder TEXT,
+                                backup_identity TEXT
                             )
                             """.trimIndent(),
                         )
                         statement.executeUpdate("INSERT INTO settings(id) VALUES (1)")
                         statement.execute("PRAGMA user_version = 1")
                     }
-                    1 -> Unit
+                    1 -> if (!hasIdentity()) statement.executeUpdate("ALTER TABLE settings ADD COLUMN backup_identity TEXT")
                     else -> throw GeneralSecurityException("Settings version unsupported")
                 }
                 statement.execute("COMMIT")
