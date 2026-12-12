@@ -84,7 +84,7 @@ class MultiRecipientResourcesTest {
         try {
             snapshots.acquire(0) {}.close()
             digest = "b".repeat(64)
-            assertEquals(PhotoFailure.SOURCE, assertFailsWith<PhotoException> { snapshots.acquire(0) {} }.failure)
+            assertEquals(PhotoFailure.CHANGED, assertFailsWith<PhotoException> { snapshots.acquire(0) {} }.failure)
             assertEquals(0, staging.listFiles().orEmpty().size)
         } finally {
             staging.deleteRecursively()
@@ -106,18 +106,19 @@ class MultiRecipientResourcesTest {
     @Test
     fun `disconnect releases a transfer slot while obsolete preparation still unwinds`() = runBlocking {
         val slots = TransferSlots()
-        val held = slots.reserve(PairingChannel.BLUETOOTH)
+        val transfer = OutgoingTransfer()
         val network = assertNotNull(slots.tryReserve(PairingChannel.LAN))
         val finishPreparing = CompletableDeferred<Unit>()
         val obsolete = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { withContext(NonCancellable) { finishPreparing.await() } }
-            finally { held.close() }
+            transfer.run(slots, PairingChannel.BLUETOOTH) {
+                withContext(NonCancellable) { finishPreparing.await() }
+            }
         }
         try {
             val next = async(start = CoroutineStart.UNDISPATCHED) { slots.reserve(PairingChannel.BLUETOOTH) }
             assertFalse(next.isCompleted)
-            obsolete.cancel()
-            held.close()
+            transfer.cancel()
+            transfer.cancel()
             withTimeout(1_000) { next.await() }.use {
                 assertFalse(obsolete.isCompleted)
                 finishPreparing.complete(Unit)
@@ -126,7 +127,7 @@ class MultiRecipientResourcesTest {
             }
         } finally {
             finishPreparing.complete(Unit)
-            held.close()
+            transfer.cancel()
             network.close()
         }
     }

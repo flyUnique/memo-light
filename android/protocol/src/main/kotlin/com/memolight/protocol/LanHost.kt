@@ -2,6 +2,9 @@ package com.memolight.protocol
 
 import java.io.Closeable
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -25,8 +28,13 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** Selects the only transport available for a hosted invitation. */
 sealed interface HostRoute {
-    /** The app publishes the service with NSD. A null address listens on local interfaces. */
-    class Lan(val bindAddress: InetAddress? = null) : HostRoute
+    /** A web invitation binds an explicit LAN address instead of publishing a native pairing service. */
+    class Lan(val bindAddress: InetAddress? = null, val web: WebUpgrade? = null) : HostRoute {
+        init {
+            require(web == null || bindAddress is Inet4Address &&
+                (bindAddress.isSiteLocalAddress || bindAddress.isLoopbackAddress))
+        }
+    }
 
     /** Allow fallback to IPv4 loopback when the platform's trusted VPN forwards incoming traffic there. */
     class Tailnet(val address: String, val trustedLoopbackForwarding: Boolean = false) : HostRoute
@@ -35,6 +43,12 @@ sealed interface HostRoute {
 
     /** The app forwards an accepted Bluetooth stream through [LanHost.openBluetoothBridge]. */
     data object Bluetooth : HostRoute
+}
+
+/** Runs inside device TLS on the host I/O thread. Return null after serving a page or throw IOException
+ * to reject a request. A successful upgrade yields v3 streams. The host retains ownership of the socket. */
+fun interface WebUpgrade {
+    fun handle(socket: SSLSocket): Pair<InputStream, OutputStream>?
 }
 
 /** The caller owns the accepted connection and requests user approval. Show the code for nearby pairings. */
@@ -58,6 +72,7 @@ class LanHost internal constructor(
     private val token = randomKey()
     private val id = UUID.randomUUID()
     private val nearbyOnly = nearby || route == HostRoute.Bluetooth
+    private val web = (route as? HostRoute.Lan)?.web
     private val nearbyOffer: NearbyOffer
         get() = NearbyOffer(id, pin, expiresAt, 0)
     private val channel = when (route) {
@@ -89,11 +104,18 @@ class LanHost internal constructor(
     val displayId: String get() = nearbyOffer.displayId
     val expiresAt: Instant = Instant.ofEpochSecond(Instant.now().plusSeconds(lifetimeSeconds).epochSecond)
 
-    /** Read after [start]. Nearby-only invitations carry no QR code. */
-    val invitationCode: String? get() = invitation?.takeUnless { nearbyOnly }?.encoded()
+    /** Read after [start]. Web links carry credentials only in the fragment. Never log either format. */
+    val invitationCode: String? get() {
+        val issued = invitation?.takeUnless { nearbyOnly } ?: return null
+        if (web == null) return issued.encoded()
+        val host = checkNotNull(listener).inetAddress.hostAddress
+        val secret = Base64.getUrlEncoder().withoutPadding().encodeToString(token)
+        val fingerprint = pin.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        return "https://$host:$localPort/#$id.$secret.$fingerprint"
+    }
 
     init {
-        require(!nearby || route is HostRoute.Lan || route == HostRoute.Bluetooth)
+        require(!nearby || (route is HostRoute.Lan && web == null) || route == HostRoute.Bluetooth)
     }
 
     /** Publish after [start]. Only Bluetooth invitations accept a nonzero L2CAP PSM. */
@@ -215,6 +237,10 @@ class LanHost internal constructor(
                 var authenticated = false
                 try {
                     val wire = serverWire(transport, owner)
+                    if (wire == null) {
+                        owner.close()
+                        continue
+                    }
                     val verification = authenticate(wire)
                     authenticated = true
                     wire.send(Control.of("accepted", "version" to JsonPrimitive(SESSION_VERSION)))
@@ -224,7 +250,7 @@ class LanHost internal constructor(
                         candidate = null
                         if (bluetoothBridge === bridge) bluetoothBridge = null
                     }
-                    return HostedPairing(LanConnection.accepted(owner, wire), verification)
+                    return HostedPairing(LanConnection.accepted(owner, wire, displayId, channel), verification)
                 } catch (error: IOException) {
                     owner.close()
                     if (room != null || authenticated) throw error
@@ -272,13 +298,17 @@ class LanHost internal constructor(
         ConnectionResources().also { candidate = it }
     }
 
-    private fun serverWire(transport: Socket, owner: ConnectionResources): Wire {
+    private fun serverWire(transport: Socket, owner: ConnectionResources): Wire? {
         transport.tcpNoDelay = true
         val socket = owner.own(context.socketFactory.createSocket(transport, "memolight-device", transport.port, true) as SSLSocket)
         socket.useClientMode = false
         socket.enabledProtocols = arrayOf("TLSv1.3")
         socket.soTimeout = PAIRING_TIMEOUT_MS
         socket.startHandshake()
+        if (web != null) {
+            val (input, output) = web.handle(socket) ?: return null
+            return Wire(input, output) { socket.soTimeout = it }
+        }
         return Wire(socket.inputStream, socket.outputStream) { socket.soTimeout = it }
     }
 

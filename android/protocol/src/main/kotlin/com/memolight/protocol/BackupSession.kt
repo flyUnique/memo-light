@@ -16,9 +16,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
+const val BATCH_REVIEW_TIMEOUT_MS = 90_000L
+
+internal const val MAX_COMMIT_WINDOW = 4
+private const val SMALL_PHOTO_BYTES = 56L * 1024
 private const val PHOTO_GROUP_SIZE = 4
 private const val PHOTO_GROUP_BYTES = 8L * 1024 * 1024
 
@@ -32,20 +37,43 @@ sealed interface SendResult {
 enum class ReceiveDecision { ACCEPT, DECLINE, BUSY }
 
 /** Bidirectional backup on an approved connection. The caller supplies explicit per-batch consent. */
-class BackupSession(
+class BackupSession internal constructor(
     private val connection: LanConnection,
     private val scope: CoroutineScope,
     private val library: BackupLibrary,
     private val onOffer: suspend (Int) -> ReceiveDecision,
     private val onReceive: (BatchProgress, Boolean) -> Unit,
     private val onDisconnected: () -> Unit,
+    private val onReviewTimeout: () -> Unit,
+    private val reviewTimeoutMs: Long,
 ) : Closeable {
+    constructor(
+        connection: LanConnection,
+        scope: CoroutineScope,
+        library: BackupLibrary,
+        onOffer: suspend (Int) -> ReceiveDecision,
+        onReceive: (BatchProgress, Boolean) -> Unit,
+        onDisconnected: () -> Unit,
+    ) : this(connection, scope, library, onOffer, onReceive, onDisconnected, {})
+
+    /** A local review deadline expires before the ordinary disconnection callback. */
+    constructor(
+        connection: LanConnection,
+        scope: CoroutineScope,
+        library: BackupLibrary,
+        onOffer: suspend (Int) -> ReceiveDecision,
+        onReceive: (BatchProgress, Boolean) -> Unit,
+        onDisconnected: () -> Unit,
+        onReviewTimeout: () -> Unit,
+    ) : this(connection, scope, library, onOffer, onReceive, onDisconnected, onReviewTimeout, BATCH_REVIEW_TIMEOUT_MS)
+
     private enum class Phase { IDLE, OFFERING, SENDING, REVIEWING, RECEIVING, CLOSED }
     private enum class Request { OFFER, PROBE, COMMIT, FINISH }
 
     private class Pending(val id: String, val request: Request) {
         val reply = CompletableDeferred<Control>()
-        var probeOutcome: Result<Boolean>? = null
+        var outcome: Result<Boolean>? = null
+        var bodySent: Boolean? = null
     }
 
     private val lock = Any()
@@ -172,6 +200,7 @@ class BackupSession(
         val context = currentCoroutineContext()
         val digests = mutableSetOf<String>()
         val probes = arrayOfNulls<Pending>(group.size)
+        val commits = arrayOfNulls<Pending>(group.size)
         var processed = 0
         try {
             group.forEachIndexed { index, item ->
@@ -191,25 +220,34 @@ class BackupSession(
                                 awaitReply(it)
                             }
                         }
-                        val duplicate = requireNotNull(operation.probeOutcome).getOrThrow()
-                        val stored = !duplicate && upload(prepared, progress, onProgress)
-                        progress = if (stored) progress.copy(stored = progress.stored + 1)
-                        else progress.copy(skipped = progress.skipped + 1)
+                        val duplicate = requireNotNull(operation.outcome).getOrThrow()
+                        if (duplicate) {
+                            progress = progress.copy(skipped = progress.skipped + 1)
+                        } else {
+                            if (commits[index] == null) {
+                                issueCommits(index, group, probes, commits, progress, onProgress)
+                            }
+                            val commit = requireNotNull(commits[index])
+                            awaitReply(commit)
+                            progress = progress.confirmCommit(requireNotNull(commit.outcome).getOrThrow())
+                        }
                     }
                 } catch (error: PhotoException) {
-                    progress = progress.withFailure(error.failure)
+                    progress = progress.withFailure(error.failure, initial.completed + index)
                 }
                 processed = index + 1
                 onProgress(progress)
             }
         } finally {
             // The reader can validate a receipt even if cancellation prevents the sender from awaiting it.
-            val confirmed = synchronized(lock) { probes.drop(processed).mapNotNull { it?.probeOutcome } }
+            val confirmed = synchronized(lock) { probes.indices.map { (commits[it] ?: probes[it])?.outcome } }
             val before = progress
-            for (outcome in confirmed) {
+            for (index in processed until confirmed.size) {
+                val outcome = confirmed[index] ?: continue
                 val failure = outcome.exceptionOrNull() as? PhotoException
                 progress = when {
-                    failure != null -> progress.withFailure(failure.failure)
+                    failure != null -> progress.withFailure(failure.failure, initial.completed + index)
+                    commits[index] != null -> progress.confirmCommit(outcome.getOrThrow())
                     outcome.getOrNull() == true -> progress.copy(skipped = progress.skipped + 1)
                     else -> progress
                 }
@@ -219,8 +257,15 @@ class BackupSession(
         return progress
     }
 
-    private fun BatchProgress.withFailure(failure: PhotoFailure): BatchProgress =
-        copy(failed = failed + 1, failures = failures + failure)
+    private fun BatchProgress.confirmCommit(storedNow: Boolean): BatchProgress =
+        if (storedNow) copy(stored = stored + 1) else copy(skipped = skipped + 1)
+
+    private fun BatchProgress.withFailure(failure: PhotoFailure, index: Int): BatchProgress =
+        copy(
+            failed = failed + 1,
+            failures = if (failure in failures) failures else failures + failure,
+            failedIndices = FailedIndices.append(failedIndices, index),
+        )
 
     private fun beginProbe(photo: BackupPhoto): Pending =
         synchronized(lock) { begin(Request.PROBE, "probe", "photo" to photo.json()) }
@@ -234,9 +279,36 @@ class BackupSession(
         })
     }
 
-    private suspend fun upload(prepared: PreparedPhoto, progress: BatchProgress, update: (BatchProgress) -> Unit): Boolean {
+    // Only consecutive, already-probed misses may share a window. A repeated digest
+    // waits until its preceding commit has been acknowledged before probing again.
+    private suspend fun issueCommits(
+        start: Int,
+        group: List<Result<PreparedPhoto>>,
+        probes: Array<Pending?>,
+        commits: Array<Pending?>,
+        progress: BatchProgress,
+        onProgress: (BatchProgress) -> Unit,
+    ) {
+        val context = currentCoroutineContext()
+        for (index in start until minOf(group.size, start + connection.commitWindow)) {
+            context.ensureActive()
+            if (probes[index]?.outcome?.getOrNull() != false) break
+            val candidate = group[index].getOrThrow()
+            val large = candidate.photo.byteCount > SMALL_PHOTO_BYTES
+            if (large && index != start) break
+            val commit = synchronized(lock) {
+                begin(Request.COMMIT, "commit", "photo" to candidate.photo.json())
+            }
+            commits[index] = commit
+            candidate.use { uploadBody(it, commit, progress, onProgress) }
+            if (large) break
+        }
+    }
+
+    private suspend fun uploadBody(
+        prepared: PreparedPhoto, commit: Pending, progress: BatchProgress, update: (BatchProgress) -> Unit,
+    ) {
         val photo = prepared.photo
-        val commit = synchronized(lock) { begin(Request.COMMIT, "commit", "photo" to photo.json()) }
         val context = currentCoroutineContext()
         val bytes = ByteArray(PHOTO_CHUNK_SIZE)
         var sent = 0L
@@ -256,21 +328,32 @@ class BackupSession(
             }
             valid
         } ?: false
-        wire.send(Control.of(if (complete) "endBody" else "abortBody", "id" to JsonPrimitive(commit.id)))
+        synchronized(lock) {
+            wire.send(Control.of(if (complete) "endBody" else "abortBody", "id" to JsonPrimitive(commit.id)))
+            commit.bodySent = complete
+        }
         if (complete) meter.finalizing()
-        val reply = awaitReply(commit)
-        if (!complete) throw PhotoException(PhotoFailure.SOURCE)
-        if (reply.name == "itemError") throw PhotoException(PhotoFailure.fromReply(reply))
-        return when (reply.string("result")) {
+    }
+
+    private fun commitResult(pending: Pending, reply: Control): Result<Boolean> {
+        val complete = pending.bodySent ?: throw ProtocolException()
+        if (!complete) return Result.failure(PhotoException(PhotoFailure.SOURCE))
+        if (reply.name == "itemError") return Result.failure(PhotoException(PhotoFailure.fromReply(reply)))
+        return Result.success(when (reply.string("result")) {
             "stored" -> true
             "alreadyPresent" -> false
             else -> throw ProtocolException()
-        }
+        })
     }
 
     private fun begin(request: Request, name: String, vararg fields: Pair<String, JsonElement>): Pending {
         if (phase == Phase.CLOSED) throw IOException()
-        check(pending.isEmpty() || (request == Request.PROBE && pending.first().request == Request.PROBE && pending.size < PHOTO_GROUP_SIZE))
+        val limit = when (request) {
+            Request.PROBE -> PHOTO_GROUP_SIZE
+            Request.COMMIT -> connection.commitWindow
+            else -> 1
+        }
+        check(pending.isEmpty() || (pending.first().request == request && pending.size < limit))
         val operation = Pending(UUID.randomUUID().toString(), request)
         pending.addLast(operation)
         try {
@@ -305,7 +388,11 @@ class BackupSession(
             phase = Phase.REVIEWING
             review = scope.launch(Dispatchers.IO) {
                 try {
-                    val result = withTimeout(90_000) { onOffer(count) }
+                    val result = withTimeoutOrNull(reviewTimeoutMs) { onOffer(count) }
+                    if (result == null) {
+                        try { onReviewTimeout() } finally { disconnect() }
+                        return@launch
+                    }
                     val accepted = result == ReceiveDecision.ACCEPT
                     synchronized(lock) decision@{
                         if (phase != Phase.REVIEWING) return@decision
@@ -340,8 +427,8 @@ class BackupSession(
         when (operation.request) {
             Request.OFFER -> phase = if (message.name == "batchDecision" && message.boolean("accepted")) Phase.SENDING else Phase.IDLE
             Request.FINISH -> phase = Phase.IDLE
-            Request.PROBE -> operation.probeOutcome = probeResult(message)
-            Request.COMMIT -> Unit
+            Request.PROBE -> operation.outcome = probeResult(message)
+            Request.COMMIT -> operation.outcome = commitResult(operation, message)
         }
         pending.removeFirst()
         operation.reply.complete(message)
@@ -436,6 +523,33 @@ class BackupSession(
             id
         } catch (_: IllegalArgumentException) {
             throw ProtocolException()
+        }
+    }
+}
+
+/**
+ * Each send has a single writer. Published progress can only see its original prefix.
+ * Growing the backing array geometrically avoids copying all preceding indices after each failure.
+ */
+private class FailedIndices private constructor(
+    private val entries: IntArray,
+    override val size: Int,
+) : AbstractList<Int>(), RandomAccess {
+    override fun get(index: Int): Int {
+        if (index !in indices) throw IndexOutOfBoundsException()
+        return entries[index]
+    }
+
+    companion object {
+        fun append(previous: List<Int>, index: Int): FailedIndices {
+            val size = previous.size
+            val entries = when {
+                previous !is FailedIndices -> IntArray(8)
+                previous.entries.size == size -> previous.entries.copyOf(size * 2)
+                else -> previous.entries
+            }
+            entries[size] = index
+            return FailedIndices(entries, size + 1)
         }
     }
 }

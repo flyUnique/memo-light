@@ -29,6 +29,8 @@ class LanInvitation internal constructor(
     val expiresAt: Instant,
     internal val destination: Destination,
 ) {
+    /** Public hint shared with the other participant for this invitation only. */
+    val displayId: String get() = id.toString().take(6).uppercase()
     val serviceName: String get() = "Memolight-$id"
     val channel: PairingChannel
         get() = when (destination) {

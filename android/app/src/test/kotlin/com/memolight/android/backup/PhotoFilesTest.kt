@@ -27,7 +27,7 @@ class PhotoFilesTest {
         val renamed = descriptor.copy(displayName = "重新命名.jpg")
         assertTrue(files.contains(renamed))
         assertFalse(files.store(renamed) { it.write(bytes) })
-        val record = files.list().single()
+        val record = files.list().photos.single()
         assertEquals(descriptor.displayName, record.name)
         assertContentEquals(bytes, record.file.readBytes())
         record.file.writeBytes(byteArrayOf(12, 0, 56))
@@ -40,7 +40,7 @@ class PhotoFilesTest {
         assertEquals(PhotoFailure.INTEGRITY, failure.failure)
         val disconnect = IOException("fixture disconnected")
         assertTrue(assertFailsWith<IOException> { files.store(descriptor) { throw disconnect } } === disconnect)
-        assertTrue(files.list().isEmpty())
+        assertTrue(files.list().photos.isEmpty())
         assertTrue(library.listFiles().orEmpty().isEmpty())
     }
 
@@ -81,16 +81,16 @@ class PhotoFilesTest {
 
     @Test
     fun reusesDisplayInventoryUntilAnotherReceiverPublishesAnOriginal() = withLibrary { files, library ->
-        assertTrue(files.list().isEmpty())
+        assertTrue(files.list().photos.isEmpty())
         assertTrue(files.store(descriptor) { it.write(bytes) })
-        val published = files.list().single()
+        val published = files.list().photos.single()
         library.resolve(hash).resolve("name").writeText("更改的展示名.jpg")
-        assertEquals(descriptor.displayName, files.list().single().name)
+        assertEquals(descriptor.displayName, files.list().photos.single().name)
 
         val other = PhotoFiles(library, library.parentFile ?: error("expected a library parent")) { PhotoFormat.JPEG }
         val extra = descriptorFor(byteArrayOf(0), "另一张.jpg")
         assertTrue(other.store(extra) { it.write(0) })
-        assertEquals(setOf(extra.displayName, "更改的展示名.jpg"), files.list().map { it.name }.toSet())
+        assertEquals(setOf(extra.displayName, "更改的展示名.jpg"), files.list().photos.map { it.name }.toSet())
 
         published.file.writeBytes(byteArrayOf(12, 0, 56))
         assertEquals(PhotoFailure.CORRUPT, assertFailsWith<PhotoException> { files.contains(descriptor) }.failure)
@@ -102,7 +102,7 @@ class PhotoFilesTest {
         assertFailsWith<IOException> { files.list() }
         assertTrue(library.delete())
         assertTrue(files.store(descriptor) { it.write(bytes) })
-        assertEquals(descriptor.displayName, files.list().single().name)
+        assertEquals(descriptor.displayName, files.list().photos.single().name)
     }
 
     @Test
@@ -115,10 +115,32 @@ class PhotoFilesTest {
         val original = Files.getPosixFilePermissions(name)
         try {
             Files.setPosixFilePermissions(name, PosixFilePermissions.fromString("---------"))
-            if (!Files.isReadable(name)) assertEquals(extra.displayName, files.list().single().name)
+            if (!Files.isReadable(name)) assertEquals(extra.displayName, files.list().photos.single().name)
         } finally {
             Files.setPosixFilePermissions(name, original)
         }
+    }
+
+    @Test
+    fun reportsUnreadableRecordsAndBypassesCacheOnExplicitRetry() = withLibrary { files, library ->
+        assertEquals(LibraryInventory(emptyList(), 0), files.list())
+        assertTrue(files.store(descriptor) { it.write(bytes) })
+        val metadata = library.resolve(hash).resolve("name")
+        metadata.writeBytes(byteArrayOf(0x80.toByte()))
+        assertEquals(LibraryInventory(emptyList(), 1), files.list())
+        assertTrue(files.contains(descriptor))
+        val extra = descriptorFor(byteArrayOf(0), "另一张.jpg")
+        assertTrue(files.store(extra) { it.write(0) })
+        val partial = files.list()
+        assertEquals(1, partial.unreadable)
+        assertEquals(extra.displayName, partial.photos.single().name)
+        metadata.writeText(descriptor.displayName)
+        assertEquals(partial, files.list())
+        val repaired = files.list(force = true)
+        assertEquals(2, repaired.photos.size)
+        assertEquals(0, repaired.unreadable)
+        assertEquals(repaired, files.list())
+        assertTrue(files.contains(descriptor))
     }
 
     private fun descriptorFor(bytes: ByteArray, name: String) = BackupPhoto(

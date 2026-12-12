@@ -140,7 +140,7 @@ internal fun NearbyPanel(state: BackupUiState, model: BackupViewModel) {
                 Text(if (action == TagAction.READ) "将手机靠近光影拾记标签。" else "将手机靠近可写、无内容的 NDEF 标签。")
                 TextButton(onClick = { tagAction = null }) { Text("取消") }
             } else {
-                Text("开启对方设备上的附近配对后，可以用蓝牙查找。")
+                Text("开启对方设备上的附近配对后，用蓝牙查找。读取 NFC 标签只会启动查找。")
                 OutlinedButton(onClick = search) { Text("查找附近设备") }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { useTag(TagAction.READ) }) { Text("读取 NFC 标签") }

@@ -79,7 +79,13 @@ internal fun SettingsPage(model: BackupViewModel) {
                     value = relay.accessKey,
                     onValueChange = { model.editRelay(key = it) },
                     label = { Text("中继访问密钥") },
-                    supportingText = { Text(if (savedKey) "此服务器已保存访问密钥。" else "请输入 64 位十六进制密钥。") },
+                    supportingText = {
+                        Text(when {
+                            savedKey -> "此服务器已保存访问密钥。"
+                            saved.relayKeySaved -> "已更改服务器或端口，请重新输入中继访问密钥。"
+                            else -> "请输入 64 位十六进制密钥。"
+                        })
+                    },
                     enabled = !relay.saving,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

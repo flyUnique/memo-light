@@ -16,6 +16,10 @@ android {
         versionName = "0.2.0"
     }
 
+    sourceSets["test"].resources.apply {
+        srcDir(rootProject.file("../Tests/Fixtures"))
+        include("device-actions.csv")
+    }
     buildFeatures.compose = true
 
     compileOptions {

@@ -1,6 +1,9 @@
 package com.memolight.android.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,7 +79,10 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                 }
                 Text(heading, style = MaterialTheme.typography.titleLarge)
                 if (state.connection != ConnectionPhase.WAITING_FOR_DEVICE || state.invitation?.code != null) {
-                    state.channel?.let { Text("接入渠道 · ${it.title}") }
+                    state.channel?.let { channel ->
+                        val displayId = state.pendingDisplayId ?: state.invitation?.displayId
+                        Text(if (displayId == null) "接入渠道 · ${channel.title}" else "设备 $displayId · ${channel.title}")
+                    }
                 }
                 when (state.connection) {
                     ConnectionPhase.CONNECTING, ConnectionPhase.STARTING_INVITATION -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -129,7 +135,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
         if (code.isNotBlank()) model.connect(code)
     }
 
-    PairingHero(reconnecting = state.replacingDevice != null || (state.connectedCount == 0 && state.selectionCount > 0)) {
+    PairingHero(state) {
         if (cameraAllowed) scanning = true else permit.launch(Manifest.permission.CAMERA)
     }
     Card(Modifier.fillMaxWidth()) {
@@ -137,15 +143,27 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             TextButton(onClick = {
                 model.clearPairingDrafts()
+                model.clearPairingMessage()
                 creating = true
             }) { Text("创建配对邀请") }
             TextButton(onClick = { manual = !manual }) { Text("使用配对码连接") }
             if (manual) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (permissionDenied) Text("请允许相机访问，或粘贴配对码继续连接。")
+                    if (permissionDenied && !cameraAllowed) {
+                        Text("请允许相机访问，或粘贴配对码继续连接。")
+                        TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)))
+                        }) { Text("打开系统设置") }
+                    }
                     OutlinedTextField(
                         value = code,
-                        onValueChange = { if (it.length <= 1024) model.manualPairingCode = it },
+                        onValueChange = {
+                            if (it.length <= 1024 && it != code) {
+                                model.manualPairingCode = it
+                                if (state.message != null) model.clearPairingMessage()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("粘贴对方设备的配对码") },
                         visualTransformation = PasswordVisualTransformation(),
@@ -174,7 +192,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
 }
 
 @Composable
-private fun PairingHero(reconnecting: Boolean, onScan: () -> Unit) {
+private fun PairingHero(state: BackupUiState, onScan: () -> Unit) {
     val assets = LocalContext.current.assets
     var background by remember(assets) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(assets) {
@@ -190,12 +208,16 @@ private fun PairingHero(reconnecting: Boolean, onScan: () -> Unit) {
         }
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                if (reconnecting) "重新连接设备" else "连接设备",
+                when {
+                    state.replacingDevice != null -> "重新配对"
+                    state.devices.isNotEmpty() -> "连接其他设备"
+                    else -> "连接设备"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 color = Color.White,
             )
             Text(
-                if (reconnecting) "扫描或粘贴对方设备的新配对码，继续备份已选照片。"
+                if (state.replacingDevice != null) "请核对原设备的新配对码。配对后可在原设备行继续操作。"
                 else "扫描或粘贴对方设备生成的配对码，自动识别接入渠道。",
                 color = Color.White,
             )

@@ -179,6 +179,112 @@ class LanPairingTest {
     }
 
     @Test
+    fun acceptsFourConsecutiveSmallCommitsWithoutWaitingForTheirReplies() = withTestIdentity { context, fingerprint ->
+        val payloads = List(4) { index -> ByteArray(56 * 1024) { index.toByte() } }
+        withPeer(context, { wire ->
+            assertEquals("hello", wire.control().name)
+            wire.send(Control.decode("""{"accepted":{"version":3}}"""))
+            val ready = wire.control()
+            assertEquals(4, ready.integer("commitWindow"))
+            assertTrue(ready.boolean("requiresBatch"))
+            wire.send(Control.decode("""{"ready":{"requiresBatch":true}}"""))
+            val offer = UUID.randomUUID().toString()
+            wire.send(Control.of("offerBatch", "id" to JsonPrimitive(offer), "total" to JsonPrimitive(4)))
+            assertTrue(wire.control().boolean("accepted"))
+            val ids = payloads.mapIndexed { index, bytes ->
+                val id = UUID.randomUUID().toString()
+                val photo = BackupPhoto(('a' + index).toString().repeat(64), bytes.size.toLong(), "item.jpg")
+                wire.send(Control.of("commit", "id" to JsonPrimitive(id), "photo" to photo.json()))
+                wire.send(bytes, bytes.size)
+                wire.send(Control.of("endBody", "id" to JsonPrimitive(id)))
+                id
+            }
+            ids.forEach { wire.control().check("committed", it) }
+            val finish = UUID.randomUUID().toString()
+            wire.send(Control.of("finishBatch", "id" to JsonPrimitive(finish), "failed" to JsonPrimitive(0)))
+            wire.control().check("batchFinished", finish)
+        }) { endpoint ->
+            runBlocking {
+                LanConnection().use { connection ->
+                    connection.join(invitation(fingerprint), endpoint)
+                    connection.approve()
+                    val finished = CompletableDeferred<BatchProgress>()
+                    val memory = object : BackupLibrary {
+                        override fun contains(photo: BackupPhoto): Boolean = error("Unexpected lookup")
+                        override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean {
+                            val output = ByteArrayOutputStream()
+                            body(output)
+                            assertContentEquals(payloads[photo.digest.first() - 'a'], output.toByteArray())
+                            return true
+                        }
+                    }
+                    BackupSession(connection, this, memory, { ReceiveDecision.ACCEPT },
+                        { progress, done -> if (done) finished.complete(progress) }, {}).use { session ->
+                        session.start()
+                        assertEquals(BatchProgress(4, stored = 4), withTimeout(5_000) { finished.await() })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun negotiatesSmallCommitWindowAndAccountsForEveryReply() = exerciseCommitWindow(disconnect = false)
+
+    @Test
+    fun interruptedCommitWindowRetainsValidatedRepliesOnly() = exerciseCommitWindow(disconnect = true)
+
+    private fun exerciseCommitWindow(disconnect: Boolean) = withTestIdentity { context, fingerprint ->
+        val files = Files.createTempDirectory("memolight-window").toFile()
+        try {
+            withPeer(context, { wire ->
+                acceptBatch(wire, 4, window = true)
+                val probes = List(4) { wire.control() }
+                probes.forEach { wire.send(it.reply("presence", "result" to JsonPrimitive("missing"))) }
+                val commits = List(4) { index ->
+                    val commit = wire.control()
+                    assertEquals("commit", commit.name)
+                    val body = assertIs<Frame.Bytes>(wire.read())
+                    assertEquals(56 * 1024, body.length)
+                    assertEquals(index.toByte(), body.data.first())
+                    wire.control().check("endBody", commit.string("id"))
+                    commit
+                }
+                wire.send(commits[0].reply("committed", "result" to JsonPrimitive("stored")))
+                wire.send(commits[1].reply("itemError", "failure" to JsonObject(mapOf("code" to JsonPrimitive("storage")))))
+                if (!disconnect) {
+                    wire.send(commits[2].reply("committed", "result" to JsonPrimitive("alreadyPresent")))
+                    wire.send(commits[3].reply("committed", "result" to JsonPrimitive("stored")))
+                    val finish = wire.control()
+                    assertEquals("finishBatch", finish.name)
+                    assertEquals(1, finish.integer("failed"))
+                    wire.send(finish.reply("batchFinished"))
+                }
+            }) { endpoint ->
+                withSender(fingerprint, endpoint) { session ->
+                    val updates = mutableListOf<BatchProgress>()
+                    val send = suspend {
+                        session.send(4, { index, _ ->
+                            val file = files.resolve("$index.part").apply { writeBytes(ByteArray(56 * 1024) { index.toByte() }) }
+                            PreparedPhoto(BackupPhoto(('a' + index).toString().repeat(64), file.length(), "photo.jpg"), file)
+                        }, updates::add)
+                    }
+                    val expected = BatchProgress(4, stored = 1, failed = 1, failures = setOf(PhotoFailure.STORAGE), failedIndices = listOf(1))
+                    if (disconnect) {
+                        assertFailsWith<IOException> { send() }
+                        assertEquals(expected, updates.last())
+                    } else {
+                        assertEquals(expected.copy(stored = 2, skipped = 1), assertIs<SendResult.Completed>(send()).progress)
+                    }
+                    assertTrue(files.listFiles().orEmpty().isEmpty())
+                }
+            }
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun preparesTheNextGroupDuringUploadAndDefersRepeatProbesUntilAfterCommit() = withTestIdentity { context, fingerprint ->
         val files = Files.createTempDirectory("memolight-probes").toFile()
         val firstBodyReceived = CountDownLatch(1)
@@ -236,9 +342,12 @@ class LanPairingTest {
                         }
                     }, updates::add)
                     assertEquals(
-                        BatchProgress(6, stored = 1, skipped = 3, failed = 2, failures = setOf(PhotoFailure.CORRUPT, PhotoFailure.SOURCE)),
+                        BatchProgress(6, stored = 1, skipped = 3, failed = 2, failures = setOf(PhotoFailure.CORRUPT, PhotoFailure.SOURCE),
+                            failedIndices = listOf(1, 5)),
                         assertIs<SendResult.Completed>(result).progress,
                     )
+                    assertEquals(listOf(1), updates.first { it.failed == 1 }.failedIndices)
+                    assertEquals(listOf(1, 5), updates.last().failedIndices)
                     val finalizing = updates.indexOfFirst { it.stage == PhotoStage.FINALIZING }
                     assertTrue(finalizing >= 0)
                     assertEquals(1, updates[finalizing + 1].stored)
@@ -320,6 +429,30 @@ class LanPairingTest {
     }
 
     @Test
+    fun allItemsConfirmedWithoutBatchReceiptDoesNotCompleteTheBatch() = withTestIdentity { context, fingerprint ->
+        withPeer(context, { wire ->
+            acceptBatch(wire, 1)
+            val probe = wire.control()
+            assertEquals("probe", probe.name)
+            wire.send(probe.reply("presence", "result" to JsonPrimitive("alreadyPresent")))
+            assertEquals("finishBatch", wire.control().name)
+            // End TLS without returning batchFinished.
+        }) { endpoint ->
+            withSender(fingerprint, endpoint) { session ->
+                val updates = mutableListOf<BatchProgress>()
+                assertFailsWith<IOException> {
+                    session.send(1, { _, _ ->
+                        val file = Files.createTempFile("memolight-final-receipt", ".part").toFile()
+                        file.writeBytes(byteArrayOf(1))
+                        PreparedPhoto(BackupPhoto("a".repeat(64), 1, "photo.jpg"), file)
+                    }, updates::add)
+                }
+                assertEquals(BatchProgress(1, skipped = 1), updates.last())
+            }
+        }
+    }
+
+    @Test
     fun interruptedProbeDrainKeepsConfirmedHitsAndErrors() = assertConfirmedUntilDisconnect(duringCommit = false)
 
     @Test
@@ -353,7 +486,7 @@ class LanPairingTest {
                         }, updates::add)
                     }
                     assertEquals(
-                        BatchProgress(4, skipped = 1, failed = 1, failures = setOf(PhotoFailure.CORRUPT)),
+                        BatchProgress(4, skipped = 1, failed = 1, failures = setOf(PhotoFailure.CORRUPT), failedIndices = listOf(2)),
                         updates.last(),
                     )
                     assertEquals(emptyList(), files.list()?.toList())
@@ -364,11 +497,12 @@ class LanPairingTest {
         }
     }
 
-    private fun acceptBatch(wire: Wire, count: Int) {
+    private fun acceptBatch(wire: Wire, count: Int, window: Boolean = false) {
         assertEquals("hello", wire.control().name)
         wire.send(Control.decode("""{"accepted":{"version":3}}"""))
         assertEquals("ready", wire.control().name)
-        wire.send(Control.decode("""{"ready":{"requiresBatch":true}}"""))
+        wire.send(Control.decode(if (window) """{"ready":{"requiresBatch":true,"commitWindow":4}}"""
+            else """{"ready":{"requiresBatch":true}}"""))
         val offer = wire.control()
         assertEquals("offerBatch", offer.name)
         assertEquals(count, offer.integer("total"))

@@ -1,14 +1,10 @@
 package com.memolight.android.backup
 
-import android.content.ContentResolver
-import android.net.Uri
-import android.provider.OpenableColumns
 import com.memolight.protocol.BackupLibrary
 import com.memolight.protocol.BackupPhoto
 import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
-import com.memolight.protocol.PreparedPhoto
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -24,6 +20,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal data class LibraryPhoto(val name: String, val file: File, val byteCount: Long)
 
+internal data class LibraryInventory(val photos: List<LibraryPhoto>, val unreadable: Int)
+
 internal class PhotoFiles(
     private val root: File,
     private val cache: File,
@@ -32,7 +30,7 @@ internal class PhotoFiles(
     private class InterruptedBody(val failure: IOException) : IOException()
 
     val libraryChanges = LIBRARY_CHANGES.asStateFlow()
-    private var inventory: Pair<Long, List<LibraryPhoto>>? = null
+    private var inventory: Pair<Long, LibraryInventory>? = null
 
     fun reclaimIdleStaging(now: Long = System.currentTimeMillis()) = synchronized(SWEPT_LIBRARIES) {
         // Every writer in this process passes through this sweep before creating its first stage.
@@ -53,43 +51,6 @@ internal class PhotoFiles(
                 } catch (_: UncheckedIOException) {
                 }
             }
-        }
-    }
-
-    fun prepare(resolver: ContentResolver, uri: Uri, checkActive: () -> Unit): PreparedPhoto {
-        reclaimIdleStaging()
-        val snapshot = try { File.createTempFile("original-", ".part", cache) }
-        catch (_: IOException) { throw PhotoException(PhotoFailure.STORAGE) }
-        var handedOff = false
-        try {
-            val name = nameOf(resolver, uri)
-            val hash = MessageDigest.getInstance("SHA-256")
-            val source = resolver.openInputStream(uri) ?: throw PhotoException(PhotoFailure.SOURCE)
-            val length = source.use { input ->
-                DigestOutputStream(snapshot.outputStream(), hash).use { out ->
-                    val bytes = ByteArray(PHOTO_CHUNK_SIZE)
-                    var count = 0L
-                    while (true) {
-                        checkActive()
-                        val read = input.read(bytes)
-                        if (read < 0) break
-                        if (read == 0) throw PhotoException(PhotoFailure.SOURCE)
-                        out.write(bytes, 0, read)
-                        count += read
-                    }
-                    count
-                }
-            }
-            if (length <= 0) throw PhotoException(PhotoFailure.SOURCE)
-            return PreparedPhoto(BackupPhoto(hash.digest().hex(), length, name), snapshot).also { handedOff = true }
-        } catch (error: PhotoException) {
-            throw error
-        } catch (_: IOException) {
-            throw PhotoException(PhotoFailure.SOURCE)
-        } catch (_: SecurityException) {
-            throw PhotoException(PhotoFailure.SOURCE)
-        } finally {
-            if (!handedOff) snapshot.delete()
         }
     }
 
@@ -156,22 +117,36 @@ internal class PhotoFiles(
     }
 
     @Synchronized
-    fun list(): List<LibraryPhoto> {
+    fun list(force: Boolean = false, checkActive: () -> Unit = {}): LibraryInventory {
+        checkActive()
         val revision = libraryChanges.value
-        inventory?.takeIf { it.first == revision }?.let { return it.second }
-        return readInventory().also { inventory = revision to it }
+        if (!force) inventory?.takeIf { it.first == revision }?.let { return it.second }
+        return readInventory(checkActive).also { checkActive(); inventory = revision to it }
     }
 
-    private fun readInventory(): List<LibraryPhoto> {
-        val entries = root.listFiles() ?: if (Files.notExists(root.toPath())) return emptyList() else throw IOException()
-        return entries.asSequence()
-            .filter { it.name.length == 64 && it.name.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-            .mapNotNull { entry ->
-                val photo = photoFile(entry) ?: return@mapNotNull null
+    private fun readInventory(checkActive: () -> Unit): LibraryInventory {
+        val entries = root.listFiles()
+            ?: if (Files.notExists(root.toPath())) return LibraryInventory(emptyList(), 0) else throw IOException()
+        val records = mutableListOf<LibraryPhoto>()
+        var unreadable = 0
+        for (entry in entries) {
+            checkActive()
+            if (entry.name.length != 64 || !entry.name.all { it in '0'..'9' || it in 'a'..'f' }) continue
+            val record = try {
+                val photo = photoFile(entry)
                 val name = entry.resolve("name")
-                if (!name.isFile || name.length() !in 1..1024) return@mapNotNull null
-                try { LibraryPhoto(name.readText(), photo, photo.length()) } catch (_: IOException) { null }
-            }.sortedBy { it.name }.toList()
+                if (photo == null || photo.length() <= 0 || !photo.canRead() || !name.isFile || name.length() !in 1..1024) null
+                else LibraryPhoto(name.readBytes().decodeToString(throwOnInvalidSequence = true), photo, photo.length())
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            if (record == null) unreadable++ else records.add(record)
+        }
+        checkActive()
+        records.sortBy { it.name }
+        return LibraryInventory(records, unreadable)
     }
 
     private fun photoFile(entry: File): File? = PhotoFormat.entries.map { entry.resolve("photo.${it.extension}") }
@@ -192,11 +167,6 @@ internal class PhotoFiles(
     }
 
     private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-    private fun nameOf(resolver: ContentResolver, uri: Uri): String =
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }?.takeIf { it.isNotEmpty() && it.encodeToByteArray().size <= 1024 } ?: "照片"
 
     private companion object {
         // All workspaces in this Android process share the private destination.

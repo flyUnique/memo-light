@@ -5,7 +5,6 @@ pluginManagement {
         gradlePluginPortal()
     }
     plugins {
-        id("com.android.application") version "8.7.2"
         kotlin("android") version "2.1.21"
         kotlin("jvm") version "2.1.21"
         id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"

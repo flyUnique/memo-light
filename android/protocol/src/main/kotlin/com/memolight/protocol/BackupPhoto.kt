@@ -53,20 +53,25 @@ class PreparedPhoto private constructor(
     }
 }
 
-enum class PhotoFailure(internal val wireCode: String) {
+enum class PhotoFailure(private val code: String? = null) {
     INTEGRITY("integrity"),
     UNSUPPORTED("unsupportedFormat"),
     CORRUPT("corruptBackup"),
     SOURCE("sourceUnavailable"),
     STORAGE("storage"),
     LIBRARY("incompatibleLibrary"),
-    REJECTED("rejected");
+    REJECTED("rejected"),
+    // Preparation details remain local. A v3 receiver only knows the sender could not supply an item.
+    STAGING,
+    CHANGED;
+
+    internal val wireCode: String get() = code ?: checkNotNull(SOURCE.code)
 
     internal companion object {
         fun fromReply(reply: Control): PhotoFailure {
             val failure = reply.fields["failure"] as? JsonObject ?: throw ProtocolException()
             val code = (failure["code"] as? JsonPrimitive)?.content ?: throw ProtocolException()
-            return entries.firstOrNull { it.wireCode == code } ?: REJECTED
+            return entries.firstOrNull { it.code == code } ?: REJECTED
         }
     }
 }
@@ -80,6 +85,9 @@ interface BackupLibrary {
 
 enum class PhotoStage { PREPARING, CHECKING, TRANSFERRING, FINALIZING }
 
+/** Classification of a terminal item tally. A missing final batch receipt still takes priority in the UI. */
+enum class BatchOutcome { INCOMPLETE, FAILED, PARTIAL, DUPLICATE, COMPLETED }
+
 data class BatchProgress(
     val total: Int,
     val stored: Int = 0,
@@ -89,6 +97,15 @@ data class BatchProgress(
     val bytes: Long = 0,
     val byteCount: Long = 0,
     val failures: Set<PhotoFailure> = emptySet(),
+    /** Zero-based positions in the sender's selection. Never transmitted to a receiver. */
+    val failedIndices: List<Int> = emptyList(),
 ) {
     val completed: Int get() = stored + skipped + failed
+    val classification: BatchOutcome get() = when {
+        completed < total -> BatchOutcome.INCOMPLETE
+        failed == total -> BatchOutcome.FAILED
+        failed > 0 -> BatchOutcome.PARTIAL
+        skipped == total -> BatchOutcome.DUPLICATE
+        else -> BatchOutcome.COMPLETED
+    }
 }

@@ -27,6 +27,12 @@ class LanConnection internal constructor(
 ) : Closeable {
     constructor() : this(null, null)
 
+    /** Available once the invitation has been accepted. This public hint is not proof of identity. */
+    lateinit var displayId: String
+        private set
+    internal var commitWindow = 1
+        private set
+    private var pairingChannel: PairingChannel = PairingChannel.LAN
     private val joining = AtomicBoolean()
     internal lateinit var wire: Wire
         private set
@@ -47,6 +53,7 @@ class LanConnection internal constructor(
                 )
             }
         }
+        displayId = invitation.displayId
     }
 
     /**
@@ -74,6 +81,7 @@ class LanConnection internal constructor(
                 resources.bridge(transport.inputStream, transport.outputStream, transport.writeSize)
             }
         }
+        displayId = offer.displayId
         return offer.verificationCode(nonce)
     }
 
@@ -85,6 +93,7 @@ class LanConnection internal constructor(
         connect: () -> Socket,
     ) {
         check(joining.compareAndSet(false, true))
+        pairingChannel = channel
         val trust = DeviceTrust(fingerprint)
         try {
             checkExpiry()
@@ -125,22 +134,25 @@ class LanConnection internal constructor(
     /** Blocking. Call after the user confirms pairing. Only then give the wire to a session reader. */
     fun approve() {
         try {
-            wire.send(Control.of("ready", "requiresBatch" to JsonPrimitive(true)))
+            wire.send(Control.of("ready", "requiresBatch" to JsonPrimitive(true), "commitWindow" to JsonPrimitive(MAX_COMMIT_WINDOW)))
             val reply = wire.control(120_000)
             if (reply.name != "ready" || !reply.boolean("requiresBatch")) throw PairingException(PairingFailure.VERSION)
+            commitWindow = reply.negotiatedCommitWindow()
         } catch (error: IOException) {
             close()
-            throw if (error is PairingException) error else PairingException(PairingFailure.NETWORK)
+            throw if (error is PairingException) error else PairingException(pairingChannel.networkFailure)
         }
     }
 
     override fun close() = resources.close()
 
     internal companion object {
-        fun accepted(resources: ConnectionResources, wire: Wire): LanConnection =
+        fun accepted(resources: ConnectionResources, wire: Wire, displayId: String, channel: PairingChannel): LanConnection =
             LanConnection(null, null, resources).apply {
                 joining.set(true)
                 this.wire = wire
+                this.displayId = displayId
+                this.pairingChannel = channel
             }
     }
 
@@ -167,6 +179,12 @@ class LanConnection internal constructor(
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
+}
+
+/** Legacy peers and unknown capabilities always use one v3 commit at a time. */
+internal fun Control.negotiatedCommitWindow(): Int {
+    val value = fields["commitWindow"] as? JsonPrimitive ?: return 1
+    return if (!value.isString && value.content == MAX_COMMIT_WINDOW.toString()) MAX_COMMIT_WINDOW else 1
 }
 
 internal val PairingChannel.networkFailure: PairingFailure

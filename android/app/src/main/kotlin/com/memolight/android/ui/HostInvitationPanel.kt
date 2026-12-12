@@ -91,8 +91,8 @@ internal fun HostChannelPicker(
                 }
             }
             when (channel) {
-                PairingChannel.LAN -> Text("将两台设备接入同一网络，也可以使用本地热点。")
-                PairingChannel.BLUETOOTH -> Text("请在对方设备上查找附近设备。")
+                PairingChannel.LAN -> Text("两台设备需接入同一网络，也可使用本地热点。附近配对通过蓝牙发现，照片通过局域网传输。")
+                PairingChannel.BLUETOOTH -> Text("请在对方设备上查找附近设备。照片通过蓝牙直接传输。")
                 PairingChannel.TAILSCALE -> Text(if (request != null) "本机地址 · ${request.tailnetAddress}"
                     else "尚未配置 Tailscale 地址。请在设置中保存本机地址。")
                 PairingChannel.RELAY -> Text(if (request != null) "中继服务器 · ${request.relayHost} · ${request.relayPort}"

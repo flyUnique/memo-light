@@ -1,5 +1,6 @@
 package com.memolight.protocol
 
+import java.io.IOException
 import java.io.File
 import java.io.OutputStream
 import java.net.InetAddress
@@ -7,6 +8,8 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -16,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 
@@ -68,6 +72,28 @@ class MultiRecipientTest {
             }
         }
 
+    @Test
+    fun unansweredOfferExpiresWithoutSendingAndOnlyNotifiesTheReceiver() = withTestIdentity { context, fingerprint ->
+        runBlocking {
+            withTimeout(10_000) {
+                withPair(context, fingerprint) { client, server ->
+                    val disconnected = CompletableDeferred<Boolean>()
+                    val expired = CompletableDeferred<Boolean>()
+                    BackupSession(server, this, MemoryLibrary(), { awaitCancellation() }, { _, _ -> error("No consent") },
+                        { disconnected.complete(expired.isCompleted) }, { expired.complete(true) }, 100L).use { receiver ->
+                        BackupSession(client, this, MemoryLibrary(), { ReceiveDecision.DECLINE }, { _, _ -> }, {},
+                            { error("No local review") }).use { sender ->
+                            receiver.start()
+                            sender.start()
+                            assertFailsWith<IOException> { sender.send(1, { _, _ -> error("No consent") }) {} }
+                            assertEquals(true, disconnected.await())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun withPair(
         context: SSLContext,
         fingerprint: ByteArray,
@@ -82,6 +108,9 @@ class MultiRecipientTest {
                     val code = requireNotNull(host.invitationCode)
                     withContext(Dispatchers.IO) { client.join(LanInvitation.parse(code), InetSocketAddress(loopback, host.localPort)) }
                     accepting.await().connection.use { server ->
+                        assertEquals(host.displayId, LanInvitation.parse(code).displayId)
+                        assertEquals(host.displayId, server.displayId)
+                        assertEquals(server.displayId, client.displayId)
                         val approving = async(Dispatchers.IO) { server.approve() }
                         withContext(Dispatchers.IO) { client.approve() }
                         approving.await()

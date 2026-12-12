@@ -76,6 +76,8 @@ class LanHostTest {
                         paired.connection.use {
                             assertTrue(Regex("[0-9A-F]{4}(?:-[0-9A-F]{4}){3}").matches(code))
                             assertEquals(code, paired.verificationCode)
+                            assertEquals(offer.displayId, it.displayId)
+                            assertEquals(it.displayId, client.displayId)
                         }
                     }
                 } finally {

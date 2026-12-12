@@ -36,11 +36,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.memolight.android.R
 import com.memolight.android.backup.LibraryPhoto
+import com.memolight.android.backup.LibraryFeedback
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -53,12 +58,27 @@ internal fun LibraryPage(
     photos: List<LibraryPhoto>,
     loading: Boolean,
     loadFailed: Boolean,
-    message: String?,
+    unreadable: Int,
+    feedback: LibraryFeedback?,
+    dismiss: (LibraryFeedback) -> Unit,
     retry: () -> Unit,
     preview: (LibraryPhoto) -> Unit,
     share: (LibraryPhoto) -> Unit,
     export: (LibraryPhoto) -> Unit,
 ) {
+    if (feedback != null) {
+        LaunchedEffect(feedback) {
+            delay(if (feedback.failed) 6000L else 3500L)
+            dismiss(feedback)
+        }
+        Text(
+            "${feedback.message} ${feedback.photo.name}",
+            modifier = Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = if (feedback.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(144.dp),
         modifier = Modifier.fillMaxSize(),
@@ -72,17 +92,19 @@ internal fun LibraryPage(
                     when {
                         loading && photos.isEmpty() -> "正在读取备份库…"
                         loadFailed && photos.isEmpty() -> "无法读取备份库"
+                        unreadable > 0 -> "已显示 ${photos.size} 张，另有 $unreadable 条记录无法读取"
                         photos.isEmpty() -> "还没有备份的照片"
                         else -> "已备份 ${photos.size} 张照片"
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
-                if (!loading && !loadFailed && photos.isEmpty()) Text("收到的照片会在这里显示。")
+                if (!loading && !loadFailed && unreadable == 0 && photos.isEmpty()) Text("收到的照片会在这里显示。")
                 if (loadFailed) {
                     if (photos.isNotEmpty()) Text("无法更新备份库。")
-                    TextButton(onClick = retry) { Text("重试") }
                 }
-                if (message != null) Text(message)
+                if (loadFailed || unreadable > 0) {
+                    TextButton(onClick = retry, enabled = !loading) { Text("重新读取") }
+                }
             }
         }
         items(photos, key = { it.file.path }) { photo ->
@@ -95,6 +117,9 @@ internal fun LibraryPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (feedback?.photo == photo && feedback.failed) {
+                        Text(feedback.message, color = MaterialTheme.colorScheme.error)
+                    }
                     TextButton(onClick = { share(photo) }) { Text("分享照片") }
                     TextButton(onClick = { export(photo) }) { Text("导出照片") }
                 }
