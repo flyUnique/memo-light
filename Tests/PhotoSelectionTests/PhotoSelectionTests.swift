@@ -6,8 +6,12 @@ import XCTest
 final class PhotoSelectionTests: XCTestCase {
     // Run on a simulator with Photos access granted to the app and a plain JPEG or PNG imported.
     func testPickerListsEveryAuthorizedStillIncludingPhotosWithNoSubtype() async throws {
-        try XCTSkipUnless(PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
-                          "Grant Photos access to the app on the test simulator.")
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined, ProcessInfo.processInfo.environment["MEMOLIGHT_REQUEST_PHOTOS"] == "1" {
+            status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        try XCTSkipUnless(status == .authorized,
+                          "Grant full Photos access on the test simulator (PHAuthorizationStatus \(status.rawValue)).")
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let images = PHAsset.fetchAssets(with: .image, options: options)
@@ -25,6 +29,9 @@ final class PhotoSelectionTests: XCTestCase {
         if picker.count > 1 { selection.remove(1) }
         let confirmed = try await IOSPhotoSource.itemIDs(in: picker, at: selection)
         XCTAssertEqual(confirmed.map(\.value), selection.map { selected[$0] })
+        let refreshed = await IOSPhotoSource.refresh(picker, selection: selection)
+        let restored = try await IOSPhotoSource.itemIDs(in: refreshed.assets, at: refreshed.selection)
+        XCTAssertEqual(confirmed, restored)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await IOSPhotoSource.itemIDs(in: picker, at: selection)

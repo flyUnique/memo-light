@@ -18,6 +18,36 @@ struct IOSPhotoSource: PhotoSource {
         return PHAsset.fetchAssets(with: .image, options: options)
     }
 
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func previewAsset(_ item: SourceItemID) async -> PHAsset? {
+        PHAsset.fetchAssets(withLocalIdentifiers: [item.value], options: nil).firstObject
+    }
+
+    /// Reconcile an interrupted picker by identity, since the user can change access or add photos in Settings.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func refresh(_ old: PHFetchResult<PHAsset>, selection: IndexSet) async
+        -> (assets: PHFetchResult<PHAsset>, selection: IndexSet) {
+        let assets = await selectableAssets()
+        return (assets, await remap(selection, from: old, to: assets))
+    }
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func remap(_ selection: IndexSet, from old: PHFetchResult<PHAsset>, to assets: PHFetchResult<PHAsset>) async -> IndexSet {
+        var selected = IndexSet()
+        for index in selection where index < old.count {
+            if Task.isCancelled { break }
+            let newIndex = autoreleasepool { assets.index(of: old.object(at: index)) }
+            if newIndex != NSNotFound { selected.insert(newIndex) }
+        }
+        return selected
+    }
+
     // Materialize only confirmed indexes. PhotoKit can fetch each asset from disk on first access.
     #if compiler(>=6.2)
     @concurrent
