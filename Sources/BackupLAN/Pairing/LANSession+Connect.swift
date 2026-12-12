@@ -34,7 +34,7 @@ extension LANSession {
                 try await wire.send(.nearbyHello(version: LANWire.version, nonce: nonce))
                 try await wire.receiveControl().checkPairingAcceptance()
             }
-            return await make(wire: wire, nearbyCode: verificationCode)
+            return await make(wire: wire, displayID: offer.advertisement.displayID, nearbyCode: verificationCode)
         } catch {
             wire.cancel()
             throw error
@@ -81,7 +81,7 @@ extension LANSession {
                 try await wire.send(.hello(version: version, token: invitation.token))
                 try await wire.receiveControl().checkPairingAcceptance()
             }
-            return await make(wire: wire, tunnel: tunnel)
+            return await make(wire: wire, displayID: invitation.nearbyDisplayID, tunnel: tunnel)
         } catch {
             wire.cancel()
             throw error

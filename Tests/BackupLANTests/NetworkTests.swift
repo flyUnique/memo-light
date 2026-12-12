@@ -49,7 +49,7 @@ struct NetworkTests {
         let receiver = ReceivingLibrary()
         async let approval: Void = session.approve(receiver: receiver, onBatchOffer: { _ in true })
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true) = try await wire.receiveControl() else {
+        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl() else {
             throw LANError.invalidMessage
         }
         try await approval
@@ -413,7 +413,7 @@ struct NetworkTests {
             }
         )
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             Issue.record("Expected the receiver to require batch approval")
             return
         }
@@ -448,7 +448,7 @@ struct NetworkTests {
         try await wire.send(.ready(requiresBatch: true))
 
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
-        guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             Issue.record("Expected readiness only after configuring batch review")
             return
         }
@@ -566,6 +566,79 @@ struct NetworkTests {
         }
     }
 
+    enum CommitCase: CaseIterable, Sendable {
+        case legacy, unknown, two, four, wrongID, rejectedItem, overLimit
+    }
+
+    @Test(arguments: CommitCase.allCases)
+    func commitWindowRequiresApprovalAndKeepsVerifiedPrefix(scenario: CommitCase) async throws {
+        let (wire, sender) = try await connectRawPeer()
+        defer { wire.cancel() }
+        let count = scenario == .four ? 4 : 2
+        let incorrectReply = scenario == .wrongID
+        let serial = scenario == .legacy || scenario == .unknown || scenario == .overLimit
+        async let readiness: Void = sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
+        let ready = switch scenario {
+        case .legacy: #"{"ready":{"requiresBatch":true}}"#
+        case .unknown: #"{"ready":{"requiresBatch":true,"commitWindow":99}}"#
+        default: #"{"ready":{"requiresBatch":true,"commitWindow":4}}"#
+        }
+        try await wire.send(JSONDecoder().decode(LANMessage.self, from: Data(ready.utf8)))
+        _ = try await wire.receiveControl(headerTimeout: .seconds(3))
+        try await readiness
+        async let offer = sender.beginBatch(count: count)
+        guard case .offerBatch(let batch, _) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.batchDecision(id: batch, accepted: true))
+        try #require(try await offer)
+        let items = (0..<count).map {
+            SourceItemID(String(repeating: String($0), count: scenario == .overLimit ? 56 * 1024 + 1 : 56 * 1024))
+        }
+        async let run = BackupRunner().run(items: items, source: SmallPhotos(), receiver: sender)
+        for _ in items {
+            guard case .probe(let id, _) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+                throw LANError.invalidMessage
+            }
+            try await wire.send(.presence(id: id, result: .missing))
+        }
+        var ids: [UUID] = []
+        for item in items {
+            // An old peer acknowledges each file immediately. A capable peer can defer all replies.
+            guard case .commit(let id, _) = try await wire.receiveControl(headerTimeout: .seconds(2)),
+                  case .bytes(let bytes) = try await wire.receive(),
+                  case .endBody(id) = try await wire.receiveControl(headerTimeout: .seconds(2)) else {
+                throw LANError.invalidMessage
+            }
+            #expect(bytes == Data(item.value.utf8))
+            if serial { try await wire.send(.committed(id: id, result: .stored)) }
+            else { ids.append(id) }
+        }
+        for (index, id) in ids.enumerated() {
+            if index == 1 && incorrectReply {
+                try await wire.send(.committed(id: UUID(), result: .stored))
+            } else if index == 0 && scenario == .rejectedItem {
+                try await wire.send(.itemError(id: id, failure: LANItemFailure(BackupError.corruptBackup)))
+            } else {
+                try await wire.send(.committed(id: id, result: .stored))
+            }
+        }
+        let result = await run
+        #expect(result.interrupted == incorrectReply)
+        #expect(result.failedIndices == (scenario == .rejectedItem ? [0] : []))
+        #expect(result.stored == (incorrectReply || scenario == .rejectedItem ? 1 : count))
+        #expect(result.pending == (incorrectReply ? count - 1 : 0))
+        await sender.disconnect()
+    }
+
+    private struct SmallPhotos: PhotoSource {
+        func prepare(_ item: SourceItemID) throws -> PreparedPhoto {
+            let bytes = Data(item.value.utf8)
+            return try PreparedPhoto(displayName: "sample.jpg", byteCount: Int64(bytes.count),
+                                     open: { OutgoingBody(bytes) }, discard: {})
+        }
+    }
+
     private func connectRawPeer() async throws -> (LANWire, LANSession) {
         let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         let endpoint = await host.loopbackEndpoint
@@ -589,7 +662,7 @@ struct NetworkTests {
     ) async throws {
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             throw LANError.invalidMessage
         }
         try await approval

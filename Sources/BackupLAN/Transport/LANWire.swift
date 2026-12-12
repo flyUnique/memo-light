@@ -18,13 +18,15 @@ final class LANWire: Sendable {
     private static let maxControlSize = 16 * 1024
     private static let queue = DispatchQueue(label: "Memolight.LAN", qos: .userInitiated)
     private let connection: NWConnection
+    let webSocket: Bool
 
     enum Frame: Sendable {
         case control(LANMessage)
         case bytes(Data)
     }
 
-    init(_ connection: NWConnection) {
+    init(_ connection: NWConnection, webSocket: Bool = false) {
+        self.webSocket = webSocket
         self.connection = connection
     }
 
@@ -152,10 +154,15 @@ final class LANWire: Sendable {
     }
 
     private func send(packet: Data) async throws {
+        try await sendRaw(webSocket ? Self.webPacket(packet) : packet)
+    }
+
+    func sendRaw(_ packet: Data, final: Bool = false) async throws {
         try await before(Self.timeout) {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    self.connection.send(content: packet, completion: .contentProcessed { error in
+                    self.connection.send(content: packet, contentContext: final ? .finalMessage : .defaultMessage,
+                                         completion: .contentProcessed { error in
                         if error != nil {
                             continuation.resume(throwing: BackupError.disconnected)
                         } else {
@@ -171,9 +178,17 @@ final class LANWire: Sendable {
 
     func receive(headerTimeout: Duration? = nil) async throws -> Frame {
         let header: Data
-        if let headerTimeout {
+        let webMessage: Data?
+        if webSocket {
+            let bytes = try await receiveWebMessage(headerTimeout: headerTimeout)
+            guard bytes.count > 5 else { throw LANError.invalidMessage }
+            header = bytes.prefix(5)
+            webMessage = bytes
+        } else if let headerTimeout {
+            webMessage = nil
             header = try await before(headerTimeout) { try await self.readExactly(5) }
         } else {
+            webMessage = nil
             // A session may sit idle between user tasks, but a partial header must finish promptly.
             let first = try await readExactly(1)
             let length = try await before(Self.timeout) { try await self.readExactly(4) }
@@ -188,7 +203,13 @@ final class LANWire: Sendable {
         default: throw LANError.invalidMessage
         }
         guard length > 0, length <= limit else { throw LANError.invalidMessage }
-        let payload = try await before(Self.timeout) { try await self.readExactly(length) }
+        let payload: Data
+        if let webMessage {
+            guard webMessage.count == 5 + length else { throw LANError.invalidMessage }
+            payload = webMessage.dropFirst(5)
+        } else {
+            payload = try await before(Self.timeout) { try await self.readExactly(length) }
+        }
         guard kind == 1 else { return .bytes(payload) }
         guard let message = try? JSONDecoder().decode(LANMessage.self, from: payload) else {
             throw LANError.invalidMessage
@@ -203,11 +224,15 @@ final class LANWire: Sendable {
         return message
     }
 
-    private func readExactly(_ length: Int) async throws -> Data {
+    func readExactly(_ length: Int) async throws -> Data {
+        try await readNetwork(minimum: length, maximum: length)
+    }
+
+    func readNetwork(minimum: Int, maximum: Int) async throws -> Data {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
-                    guard error == nil, let data, data.count == length else {
+                connection.receive(minimumIncompleteLength: minimum, maximumLength: maximum) { data, _, _, error in
+                    guard error == nil, let data, data.count >= minimum else {
                         continuation.resume(throwing: BackupError.disconnected)
                         return
                     }

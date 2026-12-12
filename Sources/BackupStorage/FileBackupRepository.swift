@@ -2,6 +2,7 @@ import BackupCore
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 /// File identity and change time, used only to invalidate in-memory display data.
 public struct BackupFileRevision: Hashable, Sendable {
@@ -59,13 +60,17 @@ public struct BackupInventory: Sendable {
 public actor FileBackupRepository: BackupReceiver {
     public nonisolated let root: URL
     private let layout: BackupLibraryLayout
-    private let inventory = InventoryReader()
+    private let inventory: InventoryReader
+
+    /// Changes only for newly published originals in this process. External edits require an explicit list.
+    public nonisolated var inventoryRevision: UInt64 { inventory.revision }
 
     /// Opens or creates a version-one backup library within the caller's authorized folder.
     public init(root: URL) throws {
         self.root = root
         self.layout = try BackupLibraryLayout(root: root)
         try layout.prepare()
+        inventory = InventoryReader.shared(for: layout.identity)
     }
 
     /// Verifies the committed original before reporting it as already backed up.
@@ -116,6 +121,7 @@ public actor FileBackupRepository: BackupReceiver {
         try Task.checkCancellation()
 
         if try layout.publish(stage.directory, to: layout.directory(for: photo.digest)) {
+            inventory.didPublish()
             return .stored
         }
         guard try await probe(photo) == .alreadyPresent else { throw BackupError.corruptBackup }
@@ -124,7 +130,12 @@ public actor FileBackupRepository: BackupReceiver {
 
     /// Lists published photos and counts records that cannot be read.
     public nonisolated func list() async throws -> BackupInventory {
-        try await inventory.read(layout)
+        try await inventory.read(layout, reusing: nil)
+    }
+
+    /// Shares a completed scan only for the requested in-process revision. Never used for deduplication.
+    public nonisolated func list(reusing revision: UInt64) async throws -> BackupInventory {
+        try await inventory.read(layout, reusing: revision)
     }
 
     private func writeValidated(_ photo: PhotoDescriptor, body: any PhotoBody, to destination: URL) async throws {
@@ -149,12 +160,36 @@ public actor FileBackupRepository: BackupReceiver {
 
 // Scanning a large library must not occupy the actor that acknowledges incoming transfers.
 private actor InventoryReader {
-    private var previous: [String: BackupRecord] = [:]
+    private struct WeakReader: Sendable {
+        weak var reader: InventoryReader?
+    }
 
-    func read(_ layout: BackupLibraryLayout) throws -> BackupInventory {
+    private static let readers = OSAllocatedUnfairLock(initialState: [BackupLibraryLayout.Identity: WeakReader]())
+
+    static func shared(for id: BackupLibraryLayout.Identity) -> InventoryReader {
+        readers.withLock { readers in
+            if let existing = readers[id]?.reader { return existing }
+            readers = readers.filter { $0.value.reader != nil }
+            let reader = InventoryReader()
+            readers[id] = WeakReader(reader: reader)
+            return reader
+        }
+    }
+
+    private let generation = OSAllocatedUnfairLock(initialState: UInt64(0))
+    nonisolated var revision: UInt64 { generation.withLock { $0 } }
+    nonisolated func didPublish() { generation.withLock { $0 &+= 1 } }
+
+    private var previous: [String: BackupRecord] = [:]
+    private var last: (revision: UInt64, inventory: BackupInventory)?
+
+    func read(_ layout: BackupLibraryLayout, reusing requested: UInt64?) throws -> BackupInventory {
         try Task.checkCancellation()
         let rootFD = try layout.openRoot()
         defer { close(rootFD) }
+        let start = revision
+        if requested == start, let last, last.revision == start { return last.inventory }
+        last = nil
         var current: [String: BackupRecord] = [:]
         var unreadable = 0
         for name in try layout.entryNames() {
@@ -174,6 +209,8 @@ private actor InventoryReader {
         }
         try Task.checkCancellation()
         previous = current
-        return BackupInventory(records: records, unreadableCount: unreadable)
+        let result = BackupInventory(records: records, unreadableCount: unreadable)
+        last = (start, result)
+        return result
     }
 }

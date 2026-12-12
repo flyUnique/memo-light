@@ -4,11 +4,14 @@ import Network
 
 public actor LANHost {
     public nonisolated let invitation: LANInvitation
+    /// One-use HTTPS link. Share only with the intended browser and never log its fragment.
+    public nonisolated let webURL: URL?
     private let listener: PairingListener
     private let port: UInt16
     private let supportsNearby: Bool
 
-    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16, supportsNearby: Bool) {
+    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16, supportsNearby: Bool, webURL: URL? = nil) {
+        self.webURL = webURL
         self.invitation = invitation
         self.listener = listener
         self.port = port
@@ -55,6 +58,29 @@ public actor LANHost {
                 #endif
                 throw LANError.tailscaleUnavailable
             }
+            throw error
+        }
+    }
+
+    /// Serves the bundled browser client to one peer on a directly connected private IPv4 network.
+    /// Use accept/cancel as for a native invitation. The listener closes on pairing or expiry.
+    public static func startWeb() async throws -> LANHost {
+        try await startWeb(identity: TLSIdentity.installation(), network: WebNetwork.local())
+    }
+
+    static func startWeb(identity: TLSIdentity, network: WebNetwork) async throws -> LANHost {
+        let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
+        let parameters = try LANWire.serverParameters(identity: identity.identity)
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(network.address), port: .any)
+        let socket = try NWListener(using: parameters)
+        let web = try WebTransfer(network: network)
+        let listener = PairingListener(invitation: invitation, listener: socket, web: web)
+        do {
+            let port = try await listener.listen(advertise: false)
+            return LANHost(invitation: invitation, listener: listener, port: port, supportsNearby: false,
+                           webURL: try web.url(for: invitation, port: port))
+        } catch {
+            await listener.cancel()
             throw error
         }
     }

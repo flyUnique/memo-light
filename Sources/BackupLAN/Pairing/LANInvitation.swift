@@ -9,6 +9,8 @@ public struct LANInvitation: Equatable, Sendable {
     let id: UUID
     let token: Data
     let fingerprint: Data
+    /// SHA-256 of the host certificate, for comparison with the browser's certificate details.
+    public var fingerprintHex: String { fingerprint.map { String(format: "%02x", $0) }.joined() }
     public let expiresAt: Date
     public var nearbyDisplayID: String { NearbyOffer.shortID(for: id) }
 

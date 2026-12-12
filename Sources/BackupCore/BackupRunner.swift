@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 public struct BackupRunner: Sendable {
     private static let preparationBudget: Int64 = 8 * 1024 * 1024
@@ -12,6 +13,29 @@ public struct BackupRunner: Sendable {
 
     public init() {}
 
+    /// Retain alongside the original selection across attempts. Contains no file handles or snapshots.
+    public final class SelectionIdentity: Sendable {
+        private let descriptors = OSAllocatedUnfairLock(initialState: [Int: PhotoDescriptor]())
+
+        public init() {}
+
+        /// Unread entries have no bytes to compare when the user retries a declined offer.
+        public var preparedCount: Int { descriptors.withLock { $0.count } }
+
+        fileprivate func confirm(_ photo: PhotoDescriptor, at index: Int) throws {
+            try Task.checkCancellation()
+            try descriptors.withLock { known in
+                if let original = known[index] {
+                    guard photo.digest == original.digest, photo.byteCount == original.byteCount else {
+                        throw BackupError.rejected("原件已变化，请重新选择照片。")
+                    }
+                } else {
+                    known[index] = photo
+                }
+            }
+        }
+    }
+
     /// Shares a snapshot while at least one recipient is preparing or reading it.
     /// Later recipients can prepare the original again. The owner closes the selection when the batch ends.
     public actor SharedSelection {
@@ -23,10 +47,11 @@ public struct BackupRunner: Sendable {
         private let source: any PhotoSource
         private var recipients: Set<UUID>
         private var photos: [Int: CachedPhoto] = [:]
-        private var descriptors: [Int: PhotoDescriptor] = [:]
+        private let identity: SelectionIdentity
 
         /// Recipient identifiers remain stable until their send attempt completes or is withdrawn.
-        public init(source: any PhotoSource, recipients: Set<UUID>) {
+        public init(source: any PhotoSource, recipients: Set<UUID>, identity: SelectionIdentity = SelectionIdentity()) {
+            self.identity = identity
             self.source = source
             self.recipients = recipients
         }
@@ -42,10 +67,9 @@ public struct BackupRunner: Sendable {
                 photos[index] = previous
                 preparation = previous.preparation
             } else {
-                preparation = Task { [source, weak self] in
+                preparation = Task { [source, identity] in
                     let ready = try await BackupRunner().prepare(item, from: source, onPhotoProgress: onPhotoProgress)
-                    guard let self else { throw CancellationError() }
-                    try await self.confirmIdentity(ready.descriptor, at: index)
+                    try identity.confirm(ready.descriptor, at: index)
                     return ready
                 }
                 photos[index] = CachedPhoto(preparation: preparation, readers: [recipient])
@@ -56,17 +80,6 @@ public struct BackupRunner: Sendable {
                 return ready
             } onCancel: {
                 Task { await self.finished(index, recipient: recipient) }
-            }
-        }
-
-        private func confirmIdentity(_ descriptor: PhotoDescriptor, at index: Int) throws {
-            try Task.checkCancellation()
-            if let original = descriptors[index] {
-                guard descriptor.digest == original.digest, descriptor.byteCount == original.byteCount else {
-                    throw BackupError.sourceUnavailable
-                }
-            } else {
-                descriptors[index] = descriptor
             }
         }
 
@@ -91,7 +104,6 @@ public struct BackupRunner: Sendable {
             recipients.removeAll()
             for photo in photos.values { photo.preparation.cancel() }
             photos.removeAll()
-            descriptors.removeAll()
         }
     }
 
@@ -157,7 +169,7 @@ public struct BackupRunner: Sendable {
                 let result = try await backup(photo, to: receiver, presence: nil, onPhotoProgress: onPhotoProgress)
                 record(result, in: &progress)
             } catch {
-                record(error, in: &progress)
+                record(error, at: index, in: &progress)
             }
             await onItemFinished(index)
             await onProgress(progress)
@@ -205,7 +217,7 @@ public struct BackupRunner: Sendable {
                     case .success(.alreadyPresent):
                         progress.skipped += 1
                     case .failure(let error):
-                        progress.recordFailure(error.errorDescription ?? "无法备份此照片，请重试。")
+                        progress.recordFailure(error.errorDescription ?? "无法备份此照片，请重试。", at: index)
                     case .success(.missing), nil:
                         continue
                     }
@@ -218,18 +230,38 @@ public struct BackupRunner: Sendable {
                     break
                 }
 
+                // Mixed groups and repeated digests still require the per-photo checks below.
+                if let commits = await commitGroupIfSupported(group, results: lookups.results,
+                                                               receiver: receiver, onPhotoProgress: onPhotoProgress) {
+                    for (position, reply) in commits.enumerated() {
+                        let index = group[position].index
+                        switch reply {
+                        case .success(let result): record(result, in: &progress)
+                        case .failure(let error):
+                            progress.recordFailure(error.errorDescription ?? "无法备份此照片，请重试。", at: index)
+                        }
+                        group[position].result = nil
+                        await onItemFinished(index)
+                        await onProgress(progress)
+                    }
+                    if commits.count != group.count {
+                        progress.interrupted = true
+                        break
+                    }
+                }
+
                 for position in group.indices {
+                    guard let prepared = group[position].result else { continue }
                     let index = group[position].index
                     do {
                         try Task.checkCancellation()
-                        guard let prepared = group[position].result else { continue }
                         let photo = try prepared.get()
                         let presence: PhotoPresence? = lookups.results[index] == nil ? nil : .missing
                         let result = try await backup(photo, to: receiver, presence: presence,
                                                       onPhotoProgress: onPhotoProgress)
                         record(result, in: &progress)
                     } catch {
-                        record(error, in: &progress)
+                        record(error, at: index, in: &progress)
                     }
                     group[position].result = nil
                     await onItemFinished(index)
@@ -278,6 +310,33 @@ public struct BackupRunner: Sendable {
         return group
     }
 
+    private func commitGroupIfSupported(
+        _ group: [PreparedItem], results: [Int: Result<PhotoPresence, BackupError>],
+        receiver: any BatchedPhotoProbeReceiver, onPhotoProgress: PhotoProgressObserver?
+    ) async -> [Result<PhotoCommit, BackupError>]? {
+        guard group.count > 1, let receiver = receiver as? any GroupedPhotoReceiver,
+              group.allSatisfy({ item in
+                  guard case .success(.missing) = results[item.index], case .success(let ready)? = item.result else { return false }
+                  return ready.descriptor.byteCount <= smallPhotoLimit
+              }), await receiver.commitWindow >= group.count else { return nil }
+
+        var uploads: [PhotoUpload] = []
+        do {
+            for item in group {
+                try Task.checkCancellation()
+                guard let ready = try item.result?.get() else { throw BackupError.sourceUnavailable }
+                uploads.append(PhotoUpload(descriptor: ready.descriptor, body: try ready.snapshot.open()))
+            }
+        } catch {
+            for upload in uploads { await upload.body.close() }
+            // No frames have been sent. Retry individually to isolate an unavailable original.
+            return nil
+        }
+        let replies = await receiver.commitTogether(uploads, onPhotoProgress: onPhotoProgress)
+        for upload in uploads { await upload.body.close() }
+        return replies
+    }
+
     private func probeGroup(
         _ group: [PreparedItem], receiver: any BatchedPhotoProbeReceiver
     ) async throws -> (results: [Int: Result<PhotoPresence, BackupError>], interrupted: Bool) {
@@ -306,12 +365,12 @@ public struct BackupRunner: Sendable {
         }
     }
 
-    private func record(_ error: any Error, in progress: inout BackupProgress) {
+    private func record(_ error: any Error, at index: Int, in progress: inout BackupProgress) {
         if Task.isCancelled || error is CancellationError || (error as? BackupError) == .disconnected {
             progress.interrupted = true
         } else {
             let message = (error as? BackupError)?.errorDescription ?? "无法备份此照片，请重试。"
-            progress.recordFailure(message)
+            progress.recordFailure(message, at: index)
         }
     }
 

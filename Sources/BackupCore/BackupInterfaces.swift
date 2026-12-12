@@ -46,6 +46,22 @@ package protocol BatchedPhotoProbeReceiver: BackupReceiver {
     func probeTogether(_ photos: [PhotoDescriptor]) async throws -> PhotoProbeResults
 }
 
+// Keep the negotiated window within a single probe group (at most 224 KiB of small originals).
+package let smallPhotoLimit: Int64 = 56 * 1024
+
+package struct PhotoUpload: Sendable {
+    package let descriptor: PhotoDescriptor
+    package let body: any PhotoBody
+}
+
+package protocol GroupedPhotoReceiver: BatchedPhotoProbeReceiver {
+    /// A peer without an advertised window continues to use the serial commit path.
+    var commitWindow: Int { get async }
+    /// Return only a verified prefix on interruption. The caller owns and closes the readers.
+    func commitTogether(_ uploads: [PhotoUpload], onPhotoProgress: PhotoProgressObserver?) async
+        -> [Result<PhotoCommit, BackupError>]
+}
+
 /// An item identifier meaningful only to the source that provided it.
 public struct SourceItemID: Hashable, Sendable {
     public let value: String

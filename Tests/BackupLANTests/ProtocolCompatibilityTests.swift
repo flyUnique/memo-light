@@ -68,6 +68,7 @@ struct ProtocolCompatibilityTests {
             (.accepted(version: 3), #"{"accepted":{"version":3}}"#),
             (.batchBusy(id: id), #"{"batchBusy":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF"}}"#),
             (.ready(requiresBatch: true), #"{"ready":{"requiresBatch":true}}"#),
+            (.ready(requiresBatch: true, commitWindow: 4), #"{"ready":{"commitWindow":4,"requiresBatch":true}}"#),
             (.offerBatch(id: id, total: 3), #"{"offerBatch":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","total":3}}"#),
             (.commit(id: id, photo: photo), #"{"commit":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","photo":{"byteCount":4,"digest":"\#(digest)","displayName":"fixture.png"}}}"#)
         ]

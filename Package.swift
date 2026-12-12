@@ -20,7 +20,7 @@ let package = Package(
         .target(name: "BackupLAN", dependencies: [
             "BackupCore",
             .product(name: "X509", package: "swift-certificates")
-        ]),
+        ], resources: [.copy("Web/index.html")]),
         .target(
             name: "BackupAppModel", dependencies: ["BackupCore", "BackupLAN", "BackupStorage"], path: "Apps/Backup"
         ),

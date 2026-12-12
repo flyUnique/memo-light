@@ -6,6 +6,13 @@ struct BackupLibraryLayout: Sendable {
     let root: URL
     private let device: dev_t
     private let inode: ino_t
+    // A mount or folder replacement at the same path must never reuse an old inventory.
+    struct Identity: Hashable, Sendable {
+        let path: String
+        let device: dev_t
+        let inode: ino_t
+    }
+    var identity: Identity { Identity(path: root.standardizedFileURL.path, device: device, inode: inode) }
     private let cacheableVolume: Bool
     private static let stagingPrefix = ".pending-"
     private static let metadataLimit = 16 * 1024

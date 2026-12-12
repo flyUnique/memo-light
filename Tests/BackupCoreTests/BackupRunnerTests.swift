@@ -29,6 +29,24 @@ struct BackupRunnerTests {
     }
 
     @Test
+    func liveCountsDeferFailureDetailsUntilTheResultIsFinal() async throws {
+        let log = ProgressLog()
+        let result = await BackupRunner().run(
+            items: [SourceItemID("first"), SourceItemID("second")], source: MemorySource(),
+            receiver: TestReceiver { _ in throw BackupError.sourceUnavailable }
+        ) { update in
+            await log.append(update.displaySnapshot)
+        }
+        let updates = await log.values
+        try #require(updates.count == 3)
+        #expect(updates[1].completed == 1 && updates[1].pending == 1)
+        #expect(updates[1].failureMessages.count == 1)
+        #expect(updates[1].failedIndices.isEmpty)
+        #expect(updates[2].failedIndices == [0, 1])
+        #expect(updates[2] == result)
+    }
+
+    @Test
     func unexpectedFailureIsSanitizedAndReportedOnce() async {
         let source = MemorySource()
         let progress = ProgressLog()
@@ -83,6 +101,7 @@ struct BackupRunnerTests {
         #expect(result.stored == 1)
         #expect(result.skipped == 2)
         #expect(result.failures == [BackupError.unsupportedFormat.errorDescription])
+        #expect(result.failedIndices == [3])
         #expect(result.pending == 0)
         #expect(!result.interrupted)
         let updates = await progress.values

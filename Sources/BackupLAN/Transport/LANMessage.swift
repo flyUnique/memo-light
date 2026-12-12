@@ -8,7 +8,7 @@ enum LANMessage: Codable, Sendable {
     case incompatibleVersion
     case rejectedInvitation
     case expiredInvitation
-    case ready(requiresBatch: Bool)
+    case ready(requiresBatch: Bool, commitWindow: Int? = nil)
     case offerBatch(id: UUID, total: Int)
     case batchBusy(id: UUID)
     case batchDecision(id: UUID, accepted: Bool)
@@ -43,6 +43,11 @@ struct LANItemFailure: Codable, Sendable {
         case nil where error is CocoaError || error is POSIXError: code = .storage
         default: code = .rejected
         }
+    }
+
+    func receiverError(webSocket: Bool) -> BackupError {
+        guard webSocket, code == .storage else { return error }
+        return .storage("网页暂存空间不足。请先下载照片并清空暂存，再重试这一批。批次过大时，请分批发送或改用客户端。")
     }
 
     var error: BackupError {

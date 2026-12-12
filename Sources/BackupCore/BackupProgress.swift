@@ -16,17 +16,33 @@ public struct BackupProgress: Equatable, Sendable {
     public let total: Int
     public internal(set) var stored = 0
     public internal(set) var skipped = 0
+    /// Includes failures whose per-item details are deferred until the batch ends.
+    public private(set) var failed = 0
     public private(set) var failures: [String] = []
+    /// Zero-based positions in the local selection. No identifiers are sent over the wire.
+    public private(set) var failedIndices: [Int] = []
     /// Distinct reasons for display, shared by snapshots until a new reason appears.
     public private(set) var failureMessages: Set<String> = []
     public internal(set) var interrupted = false
 
     public var pending: Int { total - completed }
-    public var completed: Int { stored + skipped + failures.count }
+    public var completed: Int { stored + skipped + failed }
 
     public init(total: Int) { self.total = total }
 
-    mutating func recordFailure(_ message: String) {
+    /// Keep counters and distinct messages live without retaining the runner's growing arrays.
+    /// A completed or interrupted update includes all item details.
+    public var displaySnapshot: Self {
+        guard failed > 0, pending > 0, !interrupted else { return self }
+        var summary = self
+        summary.failures = []
+        summary.failedIndices = []
+        return summary
+    }
+
+    mutating func recordFailure(_ message: String, at index: Int) {
+        failed += 1
+        failedIndices.append(index)
         failures.append(message)
         if !failureMessages.contains(message) { failureMessages.insert(message) }
     }

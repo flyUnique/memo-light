@@ -1,8 +1,9 @@
 import BackupCore
 import Foundation
 
-public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
-    private typealias PeerApproval = (requiresBatch: Bool, firstMessage: Task<LANMessage, any Error>)
+public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
+    package private(set) var commitWindow = 1
+    private typealias PeerApproval = (requiresBatch: Bool, commitWindow: Int, firstMessage: Task<LANMessage, any Error>)
 
     private enum Batch {
         case idle
@@ -23,6 +24,9 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         let kind: Request
         let response: (stream: AsyncStream<LANMessage>, continuation: AsyncStream<LANMessage>.Continuation)
         var delivered = 0
+        var bodiesSent = 0
+        var sourceFailures: [UUID: BackupError] = [:]
+        var commitReplies: [Result<PhotoCommit, BackupError>] = []
         var probeReplies: [Result<PhotoPresence, BackupError>] = []
 
         init(kind: Request, count: Int) {
@@ -32,6 +36,10 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         }
     }
 
+    /// The public invitation prefix shown in device lists is valid for one connection only.
+    public nonisolated let displayID: String
+    public private(set) var reviewDeadline: ContinuousClock.Instant?
+    public private(set) var reviewExpired = false
     public nonisolated let nearbyVerificationCode: String?
     private let wire: LANWire
     private let tunnel: RelayTunnel?
@@ -47,7 +55,8 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
     private var pendingRequest: PendingRequest?
     private var disconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    private init(wire: LANWire, tunnel: RelayTunnel?, nearbyCode: String?) {
+    private init(wire: LANWire, displayID: String, tunnel: RelayTunnel?, nearbyCode: String?) {
+        self.displayID = displayID
         nearbyVerificationCode = nearbyCode
         self.tunnel = tunnel
         self.wire = wire
@@ -61,8 +70,8 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         reviewTask?.cancel()
     }
 
-    static func make(wire: LANWire, tunnel: RelayTunnel? = nil, nearbyCode: String? = nil) async -> LANSession {
-        let session = LANSession(wire: wire, tunnel: tunnel, nearbyCode: nearbyCode)
+    static func make(wire: LANWire, displayID: String, tunnel: RelayTunnel? = nil, nearbyCode: String? = nil) async -> LANSession {
+        let session = LANSession(wire: wire, displayID: displayID, tunnel: tunnel, nearbyCode: nearbyCode)
         await session.readApproval()
         return session
     }
@@ -70,11 +79,11 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
     private func readApproval() {
         approvalReader = Task { [weak self, wire] in
             do {
-                let requiresBatch = try await before(.seconds(120)) {
-                    guard case .ready(let requiresBatch) = try await wire.receiveControl() else {
+                let (requiresBatch, window) = try await before(.seconds(120)) {
+                    guard case .ready(let requiresBatch, let window) = try await wire.receiveControl() else {
                         throw LANError.invalidMessage
                     }
-                    return requiresBatch
+                    return (requiresBatch, window == photoProbeGroupLimit ? photoProbeGroupLimit : 1)
                 }
                 // Keep a read active until the local endpoint is ready.
                 // The first request or reply is handed to the active session after approval.
@@ -86,7 +95,7 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
                         throw error
                     }
                 }
-                return (requiresBatch, firstMessage)
+                return (requiresBatch, window, firstMessage)
             } catch {
                 await self?.disconnect()
                 throw error
@@ -134,7 +143,7 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         approving = true
         do {
             let approval = try await withTaskCancellationHandler {
-                try await wire.send(.ready(requiresBatch: true))
+                try await wire.send(.ready(requiresBatch: true, commitWindow: photoProbeGroupLimit))
                 let approval = try await approvalReader.value
                 try Task.checkCancellation()
                 return approval
@@ -143,6 +152,7 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
             }
             guard !disconnected else { throw BackupError.disconnected }
             guard approval.requiresBatch else { throw LANError.batchApprovalRequired }
+            commitWindow = approval.commitWindow
             self.approvalReader = nil
             active = true
             let firstMessage = approval.firstMessage
@@ -165,6 +175,7 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
     public func disconnect() {
         guard !disconnected else { return }
         disconnected = true
+        reviewDeadline = nil
         tunnel?.cancel()
         wire.cancel()
         approvalReader?.cancel()
@@ -207,8 +218,9 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
             reviewTask = Task { [weak self, finishedUpdate] in
                 await finishedUpdate?.value
                 guard !Task.isCancelled else { return }
+                guard let until = await self?.beginReview(id: id) else { return }
                 let deadline = Task { [weak self] in
-                    try await Task.sleep(for: LANWire.batchReviewTimeout)
+                    try await Task.sleep(until: until, clock: .continuous)
                     await self?.expireReview(id: id)
                 }
                 let decision = await receiving.onBatchOffer(total)
@@ -247,12 +259,26 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         }
     }
 
+    private func beginReview(id: UUID) -> ContinuousClock.Instant? {
+        guard !disconnected, case .reviewing(id) = batch else { return nil }
+        let until = ContinuousClock.now.advanced(by: LANWire.batchReviewTimeout)
+        reviewDeadline = until
+        return until
+    }
+
     private func expireReview(id: UUID) {
-        if case .reviewing(id) = batch { disconnect() }
+        guard !disconnected, case .reviewing(id) = batch else { return }
+        reviewExpired = true
+        disconnect()
     }
 
     private func answerOffer(id: UUID, total: Int, decision: LANBatchDecision, receiving: LANReceivingSession) async throws {
         guard !disconnected, case .reviewing(id) = batch else { return }
+        guard let reviewDeadline, ContinuousClock.now < reviewDeadline else {
+            expireReview(id: id)
+            return
+        }
+        self.reviewDeadline = nil
         switch decision {
         case .accept:
             let update = LANBatchUpdate(total: total)
@@ -280,6 +306,9 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
             throw LANError.invalidMessage
         }
         let id: UUID
+        if case .commit = pending.kind {
+            guard pending.delivered < pending.bodiesSent else { throw LANError.invalidMessage }
+        }
         switch (message, pending.kind, batch) {
         case (.batchDecision(let reply, let accepted), .offer(let count), .offering):
             id = reply
@@ -302,8 +331,18 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
         if case .probe = pending.kind {
             switch message {
             case .presence(_, let result): pending.probeReplies.append(.success(result))
-            case .itemError(_, let failure): pending.probeReplies.append(.failure(failure.error))
+            case .itemError(_, let failure): pending.probeReplies.append(.failure(failure.receiverError(webSocket: wire.webSocket)))
             default: break
+            }
+        }
+        if case .commit = pending.kind {
+            switch message {
+            case .committed(_, let result):
+                guard pending.sourceFailures[id] == nil else { throw LANError.invalidMessage }
+                pending.commitReplies.append(.success(result))
+            case .itemError(_, let failure):
+                pending.commitReplies.append(.failure(pending.sourceFailures[id] ?? failure.receiverError(webSocket: wire.webSocket)))
+            default: throw LANError.invalidMessage
             }
         }
         pendingRequest = pending
@@ -351,7 +390,7 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
             try await wire.send(.probe(id: id, photo: photo))
             switch try await reply() {
             case .presence(let reply, let result) where reply == id: return result
-            case .itemError(let reply, let failure) where reply == id: throw failure.error
+            case .itemError(let reply, let failure) where reply == id: throw failure.receiverError(webSocket: wire.webSocket)
             default: throw LANError.invalidMessage
             }
         }
@@ -383,22 +422,47 @@ public actor LANSession: BackupReceiver, BatchedPhotoProbeReceiver {
     ) async throws -> PhotoCommit {
         guard photo.isValid else { throw BackupError.invalidDescriptor }
         return try await request(.commit) { id in
-            try await wire.send(.commit(id: id, photo: photo))
-            await onPhotoProgress?(.transferring(bytes: 0, totalBytes: photo.byteCount))
-            if let sourceFailure = try await sendBody(body, length: photo.byteCount, onPhotoProgress: onPhotoProgress) {
-                try await wire.send(.abortBody(id: id))
-                guard case .itemError(let reply, _) = try await reply(), reply == id else {
-                    throw LANError.invalidMessage
+            try await sendPhoto(photo, body: body, id: id, onPhotoProgress: onPhotoProgress)
+            _ = try await reply()
+            guard let outcome = pendingRequest?.commitReplies.first else { throw LANError.invalidMessage }
+            return try outcome.get()
+        }
+    }
+
+    package func commitTogether(_ uploads: [PhotoUpload], onPhotoProgress: PhotoProgressObserver?) async
+        -> [Result<PhotoCommit, BackupError>] {
+        guard uploads.count > 1, uploads.count <= commitWindow,
+              uploads.allSatisfy({ $0.descriptor.isValid && $0.descriptor.byteCount <= smallPhotoLimit }) else { return [] }
+        var verified: [Result<PhotoCommit, BackupError>] = []
+        do {
+            try await request(.commit, count: uploads.count) { pending in
+                defer { verified = pendingRequest?.commitReplies ?? [] }
+                for (id, upload) in zip(pending.ids, uploads) {
+                    try Task.checkCancellation()
+                    try await sendPhoto(upload.descriptor, body: upload.body, id: id, onPhotoProgress: onPhotoProgress)
                 }
-                throw sourceFailure
+                for _ in uploads { _ = try await reply() }
             }
+        } catch {
+            // The reader may have validated receipts before the next write or wait failed.
+            disconnect()
+        }
+        return verified
+    }
+
+    private func sendPhoto(
+        _ photo: PhotoDescriptor, body: any PhotoBody, id: UUID, onPhotoProgress: PhotoProgressObserver?
+    ) async throws {
+        try await wire.send(.commit(id: id, photo: photo))
+        await onPhotoProgress?(.transferring(bytes: 0, totalBytes: photo.byteCount))
+        let failure = try await sendBody(body, length: photo.byteCount, onPhotoProgress: onPhotoProgress)
+        pendingRequest?.bodiesSent += 1
+        if let failure {
+            pendingRequest?.sourceFailures[id] = failure
+            try await wire.send(.abortBody(id: id))
+        } else {
             try await wire.send(.endBody(id: id))
             await onPhotoProgress?(.finalizing(totalBytes: photo.byteCount))
-            switch try await reply() {
-            case .committed(let reply, let result) where reply == id: return result
-            case .itemError(let reply, let failure) where reply == id: throw failure.error
-            default: throw LANError.invalidMessage
-            }
         }
     }
 

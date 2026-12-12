@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>光影拾记 · 网页传输</title>
+<style>
+:root {
+    color-scheme: light dark;
+    --base: #f4f5f9; --card: #fff; --text: #1e2033; --muted: #595c72; --line: #dedfea;
+    --accent: #5749c5; --tint: #eeebfb; --good: #207459; --warn: #a44425;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --base: #151622; --card: #212232; --text: #f2f1fa; --muted: #b6b5c9; --line: #404155;
+        --accent: #c2bbff; --tint: #38345d; --good: #81d6b2; --warn: #f2ad8f;
+    }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+    margin: auto; max-width: 44rem; padding: clamp(14px, 4vw, 28px); background: var(--base);
+    color: var(--text); font: 1rem/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+header, .line, .actions, .file, .brand { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem }
+header, .line, .file { justify-content: space-between }
+header { margin: .5rem 0 1.5rem }
+.brand { font-size: 1.18rem; font-weight: 700; gap: .55rem }
+#state { font-size: .875rem; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: .5rem }
+#state::before { content: ""; display: block; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor }
+#state.paired { color: var(--good) }
+.card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 1.25rem;
+    padding: clamp(16px, 4.5vw, 28px); margin-block: 1rem; box-shadow: 0 6px 24px #1a183406;
+}
+#pairing { padding: 0; overflow: hidden }
+.content { padding: clamp(16px, 4.5vw, 28px) }
+.hero { background: #29225d; color: white; display: grid; align-items: center }
+.hero > * { grid-area: 1/1 }
+.hero svg { width: 100%; height: 100%; min-height: 10.25rem; max-height: 13rem; align-self: end }
+.hero .content { z-index: 1; max-width: 66%; text-shadow: 0 2px 8px #140f3b66 }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(1.55rem, 5vw, 2rem); line-height: 1.35; margin: .4rem 0 }
+h2 { font-size: 1.14rem; line-height: 1.4 }
+p, details, small { color: var(--muted); font-size: .925rem }
+p, details { margin-top: .5rem }
+.hero p { color: #f0efff; margin: 0; font-weight: 550 }
+summary { cursor: pointer; color: var(--accent); padding: .55rem 0 }
+code { display: block; padding: .75rem; background: var(--base); border-radius: .65rem; user-select: all }
+button, a {
+    font: inherit; font-weight: 600; border: 0; color: var(--accent); border-radius: .8rem;
+    background: var(--tint); text-decoration: none; min-height: 2.8rem; cursor: pointer;
+    padding: .6rem 1rem; text-align: center; overflow-wrap: anywhere; touch-action: manipulation;
+}
+button.primary { background: #5749c5; color: white }
+button.quiet { background: transparent; color: var(--muted); padding-inline: .35rem; font-size: .925rem }
+button:disabled { opacity: .58; cursor: default }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+button:not(:disabled):hover, a:hover { filter: brightness(.93) }
+.actions { gap: .625rem; margin-top: 1rem }
+#connect { width: 100% }
+#incoming { border: 2px solid var(--accent); scroll-margin-top: 1rem }
+@media (min-height: 30rem) {
+    #incoming.pending { position: sticky; top: .5rem; z-index: 2; padding-block: 1rem }
+}
+#replay, #replayCheck, #inbound { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem }
+#replay > button, #viewDownloads { margin-top: .75rem }
+#previous { margin: 0 0 .5rem }
+#outcome, #inbound, #closedResult, #progressText { color: var(--text); font-weight: 550; white-space: pre-line }
+#outcome.warn, #inbound.warn, #remaining.warn, #capacity.warn { color: var(--warn) }
+#progressDetail, #capacity { font-variant-numeric: tabular-nums }
+#progress { margin-top: .6rem }
+#more { margin-top: .5rem }
+.file .quiet { padding-inline: .625rem }
+button.quiet { min-width: 2.8rem }
+fieldset { margin: 0; padding: 0; border: none; min-width: 0 }
+progress { display: block; width: 100%; height: 1rem; accent-color: var(--accent); margin-top: 1rem }
+ul { list-style: none; margin-block: .875rem 0; padding: 0; max-height: 18rem; overflow-y: auto }
+li { border-top: 1px solid var(--line); padding-block: .45rem; font-size: .95rem }
+li :focus-visible { outline-offset: -3px }
+.file span { min-width: 0; flex: 1 1 7rem }
+footer { font-size: .875rem; color: var(--muted); margin: 1.5rem auto; text-align: center }
+@media (max-width: 26rem) {
+    header { margin-bottom: 1rem }
+    .actions > * { flex: 1 1 auto }
+    .hero .content { max-width: 76% }
+}
+@media (max-width: 26rem), (max-height: 38rem) {
+    header { margin-block: 0 .5rem }
+    .hero svg { min-height: 6rem; max-height: 8rem }
+    .hero .content { padding-block: .5rem }
+    .hero h1 { margin-block: .1rem }
+    #pairing .actions { margin-top: .5rem }
+}
+</style>
+</head>
+<body>
+<header>
+    <div class="brand">
+        <svg aria-hidden="true" width="36" height="36" viewBox="0 0 100 100">
+            <defs>
+                <linearGradient id="tile" x2=".8" y2="1"><stop stop-color="#9182f7"/><stop offset="1" stop-color="#292161"/></linearGradient>
+                <linearGradient id="film" x2=".35" y2="1"><stop stop-color="#f79ea8"/><stop offset="1" stop-color="#8f75de"/></linearGradient>
+            </defs>
+            <rect width="100" height="100" rx="23.5" fill="url(#tile)"/>
+            <rect width="52" height="46" x="21" y="22" rx="6" fill="#c4b2ff" transform="rotate(-15 47 45)"/>
+            <g transform="rotate(5 54 55)">
+                <rect width="52" height="46" x="28" y="32" rx="6" fill="white"/>
+                <rect width="42" height="33" x="33" y="37" rx="3" fill="url(#film)"/>
+                <circle cx="62" cy="47" r="5" fill="#ffe8b5"/>
+                <path d="M33 63l12-10 10 8 11-5 9 6v8H33Z" fill="#423887"/>
+            </g>
+        </svg>
+        光影拾记
+    </div>
+    <span id="state" role="status">等待连接</span>
+</header>
+<main>
+    <section class="card" id="pairing">
+        <div class="hero">
+            <svg aria-hidden="true" viewBox="0 0 660 205" preserveAspectRatio="xMaxYMax slice">
+                <defs>
+                    <linearGradient id="sky" x1="0" y1="0" x2=".2" y2="1">
+                        <stop stop-color="#343273"/><stop offset=".52" stop-color="#a790d7"/>
+                        <stop offset=".74" stop-color="#feb299"/><stop offset="1" stop-color="#edc8b4"/>
+                    </linearGradient>
+                    <linearGradient id="shade">
+                        <stop stop-color="#201e50"/><stop offset=".48" stop-color="#2d245f" stop-opacity=".88"/>
+                        <stop offset="1" stop-color="#342861" stop-opacity="0"/>
+                    </linearGradient>
+                </defs>
+                <rect width="660" height="205" fill="url(#sky)"/>
+                <circle cx="565" cy="78" r="48" fill="#ffcfb0" opacity=".10"/>
+                <circle cx="565" cy="78" r="35" fill="#ffcfb0" opacity=".18"/>
+                <circle cx="565" cy="78" r="23" fill="#ffefc3"/>
+                <path fill="#8975b8" d="m260 105 92-23 85 36 54-22 70 38 53-46 46 24v35H260Z"/>
+                <path fill="#5f529e" d="m283 124 106-10 68-34 104 67H272ZM660 78l-36 25-31 5-64 39h131Z"/>
+                <path fill="#55478f" d="M0 145h660v60H0Z"/>
+                <path fill="#ad8ec1" d="M0 145h660l-72 16-41 2-69 13-149-14H0Z"/>
+                <path stroke="#ffdbbf" stroke-width="2" stroke-linecap="round" d="M515 149h71m-47 5h34m-53 5h35m-9 5h21"/>
+                <path fill="#373366" d="M0 86h340l95 27 74 33H0ZM660 107l-38 22-34 17h72Z"/>
+                <path fill="#292650" d="m0 137 319-4 73 23 74 15 35 14 72 10 87 2v8H0Zm660 23-37 6-78 28 115 9Z"/>
+                <rect width="660" height="205" fill="url(#shade)"/>
+            </svg>
+            <div class="content">
+                <p>局域网 · 网页传输</p>
+                <h1 id="title">连接电脑</h1>
+                <p id="peer"></p>
+            </div>
+        </div>
+        <div class="content">
+            <h2 id="step">核对设备和证书</h2>
+            <p id="detail" role="status">请核对浏览器证书与电脑显示的 SHA-256 指纹。无法查看或不一致时，请勿连接。</p>
+            <p id="closedResult" hidden></p>
+            <noscript>请在启用 JavaScript 的浏览器中打开电脑分享的完整链接。</noscript>
+            <details id="certificate" hidden>
+                <summary>查看链接中的参考指纹</summary>
+                <code id="fingerprint"></code>
+                <p>指纹来自分享链接。网页无法自动读取浏览器的实际证书。</p>
+            </details>
+            <div class="actions">
+                <button id="connect" class="primary" hidden>连接设备</button>
+                <button id="confirm" class="primary" hidden>确认配对</button>
+                <button id="cancel" hidden>取消配对</button>
+            </div>
+        </div>
+    </section>
+    <div id="workspace" hidden>
+        <h1>网页传输</h1>
+        <section class="card" id="incoming" hidden>
+            <h2 id="request" role="alert"></h2>
+            <p id="remaining"></p>
+            <p id="receiptHint" hidden></p>
+            <div class="actions">
+                <button id="review" class="primary">查看接收请求</button>
+                <button id="accept" class="primary" hidden>确认接收</button>
+                <button id="decline" hidden>拒绝本批</button>
+            </div>
+        </section>
+        <section class="card">
+            <div class="line">
+                <h2 id="device"></h2>
+                <button id="disconnect" class="quiet">断开连接</button>
+            </div>
+            <p id="guidance">双方均可选择照片发送，每批都需对方确认。</p>
+            <div id="progress" hidden tabindex="-1">
+                <p id="progressText"></p>
+                <p id="progressDetail" hidden></p>
+                <progress id="bar" max="1" value="0" aria-label="本批传输进度"></progress>
+            </div>
+            <p id="inbound" role="status" tabindex="-1" hidden></p>
+            <button id="viewDownloads" aria-controls="inbox" hidden>查看下载</button>
+            <div id="replay" hidden>
+                <p id="previous"></p>
+                <p id="outcome" role="status" tabindex="-1"></p>
+                <button id="retry">重试这一批</button>
+                <div id="replayCheck" role="group" aria-labelledby="replayTitle" hidden>
+                    <h2 id="replayTitle">核对上次选片</h2>
+                    <p id="replayHint"></p>
+                    <ul id="originals" aria-label="上次选片"></ul>
+                    <button id="moreOriginals" hidden>查看更多</button>
+                    <div class="actions">
+                        <button id="replayConfirm" class="primary">确认发送</button>
+                        <button id="replayCancel">取消</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <section class="card" id="selection">
+            <h2 id="count" aria-live="polite">发送到电脑</h2>
+            <p id="target">可多选 JPEG、HEIC 或 PNG 静态照片。电脑按内容去重，保留原件。</p>
+            <fieldset id="draft" aria-labelledby="count">
+                <input id="files" type="file" accept=".jpg,.jpeg,.heic,.png,image/jpeg,image/png,image/heic" multiple hidden>
+                <ul id="list" aria-label="本批选片" hidden></ul>
+                <button id="more" hidden>查看更多</button>
+                <div class="actions">
+                    <button id="send" class="primary" hidden>发送照片</button>
+                    <button id="pick" class="primary">选择照片</button>
+                </div>
+            </fieldset>
+        </section>
+    </div>
+    <section class="card" id="inbox" hidden>
+        <div class="line">
+            <h2 id="received">已接收</h2>
+            <button class="quiet" id="clear">清空暂存</button>
+        </div>
+        <p id="capacity"></p>
+        <p>请逐张下载并检查保存结果。刷新或关闭网页后，未下载的照片将无法取回。</p>
+        <ul id="downloads" aria-label="可下载的照片"></ul>
+    </section>
+    <p id="notice" role="status"></p>
+</main>
+<footer>照片通过局域网直接传输。使用期间请保持网页打开。</footer>
+<script>
+'use strict';
+
+// The worker owns the socket and all bytes until a complete, verified Blob is ready.
+function transferWorker() {
+    'use strict';
+    const CHUNK = 64 * 1024, CONTROL = 16 * 1024;
+    const MAX_BYTES = 128 * 1024 * 1024, MAX_FILES = 500;
+    const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+    const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal: true});
+    const emit = (type, fields = {}) => self.postMessage({type, ...fields});
+    function check(condition) {
+        if (!condition) throw new Error('Invalid transfer');
+    }
+
+    // FIPS 180-4, SHA-256. Browser SubtleCrypto.digest requires the entire original at once.
+    const rounds = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ]);
+    const rotate = (n, s) => (n >>> s) | (n << (32 - s));
+    class SHA256 {
+        constructor() {
+            this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+            this.words = new Uint32Array(64);
+            this.tail = new Uint8Array(64);
+            this.length = 0;
+        }
+        block(data, offset) {
+            const w = this.words;
+            for (let i = 0; i < 16; ++i) {
+                const j = offset + 4 * i;
+                w[i] = (data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | data[j + 3];
+            }
+            for (let i = 16; i < 64; ++i) {
+                const x = w[i - 15], y = w[i - 2];
+                w[i] = w[i - 16] + (rotate(x, 7) ^ rotate(x, 18) ^ (x >>> 3))
+                     + w[i - 7] + (rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10));
+            }
+            // Read the eight words directly: this runs once for every 64 bytes.
+            const state = this.h;
+            let a = state[0], b = state[1], c = state[2], d = state[3];
+            let e = state[4], f = state[5], g = state[6], h = state[7];
+            for (let i = 0; i < 64; ++i) {
+                const t = h + (rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25))
+                          + ((e & f) ^ (~e & g)) + rounds[i] + w[i];
+                const u = (rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+                h = g; g = f; f = e; e = (d + t) | 0;
+                d = c; c = b; b = a; a = (t + u) | 0;
+            }
+            this.h[0] += a; this.h[1] += b; this.h[2] += c; this.h[3] += d;
+            this.h[4] += e; this.h[5] += f; this.h[6] += g; this.h[7] += h;
+        }
+        update(bytes) {
+            let offset = 0;
+            const used = this.length % 64;
+            this.length += bytes.length;
+            if (used) {
+                offset = Math.min(bytes.length, 64 - used);
+                this.tail.set(bytes.subarray(0, offset), used);
+                if (used + offset < 64) return;
+                this.block(this.tail, 0);
+            }
+            for (; offset + 64 <= bytes.length; offset += 64) this.block(bytes, offset);
+            if (offset < bytes.length) this.tail.set(bytes.subarray(offset));
+        }
+        hex() {
+            const used = this.length % 64;
+            const end = new Uint8Array(used < 56 ? 64 : 128);
+            end.set(this.tail.subarray(0, used)); end[used] = 0x80;
+            const view = new DataView(end.buffer);
+            view.setUint32(end.length - 8, Math.floor(this.length / 0x20000000));
+            view.setUint32(end.length - 4, this.length * 8);
+            for (let i = 0; i < end.length; i += 64) this.block(end, i);
+            return Array.from(this.h, n => n.toString(16).padStart(8, '0')).join('');
+        }
+    }
+
+    // PNG checksums cover each chunk's type and payload, including damage predating transfer.
+    // Slicing-by-8 processes two little-endian words per step, then 0–7 trailing bytes.
+    const crcTable = new Uint32Array(8 * 256);
+    for (let byte = 0; byte < 256; byte++) {
+        let crc = byte;
+        for (let slice = 0; slice < 8; slice++) {
+            for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+            crcTable[slice * 256 + byte] = crc;
+        }
+    }
+    function pngChecksum(view, start, end) {
+        let crc = 0xffffffff, i = start;
+        for (; i + 8 <= end; i += 8) {
+            const first = crc ^ view.getUint32(i, true), second = view.getUint32(i + 4, true);
+            crc = crcTable[7 * 256 + (first & 255)] ^ crcTable[6 * 256 + ((first >>> 8) & 255)]
+                ^ crcTable[5 * 256 + ((first >>> 16) & 255)] ^ crcTable[4 * 256 + (first >>> 24)]
+                ^ crcTable[3 * 256 + (second & 255)] ^ crcTable[2 * 256 + ((second >>> 8) & 255)]
+                ^ crcTable[256 + ((second >>> 16) & 255)] ^ crcTable[second >>> 24];
+        }
+        for (; i < end; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ view.getUint8(i)) & 255];
+        return (~crc) >>> 0;
+    }
+
+    // Validate container boundaries and static image markers, independent of filename and browser codecs.
+    function photoFormat(bytes) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+        const size = bytes.length;
+        const tag = i => String.fromCharCode(...bytes.subarray(i, i + 4));
+        if (size < 12) return null;
+        if (view.getUint16(0) === 0xffd8) {
+            let dimensions = false, scan = false;
+            for (let i = 2; i + 1 < size;) {
+                if (bytes[i] !== 0xff) {
+                    if (!scan) return null;
+                    i = bytes.indexOf(0xff, i);
+                    if (i < 0) return null;
+                }
+                while (bytes[i] === 0xff) i++;
+                const code = bytes[i++];
+                if (code === 0xd9) return dimensions && scan ? 'jpeg' : null;
+                if (code === 1 || (scan && (code === 0 || (code >= 0xd0 && code <= 0xd7)))) continue;
+                if (!code || code === 0xd8 || i + 2 > size) return null;
+                const length = view.getUint16(i);
+                if (length < 2 || i + length > size) return null;
+                if (code >= 0xc0 && code <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(code)) {
+                    dimensions = length >= 11 && view.getUint16(i + 3) > 0 && view.getUint16(i + 5) > 0;
+                }
+                if (code === 0xda) scan = dimensions && length >= 8;
+                i += length;
+            }
+        } else if (view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a) {
+            let image = false;
+            for (let i = 8; i + 12 <= size;) {
+                const length = view.getUint32(i), kind = tag(i + 4);
+                if (i + 12 + length > size || kind === 'acTL') return null;
+                const end = i + 8 + length;
+                if (view.getUint32(end) !== pngChecksum(view, i + 4, end)) return null;
+                if (i === 8 && (kind !== 'IHDR' || length !== 13 || !view.getUint32(i + 8) || !view.getUint32(i + 12))) return null;
+                if (kind === 'IDAT' && length) image = true;
+                if (kind === 'IEND') return image && !length && i + 12 === size ? 'png' : null;
+                i += 12 + length;
+            }
+        } else if (tag(4) === 'ftyp') {
+            let heic = false, meta = false, media = false;
+            for (let i = 0; i < size;) {
+                if (i + 8 > size) return null;
+                let length = view.getUint32(i), header = 8;
+                const kind = tag(i + 4);
+                if (length === 0) length = size - i;
+                else if (length === 1) {
+                    if (i + 16 > size || view.getUint32(i + 8)) return null;
+                    length = view.getUint32(i + 12);
+                    header = 16;
+                }
+                if (length < header || i + length > size) return null;
+                if (kind === 'ftyp' && i === 0) {
+                    for (let j = header; j + 4 <= length; j += 4) {
+                        if (j !== header + 4 && ['heic', 'heix'].includes(tag(j))) heic = true;
+                    }
+                }
+                if (kind === 'meta' && length > header + 4) meta = true;
+                if (kind === 'mdat' && length > header) media = true;
+                if (kind === 'moov') return null;
+                i += length;
+            }
+            if (heic && meta && media) return 'heic';
+        }
+        return null;
+    }
+    let socket, timer, pending, batch, body;
+    let originals = [];
+    let phase = 'initial', localReady = false, peerReady = false, lastProgress = -Infinity;
+    const received = new Map();
+    let heldBytes = 0;
+    function summary(interrupted) {
+        if (phase !== 'sending' && phase !== 'receiving') return null;
+        const {total, outgoing, stored, skipped, failed, reasons, failedIndices} = batch;
+        const unreadIndices = [];
+        if (outgoing) {
+            for (let i = 0; i < total; i++) if (!originals[i]) unreadIndices.push(i + 1);
+        }
+        return {total, outgoing, stored, skipped, failed, failedIndices, unreadIndices, reasons: [...reasons], interrupted};
+    }
+    function closeSession(reason = '连接已断开。请让电脑重新生成分享链接。') {
+        if (phase === 'closed') return;
+        const interrupted = summary(true);
+        phase = 'closed';
+        clearTimeout(timer);
+        if (socket) socket.close();
+        emit('closed', {reason, summary: interrupted});
+        self.close();
+    }
+    function timeout(ms, reason) {
+        clearTimeout(timer);
+        timer = setTimeout(() => closeSession(reason), ms);
+    }
+    function complete(message, warning = false) {
+        clearTimeout(timer);
+        const finished = summary(false);
+        // A decline can precede the very first read. Keep its summary empty but require review on retry.
+        const requiresReview = batch.outgoing && (finished ? finished.unreadIndices.length > 0
+            : originals.includes(undefined));
+        phase = 'idle';
+        emit('complete', {message, warning, outgoing: batch.outgoing, failed: batch.failed, summary: finished, requiresReview});
+        batch = null;
+    }
+    function detailed(size) { return batch.total === 1 || size > READ_SIZE; }
+    function progress(label, fraction = 0, force = false, bytes = 0, size = 0) {
+        const now = performance.now();
+        const {stored, skipped, failed, outgoing, total} = batch;
+        const done = stored + skipped + failed;
+        // Coalesce fast groups of small photos. Always show the first stage and final receipt.
+        if (!force && done < total && now - lastProgress < 150) return;
+        lastProgress = now;
+        emit('progress', {label, done, outgoing, total, bytes, size, current: fraction === null ? done : Math.min(done + 1, total),
+                          value: (done + (fraction ?? 0)) / total});
+    }
+    function newBatch(total, outgoing) {
+        lastProgress = -Infinity;
+        return {total, outgoing, stored: 0, skipped: 0, failed: 0, reasons: new Set(), failedIndices: []};
+    }
+    function result() {
+        const {stored, skipped, failed, outgoing, reasons} = batch;
+        const counts = outgoing
+            ? '新增 ' + stored + ' 张，已备份 ' + skipped + ' 张'
+            : '本页接收 ' + stored + ' 张，已在暂存中 ' + skipped + ' 张';
+        return counts + (failed ? '，失败 ' + failed + ' 张。' + [...reasons].join('') : '。');
+    }
+    // WebSocket.send copies the view into its own queue synchronously. Reuse only after it returns.
+    const packet = new Uint8Array(5 + CHUNK);
+    const header = new DataView(packet.buffer);
+    function frame(kind, data) {
+        check(phase !== 'closed' && socket.readyState === WebSocket.OPEN && data.length > 0 &&
+              data.length <= (kind === 1 ? CONTROL : CHUNK) && socket.bufferedAmount < 2 * 1024 * 1024);
+        packet[0] = kind;
+        header.setUint32(1, data.length);
+        packet.set(data, 5);
+        socket.send(data.length === CHUNK ? packet : packet.subarray(0, 5 + data.length));
+    }
+    function send(name, fields) {
+        frame(1, encoder.encode(JSON.stringify({[name]: fields})));
+    }
+    function requestID() {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        return Array.from(bytes, (n, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') +
+            n.toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+    function request(name, fields, expected, id = requestID()) {
+        check(!pending);
+        send(name, {...fields, id});
+        timeout(name === 'offerBatch' ? 100000 : 30000, '等待电脑响应超时。请重新配对并重试。');
+        return new Promise(resolve => { pending = {id, expected, resolve}; });
+    }
+    function join() {
+        if (!localReady || !peerReady) return;
+        clearTimeout(timer);
+        phase = 'idle';
+        emit('paired');
+    }
+    function connect({host, token}) {
+        phase = 'connecting';
+        timeout(15000, '连接超时。请检查两端是否在同一局域网，并重新获取链接。');
+        socket = new WebSocket('wss://' + host + '/session');
+        socket.binaryType = 'arraybuffer';
+        socket.onopen = () => {
+            try { send('hello', {version: 3, token}); } catch { closeSession(); }
+            token = null;
+        };
+        socket.onclose = socket.onerror = () => closeSession(phase === 'connecting'
+            ? '连接失败。请检查网络和浏览器证书，或让电脑重新生成分享链接。' : undefined);
+        socket.onmessage = event => {
+            try {
+                const bytes = new Uint8Array(event.data), view = new DataView(event.data);
+                check(bytes.length && bytes.length <= 4 * (5 + CHUNK));
+                for (let i = 0; i < bytes.length;) {
+                    const kind = bytes[i], count = view.getUint32(i + 1);
+                    i += 5;
+                    check((kind === 1 || kind === 2) && count && count <= (kind === 1 ? CONTROL : CHUNK)
+                          && i + count <= bytes.length);
+                    const data = bytes.subarray(i, i + count);
+                    i += count;
+                    if (kind === 1) handle(JSON.parse(decoder.decode(data)));
+                    else receive(data);
+                }
+            } catch {
+                closeSession('传输数据异常，已断开连接。请重新配对。');
+            }
+        };
+    }
+
+    // There is one reader. Only an active request can consume a reply with the same ID.
+    function handle(message) {
+        const entries = Object.entries(message);
+        check(entries.length === 1);
+        const [[name, value]] = entries;
+        check(value && typeof value === 'object' && !Array.isArray(value));
+        if (phase === 'connecting') {
+            if (name === 'incompatibleVersion') return closeSession('版本不兼容，请更新电脑上的光影拾记后重试。');
+            if (name === 'expiredInvitation' || name === 'rejectedInvitation') {
+                return closeSession('链接已失效，请让电脑重新生成分享链接。');
+            }
+            check(name === 'accepted' && value.version === 3);
+            phase = 'pairing';
+            timeout(120000, '配对确认已超时，请重新获取分享链接。');
+            return emit('confirm');
+        }
+        if (phase === 'pairing') {
+            check(name === 'ready' && value.requiresBatch === true && !peerReady);
+            peerReady = true;
+            return join();
+        }
+        const {id, total} = value;
+        check(typeof id === 'string' && uuid.test(id));
+        if (name === 'offerBatch') {
+            check(Number.isSafeInteger(total) && total > 0 && total <= 2147483647);
+            if (phase === 'offering') return send('batchBusy', {id});
+            check(phase === 'idle');
+            batch = {...newBatch(total, false), id, until: Date.now() + 90000};
+            phase = 'review';
+            timeout(90000, '接收请求已超时，请重新配对。');
+            return emit('review', {total, until: batch.until});
+        }
+        if (phase === 'receiving') return receiveControl(name, value);
+        check(pending && id.toUpperCase() === pending.id && pending.expected.includes(name));
+        if (name === 'itemError') {
+            check(typeof value.failure?.code === 'string' && value.failure.code.length > 0 && value.result === undefined);
+        } else if (name === 'presence' || name === 'committed') {
+            const expected = name === 'presence' ? 'missing' : 'stored';
+            check(value.failure === undefined && (value.result === 'alreadyPresent' || value.result === expected));
+        }
+        const {resolve} = pending;
+        pending = null;
+        clearTimeout(timer);
+        // A peer can offer another batch in the same packet as its last acknowledgment.
+        if (name === 'batchDecision' || name === 'batchBusy') {
+            check(name === 'batchBusy' || typeof value.accepted === 'boolean');
+            if (name === 'batchBusy') complete('两端正在发起传输或电脑正忙，请稍后重试。', true);
+            else if (!value.accepted) complete('电脑已拒绝本批。你可以重试或重新选择照片。', true);
+            else phase = 'sending';
+        }
+        if (name === 'batchFinished') complete(result(), batch.failed > 0);
+        resolve({...value, name});
+    }
+
+    // Browser streams choose their own chunk size. Bound reads independently of the smaller v3 frames.
+    const READ_SIZE = 4 * CHUNK;
+    async function readFile(file, consume) {
+        for (let offset = 0; offset < file.size; offset += READ_SIZE) {
+            let bytes;
+            const end = Math.min(file.size, offset + READ_SIZE);
+            try { bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer()); }
+            catch { return false; }
+            check(phase === 'sending');
+            if (bytes.length !== end - offset) return false;
+            const pendingWrite = consume(bytes, offset);
+            if (pendingWrite) await pendingWrite;
+        }
+        return file.size > 0;
+    }
+    async function writePhoto(bytes, offset, size) {
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+            if (socket.bufferedAmount > 512 * 1024) {
+                const start = performance.now();
+                while (socket.bufferedAmount > 512 * 1024) {
+                    check(phase === 'sending' && performance.now() - start < 30000 && socket.readyState === WebSocket.OPEN);
+                    await new Promise(resolve => setTimeout(resolve, 12));
+                }
+            }
+            const part = bytes.length <= CHUNK ? bytes : bytes.subarray(i, i + CHUNK);
+            frame(2, part);
+            const sent = offset + i + part.length;
+            progress('正在发送', .25 + .75 * (sent / size), detailed(size) && (sent === part.length || sent === size), sent, size);
+        }
+    }
+    async function upload(file, index) {
+        const expected = originals[index];
+        if (expected && expected.byteCount !== file.size) return {failure: {code: 'changed'}};
+        const hash = new SHA256();
+        progress('正在校验原件', 0, detailed(file.size), 0, file.size);
+        let snapshot;
+        if (file.size <= READ_SIZE && file.size && typeof file.arrayBuffer === 'function') {
+            // Keep only the current small original until its receipt. Never reread mutable bytes.
+            try { snapshot = new Uint8Array(await file.arrayBuffer()); }
+            catch { return {failure: {code: 'sourceUnavailable'}}; }
+            check(phase === 'sending');
+            if (snapshot.length !== file.size) return {failure: {code: 'sourceUnavailable'}};
+            hash.update(snapshot);
+            progress('正在校验原件', .25, detailed(file.size), file.size, file.size);
+        } else {
+            const ok = await readFile(file, (bytes, offset) => {
+                hash.update(bytes);
+                const read = offset + bytes.length;
+                progress('正在校验原件', .25 * (read / file.size),
+                         detailed(file.size) && (!offset || read === file.size), read, file.size);
+            });
+            if (!ok) return {failure: {code: 'sourceUnavailable'}};
+        }
+        if (!file.name || encoder.encode(file.name).length > 1024) return {failure: {code: 'sourceUnavailable'}};
+        const photo = {displayName: file.name, byteCount: file.size, digest: hash.hex()};
+        if (expected && expected.digest !== photo.digest) return {failure: {code: 'changed'}};
+        originals[index] = photo;
+        progress('正在查重', .25, detailed(file.size));
+        const reply = await request('probe', {photo}, ['presence', 'itemError']);
+        if (reply.name === 'itemError' || reply.result === 'alreadyPresent') return reply;
+        check(reply.result === 'missing');
+        const id = requestID();
+        send('commit', {id, photo});
+        let sent = true;
+        if (snapshot) await writePhoto(snapshot, 0, file.size);
+        else sent = await readFile(file, (bytes, offset) => writePhoto(bytes, offset, file.size));
+        progress(sent ? '等待电脑保存' : '原件读取中断', sent ? 1 : 0, detailed(file.size));
+        const answer = await request(sent ? 'endBody' : 'abortBody', {}, ['committed', 'itemError'], id);
+        check(sent || answer.name === 'itemError');
+        return answer;
+    }
+    function outgoingReason(code) {
+        switch (code) {
+            case 'changed': return '原件已变化，请重新选择照片。';
+            case 'unsupportedFormat': return '仅支持 JPEG、HEIC 和 PNG 静态照片。';
+            case 'sourceUnavailable': return '无法读取原件，请检查权限并重新选择照片。';
+            case 'integrity': return '原件校验失败，请重新选择照片。';
+            case 'storage': return '请检查电脑的存储空间和接收位置。';
+            default: return '请在电脑上检查备份库后重试。';
+        }
+    }
+    async function offer(files, retry) {
+        if (phase !== 'idle') return;
+        if (retry) check(files.length === originals.length);
+        else originals = new Array(files.length);
+        batch = newBatch(files.length, true);
+        phase = 'offering';
+        emit('offered');
+        const reply = await request('offerBatch', {total: files.length}, ['batchDecision', 'batchBusy']);
+        if (reply.name !== 'batchDecision' || !reply.accepted) return;
+        for (let index = 0; index < files.length; index++) {
+            const answer = await upload(files[index], index);
+            check(phase === 'sending');
+            if (answer.failure) {
+                batch.failed++;
+                batch.failedIndices.push(index + 1);
+                batch.reasons.add(outgoingReason(answer.failure.code));
+            } else if (answer.result === 'alreadyPresent') batch.skipped++;
+            else if (answer.result === 'stored') batch.stored++;
+            else throw new Error('Invalid receipt');
+            progress(answer.failure ? '照片备份失败' : '已收到回执', null, detailed(files[index].size));
+        }
+        await request('finishBatch', {failed: batch.failed}, ['batchFinished']);
+    }
+
+    function decide(accepted) {
+        if (phase !== 'review') return;
+        if (Date.now() >= batch.until) return closeSession('接收请求已超时，请重新配对。');
+        send('batchDecision', {id: batch.id, accepted});
+        if (!accepted) return complete('已拒绝本批。仍可发送或接收下一批。');
+        phase = 'receiving';
+        timeout(120000);
+        progress('等待电脑发送', 0, true);
+    }
+    function receive(data) {
+        check(phase === 'receiving' && body && !body.publishing && body.size + data.length <= body.photo.byteCount);
+        if (!body.error) {
+            body.hash.update(data);
+            body.bytes?.set(data, body.size);
+        }
+        body.size += data.length;
+        const fraction = body.size / body.photo.byteCount;
+        progress('正在接收', fraction, detailed(body.photo.byteCount) && (fraction === 1 || body.size === data.length),
+                 body.size, body.photo.byteCount);
+        timeout(30000);
+    }
+    function failure(id, code) {
+        batch.failed++;
+        batch.reasons.add(code === 'storage' ? '本页最多暂存 500 张、共 128 MiB。请先下载并清空暂存，或改用客户端。'
+                    : code === 'unsupportedFormat' ? '仅支持 JPEG、HEIC 和 PNG 静态照片。'
+                    : code === 'sourceUnavailable' ? '电脑无法读取原件。' : '照片校验失败，请让电脑重发。');
+        send('itemError', {id, failure: {code}});
+        progress('照片接收失败', null);
+    }
+    function descriptorError(photo) {
+        if (!photo || typeof photo.digest !== 'string' || !/^[0-9a-f]{64}$/.test(photo.digest) ||
+            !Number.isSafeInteger(photo.byteCount) || photo.byteCount <= 0 || typeof photo.displayName !== 'string' ||
+            !photo.displayName || encoder.encode(photo.displayName).length > 1024) return 'invalidDescriptor';
+        if (received.has(photo.digest)) return received.get(photo.digest) === photo.byteCount ? null : 'integrity';
+        if (heldBytes + photo.byteCount > MAX_BYTES || received.size >= MAX_FILES) return 'storage';
+        return null;
+    }
+    function receiveControl(name, {id, photo, failed}) {
+        timeout(120000);
+        if (body) {
+            check(!body.publishing && id === body.id && (name === 'endBody' || name === 'abortBody'));
+            const current = body;
+            body = null;
+            if (name === 'abortBody') return failure(id, 'sourceUnavailable');
+            if (current.error) return failure(id, current.error);
+            const {bytes, hash, size, photo: original} = current;
+            if (size !== original.byteCount || hash.hex() !== original.digest) return failure(id, 'integrity');
+            if (received.has(original.digest)) {
+                batch.skipped++;
+                progress('已在暂存中', null);
+                return send('committed', {id, result: 'alreadyPresent'});
+            }
+            const format = photoFormat(bytes);
+            if (!format) return failure(id, 'unsupportedFormat');
+            let blob;
+            try { blob = new Blob([bytes], {type: 'image/' + format}); }
+            catch { return failure(id, 'storage'); }
+            // Do not acknowledge until the page can actually offer a download.
+            body = {id, photo: original, publishing: true};
+            return emit('download', {id, name: original.displayName, format, blob});
+        }
+        if (name === 'finishBatch') {
+            check(Number.isSafeInteger(failed) && failed >= batch.failed && failed === batch.total - batch.stored - batch.skipped);
+            if (failed > batch.failed) {
+                batch.reasons.add('电脑未能发来全部照片。');
+                batch.failed = failed;
+                progress('照片接收失败', null);
+            }
+            send('batchFinished', {id});
+            return complete(result(), failed > 0);
+        }
+        check((name === 'probe' || name === 'commit') && batch.stored + batch.skipped + batch.failed < batch.total);
+        const error = descriptorError(photo);
+        if (name === 'probe') {
+            if (error) return failure(id, error);
+            const present = received.has(photo.digest);
+            if (present) {
+                batch.skipped++;
+                progress('已在暂存中', null);
+            }
+            return send('presence', {id, result: present ? 'alreadyPresent' : 'missing'});
+        }
+        check(Number.isSafeInteger(photo.byteCount) && photo.byteCount > 0);
+        body = {id, photo, error, size: 0, hash: new SHA256()};
+        // Duplicate commits still require a full digest check, but never a second copy.
+        if (!error && !received.has(photo.digest)) {
+            try { body.bytes = new Uint8Array(photo.byteCount); }
+            catch { body.error = 'storage'; }
+        }
+        timeout(30000);
+    }
+    function published(id) {
+        check(body?.publishing && body.id === id);
+        heldBytes += body.photo.byteCount;
+        received.set(body.photo.digest, body.photo.byteCount);
+        const report = detailed(body.photo.byteCount);
+        body = null;
+        batch.stored++;
+        send('committed', {id, result: 'stored'});
+        progress('已接收', null, report);
+    }
+    self.onmessage = ({data}) => {
+        try {
+            switch (data.type) {
+                case 'connect': check(phase === 'initial'); connect(data); break;
+                case 'confirm':
+                    check(phase === 'pairing' && !localReady);
+                    localReady = true;
+                    send('ready', {requiresBatch: true});
+                    join();
+                    break;
+                case 'offer': offer(data.files, data.retry).catch(() => closeSession()); break;
+                case 'decide': decide(data.accepted); break;
+                case 'published': published(data.id); break;
+                case 'publishFailed':
+                    check(body?.publishing && body.id === data.id);
+                    body = null;
+                    failure(data.id, 'storage');
+                    break;
+                case 'clear':
+                    check(phase === 'idle' || phase === 'review');
+                    received.clear();
+                    heldBytes = 0;
+                    break;
+                case 'close': closeSession('已断开连接。再次传输请获取新的分享链接。'); break;
+            }
+        } catch { closeSession(); }
+    };
+}
+
+function displayName(name, format) {
+    const leaf = name.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069:*?"<>|]/g, '_');
+    const base = Array.from(leaf.replace(/^\.+/, '').replace(/\.[^.]*$/, '').trim()).slice(0, 55).join('') || '照片';
+    return base + '.' + (format === 'jpeg' ? 'jpg' : format);
+}
+function invitation(hash) {
+    const match = /^#([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.([a-z0-9_-]{43})\.([a-f0-9]{64})$/i.exec(hash);
+    if (!match) return null;
+    const token = match[2].replace(/-/g, '+').replace(/_/g, '/') + '=';
+    if (btoa(atob(token)) !== token) return null;
+    return {peer: '设备 ' + match[1].slice(0, 6).toUpperCase(), token, fingerprint: match[3].toUpperCase()};
+}
+function startPage() {
+    const byId = id => document.getElementById(id);
+    const text = (id, value) => { byId(id).textContent = value; };
+    const show = (id, visible = true) => {
+        const element = byId(id);
+        if (element.hidden === visible) element.hidden = !visible;
+    };
+    const details = (title, step, detail) => {
+        text('title', title); text('step', step); text('detail', detail);
+    };
+    const link = invitation(location.hash);
+    if (location.hash || location.search) history.replaceState(null, '', location.pathname);
+    if (!link || location.protocol !== 'https:') {
+        text('state', '未连接');
+        details('需要分享链接', '请在电脑上开启网页传输', '用这台设备扫描二维码，或打开电脑分享的完整链接。每条链接仅供一台设备使用。');
+        return;
+    }
+    let worker, workerURL, reviewTimer, paired = false;
+    let selection = [], previous = [], proposed = [], requiresReview = false;
+    let operation = null, lastReceipt = '', lastSent = '', heldBytes = 0;
+    const downloads = new Set();
+    const peer = link.peer + ' · 局域网';
+    const initialHint = byId('target').textContent;
+    text('peer', link.peer); text('device', peer);
+    text('fingerprint', link.fingerprint.match(/../g).join(' '));
+    show('certificate'); show('connect');
+    const post = (type, fields = {}) => worker.postMessage({type, ...fields});
+    const focus = id => byId(id).focus({preventScroll: true});
+    const nameOf = file => file.name.split(/[\\/]/).pop();
+    function sizeOf(bytes) {
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KiB';
+        return (bytes / 1048576).toFixed(1) + ' MiB';
+    }
+    function clearDownloads() {
+        for (const url of downloads) URL.revokeObjectURL(url);
+        downloads.clear();
+        heldBytes = 0;
+        byId('downloads').replaceChildren();
+        show('viewDownloads', false);
+        show('inbox', false);
+    }
+    function addDownload({id, name, format, blob}) {
+        const anchor = document.createElement('a');
+        anchor.download = displayName(name, format);
+        try { anchor.href = URL.createObjectURL(blob); }
+        catch { return post('publishFailed', {id}); }
+        downloads.add(anchor.href);
+        heldBytes += blob.size;
+        anchor.textContent = '下载';
+        anchor.setAttribute('aria-label', '下载第 ' + downloads.size + ' 张 ' + anchor.download);
+        const label = document.createElement('span');
+        label.dir = 'auto';
+        label.textContent = anchor.download;
+        const row = document.createElement('li');
+        row.className = 'file';
+        row.append(label, anchor);
+        byId('downloads').append(row);
+        text('received', '本页暂存 · ' + downloads.size + ' 张');
+        text('capacity', '暂存已用 ' + sizeOf(heldBytes) + ' / 128 MiB · ' + downloads.size + ' / 500 张');
+        byId('capacity').classList.toggle('warn', downloads.size >= 500 || heldBytes >= 128 * 1048576);
+        text('notice', '');
+        show('inbox');
+        show('viewDownloads');
+        post('published', {id});
+    }
+    function endReview() {
+        show('replayCheck', false);
+        byId('originals').replaceChildren();
+        show('retry');
+        byId('draft').disabled = Boolean(operation);
+    }
+    function busy(mode) {
+        if (operation === mode) return;
+        operation = mode;
+        endReview();
+        byId('clear').disabled = Boolean(mode && mode !== 'review');
+        byId('retry').disabled = Boolean(mode);
+        text('disconnect', mode === 'transfer' ? '中止并断开' : mode ? '取消等待并断开' : '断开连接');
+        show('guidance', !mode && !previous.length && byId('inbound').hidden);
+    }
+    function resultText(summary) {
+        const {outgoing, total, stored, skipped, failed, interrupted, failedIndices, reasons} = summary;
+        const remaining = total - stored - skipped - failed;
+        const status = interrupted ? '已中断' : failed === total ? '全部失败' : failed ? '部分失败'
+            : skipped === total ? (outgoing ? '全部已备份' : '全部已暂存') : '已完成';
+        const counts = outgoing ? '新增 ' + stored + ' 张，已备份 ' + skipped + ' 张'
+            : '本页接收 ' + stored + ' 张，已在暂存中 ' + skipped + ' 张';
+        const lines = [status + (remaining ? '，未完成 ' + remaining + ' 张' : ''),
+            counts + (failed ? '，失败 ' + failed + ' 张' : '') + '。'];
+        if (interrupted && !remaining) lines[0] += '，未收到本批完成确认';
+        if (failedIndices.length) {
+            lines.push('原选片第 ' + failedIndices.slice(0, 12).join('、') + ' 张' +
+                (failedIndices.length > 12 ? '等共 ' + failed + ' 张' : '') + '失败。');
+        }
+        return lines.concat(reasons).join('\n');
+    }
+    function recordResult({outgoing, summary, message, warning}) {
+        const id = outgoing ? 'outcome' : 'inbound';
+        const result = summary ? resultText(summary) : message;
+        if (!outgoing && summary) lastReceipt = '上次接收 · ' + result;
+        if (outgoing) lastSent = result;
+        text(id, outgoing ? result : summary ? lastReceipt : [result, lastReceipt].filter(Boolean).join('\n'));
+        byId(id).classList.toggle('warn', warning || Boolean(summary?.interrupted));
+        show(outgoing ? 'replay' : 'inbound');
+        show('guidance', false);
+    }
+    function closePage(reason, summary) {
+        clearInterval(reviewTimer);
+        if (worker) {
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.terminate();
+        }
+        worker = null;
+        if (workerURL) URL.revokeObjectURL(workerURL);
+        link.token = null;
+        text('state', '已断开');
+        byId('state').classList.remove('paired');
+        byId('clear').disabled = false;
+        for (const id of ['certificate', 'connect', 'confirm', 'cancel', 'incoming', 'progress', 'workspace']) show(id, false);
+        show('pairing');
+        details(paired ? '传输已结束' : '配对已结束', peer, reason);
+        if (paired) {
+            if (summary) recordResult({outgoing: summary.outgoing, summary});
+            const history = [];
+            if (!summary && operation) history.push('本批已取消，已完成的项目会保留。');
+            if (lastSent) history.push('上次发送 · ' + lastSent);
+            if (!byId('inbound').hidden) history.push(byId('inbound').textContent);
+            text('closedResult', history.join('\n\n'));
+            show('closedResult', history.length > 0);
+        }
+        byId('files').value = '';
+        for (const id of ['list', 'originals', 'previous']) byId(id).replaceChildren();
+        selection = previous = proposed = [];
+        paired = false;
+    }
+    function updateProgress({label, total, done, value, outgoing, bytes, size}) {
+        busy('transfer');
+        show('progress');
+        const phase = (outgoing ? '发送' : '接收') + ' · ' + label;
+        if (byId('progressText').textContent !== phase) text('progressText', phase);
+        const detail = (size ? sizeOf(bytes) + ' / ' + sizeOf(size) + ' · ' : '') + '已处理 ' + done + ' / ' + total;
+        text('progressDetail', detail);
+        show('progressDetail');
+        byId('bar').value = value;
+        byId('bar').setAttribute('aria-valuetext', phase + '，' + detail);
+    }
+    function updateReceiptHint() {
+        const space = downloads.size
+            ? '还可暂存 ' + (500 - downloads.size) + ' 张，剩余 ' + sizeOf(128 * 1048576 - heldBytes) + '。'
+            : '本页最多暂存 500 张、共 128 MiB。';
+        text('receiptHint', space + '接收后请逐张下载。');
+    }
+    function handle({data}) {
+        switch (data.type) {
+            case 'confirm':
+                text('state', '等待确认');
+                details('确认配对', peer, '请确认电脑上显示的设备标识一致，双方都确认后才可传输照片。');
+                show('confirm');
+                byId('confirm').focus();
+                break;
+            case 'paired':
+                paired = true;
+                text('state', '已配对');
+                byId('state').classList.add('paired');
+                show('pairing', false);
+                show('workspace');
+                focus('pick');
+                break;
+            case 'offered':
+                previous = proposed;
+                proposed = [];
+                show('replay', false);
+                show('send', selection.length > 0 && selection !== previous);
+                break;
+            case 'review': {
+                proposed = [];
+                busy('review');
+                // A previous decline is obsolete once a new request arrives. Keep verified counts.
+                text('inbound', lastReceipt);
+                show('inbound', Boolean(lastReceipt));
+                show('progress', false);
+                text('request', peer + ' 请求发送 ' + data.total + ' 张照片');
+                const remaining = () => {
+                    const seconds = Math.max(0, Math.ceil((data.until - Date.now()) / 1000));
+                    text('remaining', '剩余 ' + seconds + ' 秒，超时将断开连接。');
+                    byId('remaining').classList.toggle('warn', seconds <= 15);
+                };
+                remaining();
+                reviewTimer = setInterval(remaining, 1000);
+                byId('incoming').classList.add('pending');
+                show('incoming'); show('review');
+                for (const id of ['accept', 'decline', 'receiptHint']) show(id, false);
+                break;
+            }
+            case 'progress':
+                updateProgress(data);
+                break;
+            case 'complete':
+                busy(null);
+                show('progress', false);
+                recordResult(data);
+                if (data.outgoing) {
+                    requiresReview = data.requiresReview;
+                    text('retry', data.warning ? '重试这一批' : '重发同一批');
+                    const names = previous.slice(0, 3).map(nameOf).join('、');
+                    text('previous', '上次发送 ' + previous.length + ' 张 · ' + names + (previous.length > 3 ? ' 等' : ''));
+                    updateActions();
+                }
+                if (document.activeElement === document.body) focus(data.outgoing ? 'outcome' : 'inbound');
+                break;
+            case 'download':
+                try { addDownload(data); }
+                catch { closePage('浏览器无法暂存照片。请重新配对后重试。'); }
+                break;
+            case 'closed': closePage(data.reason, data.summary); break;
+        }
+    }
+
+    byId('connect').onclick = () => {
+        show('connect', false); show('cancel');
+        text('state', '连接中');
+        details('正在连接', peer, '请在电脑和浏览器中保持光影拾记打开。');
+        try {
+            const source = '(' + transferWorker.toString() + ')()';
+            workerURL = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+            worker = new Worker(workerURL);
+            worker.onmessage = handle;
+            worker.onerror = () => closePage('浏览器无法启动传输。请用新版系统浏览器打开新链接。');
+            post('connect', {host: location.host, token: link.token});
+            link.token = null;
+        } catch { closePage('此浏览器无法启动传输。请用新版系统浏览器打开新链接。'); }
+    };
+    byId('confirm').onclick = () => {
+        show('confirm', false);
+        text('detail', '已确认，等待电脑确认配对。');
+        post('confirm');
+    };
+    byId('cancel').onclick = byId('disconnect').onclick = () => {
+        if (operation === 'transfer' && !window.confirm('中止本批并断开连接？已完成的项目会保留。')) return;
+        post('close');
+    };
+    byId('review').onclick = () => {
+        byId('incoming').classList.remove('pending');
+        updateReceiptHint();
+        show('review', false); show('receiptHint'); show('accept'); show('decline');
+        byId('incoming').scrollIntoView({block: 'nearest'});
+        byId('accept').focus();
+    };
+    function decide(accepted) {
+        clearInterval(reviewTimer);
+        show('incoming', false);
+        // Do not clear the deduplication set between approval and the first progress update.
+        if (accepted) busy('transfer');
+        post('decide', {accepted});
+    }
+    byId('accept').onclick = () => decide(true);
+    byId('decline').onclick = () => decide(false);
+
+    function updateActions() {
+        const count = selection.length;
+        const same = selection === previous;
+        text('count', count ? '已选择 ' + count + ' 张' : '发送到电脑');
+        text('target', !count ? initialHint : same ? '已提交给 ' + peer + '。可在上方结果中再次发送。' : '发给 ' + peer);
+        text('pick', count ? '重新选择' : '选择照片');
+        byId('pick').classList.toggle('primary', !count);
+        byId('retry').classList.toggle('primary', same && count > 0);
+        show('send', count > 0 && !same);
+        show('list', count > 0);
+    }
+    function renderFiles(editable, limit = 20) {
+        const files = editable ? selection : previous;
+        const list = byId(editable ? 'list' : 'originals');
+        const more = byId(editable ? 'more' : 'moreOriginals');
+        const end = Math.min(files.length, limit);
+        const start = list.children.length;
+        const rows = document.createDocumentFragment();
+        for (let index = start; index < end; index++) {
+            const name = nameOf(files[index]);
+            const item = document.createElement('li');
+            const label = document.createElement('span');
+            label.textContent = (index + 1) + '. ' + name;
+            item.className = 'file';
+            item.append(label);
+            if (editable) {
+                const remove = document.createElement('button');
+                remove.className = 'quiet';
+                remove.textContent = '移除';
+                remove.setAttribute('aria-label', '移除第 ' + (index + 1) + ' 张 ' + name);
+                remove.dataset.index = index;
+                item.append(remove);
+            }
+            rows.append(item);
+        }
+        list.append(rows);
+        more.hidden = files.length === end;
+        more.textContent = '查看更多（还有 ' + (files.length - end) + ' 张）';
+    }
+    function expand(editable) {
+        const list = byId(editable ? 'list' : 'originals');
+        const start = list.children.length;
+        renderFiles(editable, start + 20);
+        const next = list.children[start];
+        const focusTarget = next.querySelector('button') ?? next;
+        if (!editable) next.tabIndex = -1;
+        focusTarget.focus();
+    }
+    byId('more').onclick = () => expand(true);
+    byId('moreOriginals').onclick = () => expand(false);
+    byId('list').onclick = event => {
+        const index = event.target.dataset.index;
+        if (index === undefined || operation) return;
+        // Keep the submitted File references and their order independent from a new draft.
+        selection = selection.filter((_, i) => i !== Number(index));
+        const list = byId('list');
+        const limit = list.children.length;
+        list.replaceChildren();
+        renderFiles(true, limit);
+        updateActions();
+        const row = list.children[Math.min(Number(index), selection.length - 1)];
+        (row?.querySelector('button') ?? byId('pick')).focus();
+    };
+    byId('pick').onclick = () => byId('files').click();
+    byId('files').onchange = ({target}) => {
+        if (!paired || !target.files.length) return;
+        selection = Array.from(target.files);
+        target.value = '';
+        byId('list').replaceChildren();
+        renderFiles(true);
+        updateActions();
+        if (!operation) byId('send').focus();
+    };
+    function offer(files) {
+        if (!paired || operation || !files.length) return;
+        proposed = files;
+        busy('waiting');
+        show('progress'); show('progressDetail', false);
+        byId('bar').removeAttribute('value');
+        byId('bar').removeAttribute('aria-valuetext');
+        text('progressText', '发送 ' + files.length + ' 张 · 等待接收端确认');
+        byId('progress').focus();
+        post('offer', {files, retry: files === previous});
+    }
+    byId('send').onclick = () => offer(selection);
+    byId('retry').onclick = () => {
+        if (selection === previous && !requiresReview) return offer(previous);
+        text('replayHint', '将向 ' + link.peer + ' 再次发送上次的 ' + previous.length + ' 张照片。' +
+            (requiresReview ? '上次未能读取全部原件，请核对后再发送。' : '') +
+            (selection !== previous && selection.length ? '当前选片会保留。' : ''));
+        show('retry', false);
+        byId('draft').disabled = true;
+        show('replayCheck');
+        renderFiles(false);
+        byId('replayCancel').focus();
+    };
+    byId('replayConfirm').onclick = () => offer(previous);
+    byId('replayCancel').onclick = () => {
+        endReview();
+        byId('retry').focus();
+    };
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !byId('replayCheck').hidden) byId('replayCancel').click();
+    });
+    byId('viewDownloads').onclick = () => {
+        byId('inbox').scrollIntoView({block: 'start'});
+        byId('downloads').querySelector('a')?.focus();
+    };
+    byId('clear').onclick = () => {
+        if (!window.confirm('请确认照片已经下载。清空后需要电脑重新发送才能取回。')) return;
+        clearDownloads();
+        if (worker) post('clear');
+        if (operation === 'review') updateReceiptHint();
+        text('notice', '暂存已清空，已下载的照片会保留。');
+        if (paired) focus(operation === 'review' ? (byId('review').hidden ? 'accept' : 'review') : 'pick');
+    };
+    addEventListener('pagehide', () => {
+        closePage('网页已离开。请重新获取分享链接。');
+        clearDownloads();
+    }, {once: true});
+}
+startPage();
+</script>
+</body>
+</html>

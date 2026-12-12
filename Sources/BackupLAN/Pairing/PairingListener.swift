@@ -5,6 +5,7 @@ import Network
 actor PairingListener {
     private let invitation: LANInvitation
     private let listener: NWListener
+    private let web: WebTransfer?
     private let bluetoothOnly: Bool
     private var tunnel: RelayTunnel?
     private var candidates: [UUID: Task<Void, Never>] = [:]
@@ -18,7 +19,8 @@ actor PairingListener {
     private var waiting: CheckedContinuation<LANSession, any Error>?
     private var result: Result<LANSession, any Error>?
 
-    init(invitation: LANInvitation, listener: NWListener, bluetoothOnly: Bool = false) {
+    init(invitation: LANInvitation, listener: NWListener, bluetoothOnly: Bool = false, web: WebTransfer? = nil) {
+        self.web = web
         self.invitation = invitation
         self.listener = listener
         self.bluetoothOnly = bluetoothOnly
@@ -131,6 +133,10 @@ actor PairingListener {
             connection.cancel()
             return
         }
+        if let web, !web.network.permits(connection.endpoint) {
+            connection.cancel()
+            return
+        }
         guard bluetoothOnly else {
             authenticateCandidate(connection)
             return
@@ -165,14 +171,20 @@ actor PairingListener {
 
     private func authenticateCandidate(_ connection: NWConnection) {
         let id = UUID()
-        let wire = LANWire(connection)
+        let web = self.web
+        let port = listener.port?.rawValue
+        let wire = LANWire(connection, webSocket: web != nil)
         candidates[id] = Task { [weak self] in
             do {
-                let request = try await before(.seconds(5)) {
+                let request = try await before(web == nil ? .seconds(5) : LANWire.pairingTimeout) { () -> LANMessage? in
                     try await wire.start()
+                    if let web {
+                        guard let port, try await web.upgrade(wire, port: port) else { return nil }
+                    }
                     return try await wire.receiveControl()
                 }
-                guard let self else {
+                guard let request, let self else {
+                    await self?.removeCandidate(id)
                     wire.cancel()
                     return
                 }
@@ -225,7 +237,7 @@ actor PairingListener {
         do {
             try await wire.send(.accepted(version: version))
             try Task.checkCancellation()
-            let session = await LANSession.make(wire: wire, tunnel: tunnel, nearbyCode: verificationCode)
+            let session = await LANSession.make(wire: wire, displayID: invitation.nearbyDisplayID, tunnel: tunnel, nearbyCode: verificationCode)
             guard !stopped else {
                 await session.disconnect()
                 throw CancellationError()
