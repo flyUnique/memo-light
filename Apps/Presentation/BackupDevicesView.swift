@@ -5,6 +5,8 @@ struct BackupDevicesView: View {
     let model: BackupModel
     let showsPairing: Bool
     let openLibrary: () -> Void
+    @FocusState private var recoveryFocus: UUID?
+    @AccessibilityFocusState private var recoveryAccessibilityFocus: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -26,20 +28,20 @@ struct BackupDevicesView: View {
             }
             ForEach(model.peers, id: \.id) { peer in
                 Divider()
-                row(for: peer)
+                row(for: peer).id(peer.id)
             }
         }
         .backupPanel()
     }
 
     private var heading: some View {
-        BackupStageTitle("已配对设备", icon: "link")
+        BackupStageTitle(model.isReady ? "已配对设备" : "已断开连接", icon: "link")
     }
 
     @ViewBuilder private var addDevice: some View {
         if !showsPairing {
             Button(action: model.beginAddingDevice) {
-                Label("添加设备", systemImage: "plus")
+                Label(model.isReady ? "添加设备" : "连接其他设备", systemImage: "plus")
             }
             .buttonStyle(.bordered)
             .disabled(!model.canAddDevice)
@@ -62,28 +64,49 @@ struct BackupDevicesView: View {
                     }
                 }
             }
+            if peer.isConnected && (isTransferring(peer) || isWaiting(peer)) {
+                Text(peer.isWeb ? "断开后仍可在当前网页下载照片。继续传输需重新配对。" : "断开后已保存的照片会保留，继续时需重新配对。")
+                    .font(.callout).foregroundStyle(BackupPalette.muted)
+            }
             if let message = peer.message {
                 Text(message).font(.callout).foregroundStyle(BackupPalette.muted)
             }
             if model.singleRecipientProgressID != peer.id || !peer.isConnected, let progress = peer.progress {
                 if peer.phase == .sending {
                     CurrentPhotoProgress(progress: peer.photoProgress, receiving: false,
-                                         batchHasPendingPhotos: progress.pending > 0)
+                                         batchHasPendingPhotos: progress.pending > 0, web: peer.lastDeliveryWasWeb)
                     BackupProgressBar(completed: progress.total - progress.pending, total: progress.total)
                 }
-                BackupCounters(stored: progress.stored, skipped: progress.skipped,
-                               pending: progress.pending, failed: progress.failures.count)
+                if peer.phase == .finished || peer.phase == .failed || peer.phase == .declined,
+                   let previous = peer.lastSelection {
+                    SelectionPreview(selection: previous, failedIndices: progress.failedIndices, previous: true)
+                        .id(previous.id)
+                }
+                if !peer.lastDeliveryWasWeb || peer.phase != .declined {
+                    BackupCounters(stored: progress.stored, skipped: progress.skipped,
+                                   pending: progress.pending, failed: progress.failed, web: peer.lastDeliveryWasWeb,
+                                   running: peer.phase == .sending)
+                }
                 ForEach(progress.failureMessages.sorted(), id: \.self) { message in
                     Label(message, systemImage: "exclamationmark.circle")
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if peer.isConnected && model.singleRecipientProgressID != peer.id && canRetry(peer) {
-                Button("重试这一批") { model.retryPeer(peer.id) }
+            if peer.isConnected, model.singleRecipientProgressID != peer.id, let previous = peer.lastSelection,
+               canRetry(peer) || peer.phase == .finished {
+                let retry = canRetry(peer)
+                let title = retry ? "重试这一批" : "重发同一批"
+                Button(title) { model.retryPeer(peer) }
                     .buttonStyle(.bordered)
-                    .disabled(!model.canRetryPeer(peer.id))
-                    .accessibilityLabel("重试 \(peer.name) 的这一批")
+                    .disabled(!model.canRetryPeer(peer.id) || (!retry && !peer.isSelected))
+                    .accessibilityLabel("\(title) · \(peer.label) · \(previous.items.count) 张")
+                if !retry && !peer.isSelected {
+                    Text("请先勾选 \(peer.name)，再重发同一批。").font(.callout)
+                }
+            }
+            if peer.declinedIncoming {
+                Text("本批已拒绝 · 连接保留").font(.subheadline.weight(.semibold))
             }
             if let receipt = model.incomingResult(for: peer.id) {
                 let running = model.isReceiving(from: peer.id)
@@ -97,10 +120,9 @@ struct BackupDevicesView: View {
 
     private func receivingResult(_ receipt: LANBatchUpdate, peer: BackupModel.Peer, running: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            let title = if running { "正在接收照片" }
-                        else if !receipt.isFinished { "接收已中断" }
-                        else if receipt.failed > 0 { "接收完成，有照片备份失败" }
-                        else { "接收完成" }
+            let outcome = BatchOutcome.title(total: receipt.total, skipped: receipt.skipped, failed: receipt.failed,
+                                             pending: receipt.pending, acknowledged: receipt.isFinished)
+            let title = running ? "正在接收照片" : "上次接收 · \(outcome)"
             Text(title).font(.subheadline.weight(.semibold))
             if running {
                 CurrentPhotoProgress(progress: model.incomingPhoto(for: peer.id), receiving: true,
@@ -109,7 +131,11 @@ struct BackupDevicesView: View {
             }
             BackupCounters(stored: receipt.stored, skipped: receipt.skipped,
                            pending: receipt.pending, failed: receipt.failed)
-            if !running && receipt.stored > 0 {
+            ForEach(receipt.failureMessages.sorted(), id: \.self) { message in
+                Label(message, systemImage: "exclamationmark.circle").font(.callout)
+            }
+            if !running && receipt.stored + receipt.skipped > 0 {
+                Text("照片保存在光影拾记备份库。").font(.callout).foregroundStyle(BackupPalette.muted)
                 Button("打开备份库", action: openLibrary).buttonStyle(.bordered)
             }
         }
@@ -122,7 +148,7 @@ struct BackupDevicesView: View {
                 model.setPeerSelected(peer.id, selected: !peer.isSelected)
             } label: {
                 Label {
-                    Text("\(peer.name) · \(peer.channel.title)").font(.subheadline.weight(.semibold))
+                    Text(peer.label).font(.subheadline.weight(.semibold))
                 } icon: {
                     Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                         .foregroundStyle(BackupPalette.accent)
@@ -131,8 +157,8 @@ struct BackupDevicesView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!peer.isConnected || !model.canModifyPeers)
-            .accessibilityLabel("\(peer.name)，\(peer.channel.title)")
+            .disabled(!peer.isConnected || !model.canChooseTargets)
+            .accessibilityLabel(peer.label)
             .accessibilityHint("选择此设备接收照片")
             .accessibilityAddTraits(isChecked ? .isSelected : [])
 
@@ -152,15 +178,26 @@ struct BackupDevicesView: View {
 
     @ViewBuilder private func connectionActions(for peer: BackupModel.Peer) -> some View {
         if peer.isConnected {
-            let label = isTransferring(peer) ? "中止并断开" : "断开连接"
-            Button(label) { model.disconnectPeer(peer.id) }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("\(label) · \(peer.name)")
+            let label = isWaiting(peer) ? "取消等待并断开" : (isTransferring(peer) ? "中止并断开" : "断开连接")
+            Button(label) {
+                model.disconnectPeer(peer.id)
+                recoveryFocus = peer.id
+                recoveryAccessibilityFocus = peer.id
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("\(label) · \(peer.label)")
         } else {
-            Button("重新配对") { model.retryPeer(peer.id) }
-                .buttonStyle(.bordered)
-                .disabled(!model.canAddDevice)
-                .accessibilityLabel("重新配对 \(peer.name)")
+            Group {
+                if !model.isReady && model.peers.count == 1 {
+                    Button("重新配对") { model.reconnectPeer(peer.id) }.backupPrimaryAction()
+                } else {
+                    Button("重新配对") { model.reconnectPeer(peer.id) }.buttonStyle(.bordered)
+                }
+            }
+            .disabled(!model.canAddDevice)
+            .focused($recoveryFocus, equals: peer.id)
+            .accessibilityFocused($recoveryAccessibilityFocus, equals: peer.id)
+            .accessibilityLabel("重新配对 \(peer.label)")
             Button("移除设备") { model.removePeer(peer.id) }
                 .buttonStyle(.bordered)
                 .disabled(!model.canModifyPeers)
@@ -169,20 +206,23 @@ struct BackupDevicesView: View {
     }
 
     private func canRetry(_ peer: BackupModel.Peer) -> Bool {
-        peer.phase == .failed || peer.phase == .declined || (peer.progress?.failures.isEmpty == false)
+        peer.phase == .failed || peer.phase == .declined || (peer.progress?.failed ?? 0) > 0
     }
 
     private func isTransferring(_ peer: BackupModel.Peer) -> Bool {
-        peer.phase == .awaitingAcceptance || peer.phase == .sending
-            || model.isReceiving(from: peer.id)
+        peer.phase == .sending || model.isReceiving(from: peer.id)
+    }
+
+    private func isWaiting(_ peer: BackupModel.Peer) -> Bool {
+        peer.phase == .queued || peer.phase == .awaitingAcceptance
+            || (model.incomingCount != nil && model.shownIncomingPeerID == peer.id)
     }
 
     private func status(for peer: BackupModel.Peer) -> String {
-        let finished = peer.progress?.failures.isEmpty == false ? "部分照片备份失败" : "备份完成"
+        let finished = peer.outgoingOutcome.map { "上次发送 · " + $0 } ?? "本批未完成"
         if !peer.isConnected {
             switch peer.phase {
-            case .finished: return "\(finished) · 已断开连接"
-            case .failed: return "备份中断 · 已断开连接"
+            case .finished, .failed: return "\(finished) · 已断开连接"
             default: return "已断开连接"
             }
         }
@@ -193,7 +233,7 @@ struct BackupDevicesView: View {
         case .sending: "正在发送照片"
         case .finished: finished
         case .declined: "对方已拒绝本批"
-        case .failed: "本批照片备份失败"
+        case .failed: "本批未完成"
         }
     }
 }

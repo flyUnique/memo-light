@@ -34,6 +34,8 @@ final class MobilePairingTests: XCTestCase {
         do {
             let code = try XCTUnwrap(server.nearbyVerificationCode)
             XCTAssertEqual(client.nearbyVerificationCode, code)
+            XCTAssertEqual(server.displayID, client.displayID)
+            XCTAssertEqual(server.displayID.count, 6)
             async let hostApproval: Void = server.approve(receiver: hostLibrary, onBatchOffer: { $0 == 1 })
             try await client.approve(receiver: clientLibrary, onBatchOffer: { $0 == 1 })
             try await hostApproval

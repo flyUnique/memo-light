@@ -6,6 +6,7 @@ import BackupStorage
 import BackupSources
 import CryptoKit
 import Foundation
+import Network
 import Testing
 
 @MainActor
@@ -207,6 +208,61 @@ struct BackupModelTests {
     }
 
     @Test
+    func webInvitationUsesOneLinkAndLeavesOtherSessionsAndSelectionAlone() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let phone = try await pairSender(model) { _ in false }
+        model.select(items: [SourceItemID("one")], source: DelayedSource())
+        let selectionID = try #require(model.selection?.id)
+        model.beginAddingDevice()
+        model.startWebPairing { try await LANHost.startWeb(identity: TLSIdentity.generate(), network: .loopback) }
+        try await waitUntil { model.invitation != nil }
+        let first = try #require(model.invitation)
+        #expect(model.invitationStatus == "等待浏览器连接")
+        let groups = try #require(model.webFingerprint).split(separator: " ")
+        #expect(groups.count == 8 && groups.allSatisfy { $0.count == 8 })
+        #expect(groups.joined() == first.fingerprintHex.uppercased())
+        #expect(model.invitationPayload?.hasPrefix("https://127.0.0.1:") == true)
+        #expect(model.invitationPayload != first.qrPayload)
+        #expect(!model.canStartPairing && !model.publishesNearby)
+
+        model.selectChannel(.tailscale)
+        #expect(model.invitationPayload == nil && model.webFingerprint == nil)
+        #expect(!model.isBusy && model.isPairingAdditionalDevice)
+        model.startWebPairing { throw LANError.networkUnavailable }
+        #expect(!model.isBusy && model.notice == nil)
+        model.selectChannel(.localNetwork)
+        model.startWebPairing { throw LANError.invitationExpired }
+        try await waitUntil { !model.isBusy }
+        #expect(model.notice?.contains("网页链接已过期") == true)
+        model.startWebPairing { try await LANHost.startWeb(identity: TLSIdentity.generate(), network: .loopback) }
+        try await waitUntil { model.invitation != nil }
+        #expect(model.invitation != first && model.webFingerprint != nil)
+        model.cancelPairing()
+        #expect(model.invitationPayload == nil && model.webFingerprint == nil)
+        #expect(model.canSendToSelection && model.selection?.id == selectionID)
+        #expect(model.selectedPeers.map(\.displayID) == [phone.displayID])
+        await phone.disconnect()
+    }
+
+    @Test
+    func receiptForBrowserDeliveryDoesNotClaimPersistentBackup() {
+        #expect(BatchOutcome.title(total: 2, skipped: 1, failed: 0, pending: 0, web: true) == "网页已接收")
+        #expect(BatchOutcome.title(total: 2, skipped: 0, failed: 1, pending: 0, web: true).contains("1 张失败"))
+        #expect(BatchOutcome.title(total: 2, skipped: 0, failed: 0, pending: 1, web: true).contains("1 张未确认"))
+        #expect(BatchOutcome.title(total: 2, skipped: 0, failed: 0, pending: 0, acknowledged: false, web: true) ==
+                "发送中断 · 批次完成状态未确认")
+        // Reconnecting to the native client must not turn a previous web receipt into a stored backup.
+        var peer = BackupModel.Peer(id: UUID(), name: "设备 1", channel: .localNetwork, displayID: "ABCDEF", isWeb: true)
+        peer.progress = BackupProgress(total: 1)
+        peer.lastDeliveryWasWeb = peer.isWeb
+        peer.phase = .failed
+        peer.isWeb = false
+        #expect(peer.channelTitle == "局域网")
+        #expect(peer.outgoingOutcome == "发送中断 · 还有 1 张未确认")
+    }
+
+    @Test
     func nearbyBroadcastLossWithdrawsOnlyItsOwnInvitationAndAllowsRetry() async throws {
         let model = settings.makeModel { _, _ in
             try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
@@ -228,6 +284,7 @@ struct BackupModelTests {
         let first = try #require(model.invitation)
         let stale = try #require(broadcastLost)
         #expect(model.invitationStatus == "等待附近设备")
+        #expect(model.invitationPayload == nil && model.webFingerprint == nil)
         #expect(first.nearbyDisplayID.count == 6)
         stale("请打开蓝牙后重试。")
         #expect(model.invitation == nil && model.invitationStatus == nil)
@@ -453,7 +510,7 @@ struct BackupModelTests {
         #expect(model.selectionCount == 1)
 
         let recipient = try #require(model.peers.first)
-        model.retryPeer(recipient.id)
+        model.reconnectPeer(recipient.id)
         let (replacement, replacementPeer) = try await connect()
         model.setSession(replacement)
         model.approve()
@@ -580,7 +637,7 @@ struct BackupModelTests {
         await active.saveSettings(for: .tailscale)
         #expect(active.settingsFeedback(for: .tailscale) == "已保存。")
         #expect(active.selectedChannel == .tailscale && active.activeChannel == .localNetwork)
-        #expect(active.isAwaitingAcceptance && active.selectionCount == 1)
+        #expect(active.sendPhase == .awaitingAcceptance && active.selectionCount == 1)
         let otherWindow = settings.makeModel()
         await otherWindow.load()
         #expect(otherWindow.selectedChannel == .localNetwork)
@@ -625,6 +682,7 @@ struct BackupModelTests {
         #expect(mac.progress == nil && mac.selectionCount == 1)
 
         mac.send()
+        mac.confirmSend(try #require(mac.sendReview))
         try await waitUntil { phone.incomingCount == 1 }
         phone.decideIncoming(true)
         try await waitUntil { mac.sendPhase == .finished && phone.records.count == 1 }
@@ -712,6 +770,7 @@ struct BackupModelTests {
         #expect(mac.progress == nil && phone.progress == nil)
 
         phone.send()
+        phone.confirmSend(try #require(phone.sendReview))
         try await waitUntil { mac.incomingCount == 1 }
         mac.send()
         #expect(!mac.isRunning && mac.incomingCount == 1)
@@ -722,6 +781,7 @@ struct BackupModelTests {
     @Test
     func anIncomingOfferOnAnotherConnectionReturnsBusyAndCanRetry() async throws {
         let receiver = settings.makeModel()
+        await receiver.useBackupFolder(settings.directory)
         defer { receiver.closeWindow() }
         let first = try await pairSender(receiver) { _ in false }
         receiver.beginAddingDevice()
@@ -732,11 +792,15 @@ struct BackupModelTests {
         try await waitUntil { receiver.incomingCount == 1 && receiver.incomingPeerName == "设备 1" }
         await #expect(throws: LANError.sessionBusy) { try await second.beginBatch(count: 2) }
         #expect(receiver.incomingCount == 1 && receiver.incomingPeerName == "设备 1")
+        let staleRequest = try #require(receiver.pendingRequestID)
         receiver.decideIncoming(false)
         #expect(try await offer == false)
 
         async let retry = second.beginBatch(count: 2)
         try await waitUntil { receiver.incomingCount == 2 && receiver.incomingPeerName == "设备 2" }
+        receiver.respond(to: staleRequest, accepted: true)
+        receiver.respond(to: staleRequest, accepted: false)
+        #expect(receiver.incomingCount == 2 && !receiver.isReceivingBatch)
         receiver.decideIncoming(false)
         #expect(try await retry == false)
     }
@@ -771,7 +835,7 @@ struct BackupModelTests {
         #expect(peerIDs.count == 2)
         let replaced = try #require(peerIDs.last)
         model.disconnectPeer(replaced)
-        model.retryPeer(replaced)
+        model.reconnectPeer(replaced)
         let replacement = try await joinHost()
         #expect(model.peers.map(\.id) == peerIDs && model.peers.allSatisfy(\.isConnected))
         await first.disconnect()
@@ -877,7 +941,8 @@ struct BackupModelTests {
         #expect(model.peers.map(\.phase) == [.awaitingAcceptance, .declined, .awaitingAcceptance])
         let canRetry = model.canRetryPeer(secondID)
         try #require(canRetry)
-        model.retryPeer(secondID)
+        model.retryPeer(model.peers[1])
+        model.confirmSend(try #require(model.sendReview))
         #expect(model.peers[1].phase == .queued)
         #expect(!model.canRetryPeer(secondID))
         #expect(await secondReview.offerCount == 1)
@@ -972,7 +1037,7 @@ struct BackupModelTests {
         #expect(second.records.isEmpty)
         #expect(try digestOfFile(first.records[0].fileURL) == originalDigest)
 
-        sender.retryPeer(recipientIDs[1])
+        sender.retryPeer(sender.peers[1])
         try await waitUntil { second.incomingCount == 1 }
         #expect(first.incomingCount == nil)
         second.decideIncoming(true)
@@ -983,7 +1048,7 @@ struct BackupModelTests {
         sender.disconnectPeer(recipientIDs[1])
         try await waitUntil { !second.isReady }
         #expect(sender.peers.map(\.isConnected) == [true, false])
-        sender.retryPeer(recipientIDs[1])
+        sender.reconnectPeer(recipientIDs[1])
         #expect(sender.reconnectingPeerName == "设备 2")
         let (replacement, replacementPeer) = try await connect()
         sender.setSession(replacement)
@@ -1000,6 +1065,399 @@ struct BackupModelTests {
         try await waitUntil { !sender.isRunning }
         #expect(sender.peers.map { $0.progress?.skipped } == [1, 1])
         #expect(first.records.count == 1 && second.records.count == 1)
+    }
+
+    @Test
+    func batchOutcomesAndFailureReasonsKeepTheirDirection() throws {
+        #expect(BatchOutcome.title(total: 1, skipped: 0, failed: 1, pending: 0).contains("0 张成功"))
+        #expect(BatchOutcome.title(total: 3, skipped: 1, failed: 1, pending: 0).contains("2 张成功"))
+        #expect(BatchOutcome.title(total: 3, skipped: 3, failed: 0, pending: 0) == "3 张均已备份")
+        #expect(BatchOutcome.title(total: 3, skipped: 1, failed: 1, pending: 1).contains("1 张未确认"))
+        #expect(BatchOutcome.title(total: 3, skipped: 1, failed: 0, pending: 0) == "备份完成")
+        var receipt = LANBatchUpdate(total: 2)
+        let failure = LANItemFailure(BackupError.storage("private"))
+        let recorded = receipt.record(.itemError(id: UUID(), failure: failure))
+        #expect(recorded)
+        try receipt.finish(failed: 2)
+        #expect(receipt.failureMessages.count == 2)
+        #expect(receipt.failureMessages.contains { $0.contains("本机") })
+        #expect(receipt.failureMessages.contains { $0.contains("发送设备") })
+        #expect(receipt.failureMessages.allSatisfy { !$0.contains("private") })
+    }
+
+    @Test
+    func lostBatchAcknowledgementRetainsConfirmedItemsWithoutDeclaringSuccess() async throws {
+        let sender = settings.makeModel()
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        let parameters = LANWire.clientParameters(fingerprint: host.invitation.fingerprint)
+        let wire = LANWire(NWConnection(to: await host.loopbackEndpoint, using: parameters))
+        defer { wire.cancel(); sender.closeWindow() }
+        try await wire.start()
+        try await wire.send(.hello(version: LANWire.version, token: host.invitation.token))
+        guard case .accepted = try await wire.receiveControl(headerTimeout: .seconds(5)) else { throw LANError.invalidMessage }
+        sender.setSession(try await host.accept())
+        sender.approve()
+        try await wire.send(.ready(requiresBatch: true))
+        guard case .ready(true, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else { throw LANError.invalidMessage }
+        try await waitUntil { sender.canSend }
+        let sample = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Prototype/assets/lake.jpg")
+        let source = FilePhotoSource(files: [sample])
+        sender.select(items: source.itemIDs, source: source)
+        sender.send()
+        guard case .offerBatch(let offer, 1) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.batchDecision(id: offer, accepted: true))
+        guard case .probe(let probe, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.presence(id: probe, result: .alreadyPresent))
+        guard case .finishBatch(_, 0) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+            throw LANError.invalidMessage
+        }
+        wire.cancel()
+        try await waitUntil { !sender.isRunning && !sender.isReady }
+        let peer = try #require(sender.peers.first)
+        #expect(peer.phase == .failed && peer.progress?.skipped == 1)
+        #expect(peer.outgoingOutcome?.contains("未确认") == true)
+        sender.reconnectPeer(peer.id)
+        let replacement = try await pairSender(sender) { _ in false }
+        #expect(sender.canRetryPeer(peer.id) && sender.peers.first?.phase == .failed)
+        sender.setPeerSelected(peer.id, selected: false)
+        sender.retryPeer(sender.peers[0])
+        try await waitUntil { sender.peers.first?.phase == .declined }
+        await replacement.disconnect()
+    }
+
+    @Test
+    func resendingAReplacedOriginalDoesNotUploadTheReplacement() async throws {
+        let sender = settings.makeModel()
+        let remote = try TestSettings()
+        let receiver = remote.makeModel()
+        defer { sender.closeWindow(); receiver.closeWindow() }
+        await receiver.useBackupFolder(remote.directory)
+        let (host, client) = try await connect()
+        sender.setSession(host)
+        receiver.setSession(client)
+        sender.approve()
+        receiver.approve()
+        try await waitUntil { sender.canSend && receiver.canSend }
+        let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Prototype/assets")
+        let path = settings.directory.appendingPathComponent("same-path.jpg")
+        let original = samples.appendingPathComponent("lake.jpg")
+        try FileManager.default.copyItem(at: original, to: path)
+        let source = FilePhotoSource(files: [path])
+        sender.select(items: source.itemIDs, source: source, files: [path])
+        for attempt in 0..<4 {
+            if attempt == 2 {
+                try Data(contentsOf: samples.appendingPathComponent("coast.jpg")).write(to: path, options: .atomic)
+            }
+            if attempt == 3 { sender.select(items: source.itemIDs, source: source, files: [path]) }
+            if attempt == 0 || attempt == 3 {
+                sender.send()
+            } else {
+                sender.retryPeer(try #require(sender.peers.first))
+            }
+            try await waitUntil { receiver.incomingCount == 1 }
+            receiver.decideIncoming(true)
+            try await waitUntil { !sender.isRunning && !receiver.isReceivingBatch }
+            await receiver.refresh()
+            if attempt == 1 { #expect(sender.progress?.skipped == 1) }
+            if attempt == 2 {
+                #expect(sender.progress?.failedIndices == [0])
+                #expect(sender.progress?.stored == 0)
+                let originalDigest = try digestOfFile(original)
+                #expect(receiver.records.map(\.photo.digest) == [originalDigest])
+            }
+            #expect(receiver.records.count == (attempt == 3 ? 2 : 1))
+        }
+    }
+
+    @Test
+    func refreshingBeforeBatchFinishStillNotifiesOtherWindows() async throws {
+        let receiver = settings.makeModel()
+        defer { receiver.closeWindow() }
+        await receiver.useBackupFolder(settings.directory)
+        let folder = try #require(receiver.folder)
+        let sender = try await pairSender(receiver) { _ in false }
+        async let accepted = sender.beginBatch(count: 1)
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(true)
+        try #require(try await accepted)
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Prototype/assets/lake.jpg")
+        let source = FilePhotoSource(files: [url])
+        let result = await BackupRunner().run(items: source.itemIDs, source: source, receiver: sender)
+        try #require(result.stored == 1)
+        await receiver.refresh()
+        try #require(receiver.records.count == 1)
+
+        let notifications = AsyncStream.makeStream(of: URL.self)
+        let observer = NotificationCenter.default.addObserver(forName: BackupModel.libraryDidChange,
+                                                               object: nil, queue: nil) { change in
+            if let root = change.object as? URL { notifications.continuation.yield(root) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try await sender.finishBatch(failed: 0)
+        try await waitUntil { !receiver.isReceivingBatch }
+        notifications.continuation.finish()
+        #expect(await notifications.stream.contains(folder))
+        await sender.disconnect()
+    }
+
+    @Test
+    func anotherWindowCommitInvalidatesAnAlreadyLoadedInventory() async throws {
+        let viewer = settings.makeModel()
+        defer { viewer.closeWindow() }
+        await viewer.useBackupFolder(settings.directory)
+        await viewer.refresh(force: false)
+        #expect(viewer.records.isEmpty)
+        let second = try FileBackupRepository(root: #require(viewer.folder))
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Prototype/assets/lake.jpg")
+        let source = FilePhotoSource(files: [url])
+        let result = await BackupRunner().run(items: source.itemIDs, source: source, receiver: second)
+        try #require(result.stored == 1)
+        await viewer.refresh(force: false)
+        #expect(viewer.records.count == 1)
+    }
+
+    @Test
+    func addingAPeerDuringTransferPreservesTheCurrentRecipient() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let source = DelayedSource()
+        let first = try await pairSender(model) { _ in true }
+        model.select(items: [SourceItemID("1")], source: source)
+        model.send()
+        try await waitUntil { await source.isWaiting }
+        #expect(model.canAddDevice)
+        model.beginAddingDevice()
+        #expect(model.canStartPairing)
+        let (host, client) = try await connect()
+        model.setSession(host)
+        model.approve()
+        try await client.approve(receiver: UnusedReceiver(), onBatchOffer: { _ in false })
+        try await waitUntil { model.peers.count == 2 }
+        #expect(model.peers.map(\.phase) == [.sending, .idle])
+        #expect(model.selectedPeers.count == 2)
+        await source.finish()
+        try await waitUntil { !model.isRunning }
+        #expect(model.peers.map(\.phase) == [.finished, .idle])
+        await first.disconnect()
+        await client.disconnect()
+    }
+
+    @Test
+    func receivingAnAbortedPhotoDirectsTheUserToTheSendingDevice() throws {
+        var result = LANBatchUpdate(total: 1)
+        let failure = LANItemFailure(BackupError.sourceUnavailable)
+        let recorded = result.record(.itemError(id: UUID(), failure: failure))
+        #expect(recorded)
+        try result.finish(failed: 1)
+        #expect(result.failureMessages.contains { $0.contains("发送设备") })
+        #expect(!result.failureMessages.contains { $0.contains("本机") })
+    }
+
+    @Test
+    func unpreparedRetryRequiresReviewAndCannotChangeTargetsAfterConfirmation() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let peer = try await pairSender(model) { _ in false }
+        model.select(items: [SourceItemID("one")], source: DelayedSource())
+        model.send()
+        try await waitUntil { model.peers.first?.phase == .declined && !model.isRunning }
+        model.send()
+        let review = try #require(model.sendReview)
+        #expect(!model.isRunning)
+        let row = try #require(model.peers.first)
+        model.setPeerSelected(row.id, selected: false)
+        model.confirmSend(review)
+        #expect(!model.isRunning)
+        model.retryPeer(row)
+        let retry = try #require(model.sendReview)
+        #expect(!model.isRunning)
+        model.sendReview = nil
+        model.confirmSend(retry)
+        #expect(!model.isRunning)
+        await peer.disconnect()
+    }
+
+    @Test
+    func addingDevicesUsesTheSameRulesAsOtherClients() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/device-actions.csv")
+        let rows = try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline)
+        try #require(rows.count > 1)
+        for row in rows.dropFirst() {
+            let values = row.split(separator: ",")
+            try #require(values.count == 5)
+            let allowed = BackupModel.allowsAddingDevice(connected: try #require(Int(values[0])),
+                pairing: values[1] == "true", pendingReview: values[2] == "true")
+            #expect(allowed == (values[4] == "true"), "Unexpected action for \(row)")
+        }
+    }
+
+    @Test
+    func replayingPreviousRetryPreservesNewDraft() async throws {
+        let remoteSettings = try TestSettings()
+        let sender = settings.makeModel()
+        let receiver = remoteSettings.makeModel()
+        await receiver.useBackupFolder(remoteSettings.directory)
+        let (server, client) = try await connect()
+        sender.setSession(server)
+        receiver.setSession(client)
+        sender.approve()
+        receiver.approve()
+        defer { sender.closeWindow(); receiver.closeWindow() }
+        try await waitUntil { sender.canSend && receiver.canSend }
+        let samples = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Prototype/assets")
+        let lake = samples.appendingPathComponent("lake.jpg")
+        let coast = samples.appendingPathComponent("coast.jpg")
+        let draftA = FilePhotoSource(files: [lake])
+        let draftB = FilePhotoSource(files: [coast])
+        sender.select(items: draftA.itemIDs, source: draftA)
+        sender.send()
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(false)
+        try await waitUntil { sender.canSend && sender.peers.first?.phase == .declined }
+        sender.select(items: draftB.itemIDs, source: draftB)
+        let newSelection = try #require(sender.selection?.id)
+        let peer = try #require(sender.peers.first)
+        try #require(sender.singleRecipientProgressID == nil && sender.canRetryPeer(peer.id))
+        sender.setPeerSelected(peer.id, selected: false)
+        sender.retryPeer(peer)
+        sender.confirmSend(try #require(sender.sendReview))
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(true)
+        try await waitUntil { sender.canSend && receiver.records.count == 1 }
+        try #require(try digestOfFile(receiver.records[0].fileURL) == digestOfFile(lake))
+        try #require(sender.sendPhase == .finished && !sender.canSendToSelection && sender.progress?.stored == 1)
+        sender.retryPeer(sender.peers[0])
+        #expect(!sender.isRunning)
+        sender.setPeerSelected(peer.id, selected: true)
+        sender.retryPeer(peer)
+        #expect(!sender.isRunning)
+        sender.retryPeer(sender.peers[0])
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(true)
+        try await waitUntil { sender.canSend && (sender.progress?.skipped == 1 || receiver.records.count == 2) }
+        #expect(receiver.records.count == 1 && sender.progress?.skipped == 1)
+        #expect(sender.selection?.id == newSelection && sender.singleRecipientProgressID == nil)
+        sender.send(expectedConnections: [peer.connectionID], selectionID: newSelection)
+        try await waitUntil { receiver.incomingCount == 1 }
+        receiver.decideIncoming(true)
+        try await waitUntil { sender.canSend && receiver.records.count == 2 }
+        let hasB = try receiver.records.contains { try digestOfFile($0.fileURL) == digestOfFile(coast) }
+        #expect(hasB)
+        sender.retryPeer(peer)
+        #expect(!sender.isRunning)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_REVIEW_TIMEOUT"] == "1"))
+    func reviewExpiryRequiresPairingWithoutGuessingOnTheSender() async throws {
+        let remoteSettings = try TestSettings()
+        let sender = settings.makeModel()
+        let receiver = remoteSettings.makeModel()
+        let (server, client) = try await connect()
+        sender.setSession(server)
+        receiver.setSession(client)
+        sender.approve()
+        receiver.approve()
+        defer { sender.closeWindow(); receiver.closeWindow() }
+        try await waitUntil { sender.canSend && receiver.canSend }
+        sender.select(items: [SourceItemID("demo")], source: DelayedSource())
+        sender.send()
+        try await waitUntil { receiver.incomingCount == 1 }
+        try #require(receiver.folder == nil)
+        let until = try #require(receiver.incomingDeadline)
+        let start = ContinuousClock.now
+        #expect(start.duration(to: until) > .seconds(85) && start.duration(to: until) <= .seconds(90))
+        while receiver.isReady && ContinuousClock.now - start < .seconds(105) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await waitUntil { !sender.isReady && !receiver.isReady }
+        #expect(receiver.incomingCount == nil && receiver.incomingDeadline == nil && sender.selectionCount == 1)
+        #expect(receiver.notice?.contains("规定时间") == true)
+        #expect(receiver.expiredReviewPeer?.id == receiver.peers.first?.id)
+        receiver.dismissReviewExpiry()
+        #expect(receiver.expiredReviewPeer == nil)
+        #expect(sender.notice?.contains("规定时间") == false)
+    }
+
+    @Test
+    func reconnectOrAddAnotherDeviceOnlyResumesTheChosenRow() async throws {
+        for useDeviceRow in [false, true] {
+            let model = settings.makeModel()
+            let originalSettings = try TestSettings()
+            let original = originalSettings.makeModel()
+            let (one, other) = try await connect()
+            model.setSession(one)
+            original.setSession(other)
+            model.approve()
+            original.approve()
+            defer { model.closeWindow(); original.closeWindow() }
+            try await waitUntil { model.canSend && original.canSend }
+            let first = try #require(model.peers.first)
+            model.select(items: [SourceItemID("test")], source: DelayedSource())
+            model.send()
+            try await waitUntil { original.incomingCount == 1 }
+            let previous = try #require(model.peers.first)
+            model.setPeerSelected(first.id, selected: false)
+            original.disconnectPeer(try #require(original.peers.first?.id))
+            try await waitUntil { !model.isReady && !model.isRunning }
+            if useDeviceRow { model.reconnectPeer(first.id) } else { model.beginAddingDevice() }
+            try #require(model.canStartPairing)
+            let replacement = try await pairSender(model) { _ in false }
+            try await waitUntil { model.canSend }
+            #expect(model.peers.count == (useDeviceRow ? 1 : 2))
+            #expect(model.peers.first?.id == first.id && model.peers.first?.progress?.pending == 1)
+            #expect(model.peers.first?.isConnected == useDeviceRow)
+            #expect(model.peers.last?.displayID == replacement.displayID)
+            #expect(model.selectedPeers.count == 1)
+            model.retryPeer(previous)
+            model.send(expectedConnections: [previous.connectionID], selectionID: previous.lastSelection?.id)
+            if useDeviceRow { model.reconnectPeer(first.id) }
+            #expect(!model.isRunning && model.selectionCount == 1)
+            #expect(!model.isPairingAdditionalDevice)
+            await replacement.disconnect()
+        }
+    }
+
+    @Test
+    func incomingBlocksOnlyTheSelectedPeerAndNeverSilentlyChangesTheTargets() async throws {
+        let model = settings.makeModel()
+        let first = try await pairSender(model) { _ in false }
+        model.beginAddingDevice()
+        let review = BatchReview()
+        let second = try await pairSender(model) { await review.decide($0) }
+        defer { model.closeWindow() }
+        try await waitUntil { model.peers.count == 2 }
+        model.select(items: [SourceItemID("one")], source: DelayedSource())
+        let original = model.selectedPeers.map(\.connectionID)
+        async let offer = first.beginBatch(count: 1)
+        try await waitUntil { model.incomingCount == 1 }
+        #expect(model.incomingPeerLabel?.contains(first.displayID) == true)
+        #expect(model.incomingDeadline != nil && !model.canSendToSelection)
+        model.send()
+        #expect(!model.isRunning && model.selectedPeers.count == 2)
+        model.setPeerSelected(model.peers[0].id, selected: false)
+        model.send(expectedConnections: original)
+        #expect(!model.isRunning && model.canSendToSelection)
+        model.send(expectedConnections: [original[1]])
+        try await waitUntil { await review.offeredCount == 1 }
+        #expect(model.incomingCount == 1 && model.peers.first?.phase == .idle)
+        await review.decline()
+        model.decideIncoming(false)
+        #expect(try await offer == false)
+        #expect(model.incomingDeadline == nil && model.peers.first?.declinedIncoming == true)
+        await first.disconnect()
+        await second.disconnect()
     }
 
     private func digestOfFile(_ url: URL) throws -> String {

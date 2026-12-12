@@ -109,17 +109,23 @@ struct BackupCounters: View {
     let skipped: Int
     let pending: Int
     let failed: Int
+    var web = false
+    var running = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) { tiles }
             VStack(spacing: 8) { tiles }
         }
+        if web && !running && stored + skipped > 0 {
+            Text("网页已校验收到的照片。请在刷新或关闭网页前下载保存。")
+                .font(.callout).foregroundStyle(BackupPalette.muted)
+        }
     }
 
     @ViewBuilder private var tiles: some View {
-        tile("新增", stored, tone: BackupPalette.success)
-        tile("已备份", skipped, tone: BackupPalette.ink)
+        tile(web ? "网页收到" : "新增", stored, tone: BackupPalette.success)
+        tile(web ? "网页已有" : "已备份", skipped, tone: BackupPalette.ink)
         tile("未完成", pending, tone: BackupPalette.ink)
         if failed > 0 { tile("失败", failed, tone: BackupPalette.warning) }
     }
@@ -176,6 +182,10 @@ actor FileThumbnailLoader {
 
     init() {
         cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    func isCurrent(_ record: BackupRecord) -> Bool {
+        BackupFileRevision(readableFile: record.fileURL) == record.fileRevision
     }
 
     func image(for file: URL, expectedRevision: BackupFileRevision? = nil) -> CGImage? {

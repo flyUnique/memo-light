@@ -39,6 +39,7 @@ struct BackupPairingView: View {
     @State private var renderedCode: PairingCodeImage.Rendered?
     #if os(macOS)
     @State private var copyFailed = false
+    let openIncomingRequest: () -> Void
     #else
     let compact: Bool
     #endif
@@ -68,14 +69,14 @@ struct BackupPairingView: View {
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled { copiedAt = nil }
             }
-            .onChange(of: model.invitation) {
+            .onChange(of: model.invitationPayload) {
                 copiedAt = nil
                 #if os(macOS)
                 copyFailed = false
                 #endif
             }
-            .task(id: model.invitation) {
-                guard !model.publishesNearby, let payload = model.invitation?.qrPayload else {
+            .task(id: model.invitationPayload) {
+                guard let payload = model.invitationPayload else {
                     renderedCode = nil
                     return
                 }
@@ -100,30 +101,27 @@ struct BackupPairingView: View {
         }
     }
 
-    private var reconnecting: Bool {
-        model.sendPhase == .interrupted || model.incomingProgress?.isFinished == false
-    }
-
     private var additionalPairingTitle: String? {
         if let name = model.reconnectingPeerName { return "重新配对 \(name)" }
+        if !model.isReady && !model.peers.isEmpty { return "连接其他设备" }
         return model.isPairingAdditionalDevice ? "添加设备" : nil
     }
 
     private var replacementInstructions: String? {
-        model.reconnectingPeerName.map { "请和之前标记为「\($0)」的设备配对。" }
+        model.reconnectingPeerName.map { "请和原来的「\($0)」配对。确认后沿用该行的选片和结果，不会自动发送。" }
     }
 
     #if os(macOS)
     private var macPairing: some View {
         let waiting = model.invitation != nil
         let instructions: String
-        if let replacementInstructions {
+        if let guidance = model.pairingGuidance {
+            instructions = "\(guidance)请在侧栏「设置」（齿轮图标）中保存连接参数。"
+        } else if let replacementInstructions {
             instructions = replacementInstructions
-        } else if reconnecting {
-            instructions = "重新配对后，可继续发送上一批照片。接收端会跳过已有的副本。"
         } else {
             instructions = switch model.selectedChannel {
-            case .localNetwork: "两台设备可加入同一 Wi-Fi。Mac 和 iPhone 也可在附近通过 Wi-Fi 直连。"
+            case .localNetwork: "两台设备可加入同一 Wi-Fi，Apple 设备也可直连。另一台设备没装光影拾记时，可用网页传输。"
             case .tailscale: "两台设备连接同一 Tailscale 网络后，在另一台设备上扫描或粘贴配对码。"
             case .relay: "通过中继服务器连接两台设备。在另一台设备上扫描或粘贴配对码。"
             case .bluetooth: "开启两端蓝牙并让设备靠近。在另一台设备上查找附近设备后，在两端核对校验码。"
@@ -132,8 +130,8 @@ struct BackupPairingView: View {
         return VStack(alignment: .leading, spacing: 14) {
             PairingCardLayout {
                 MemolightHero(
-                    title: additionalPairingTitle ?? (reconnecting ? "重新连接设备" : "连接设备"),
-                    detail: model.notice ?? model.pairingGuidance ?? instructions,
+                    title: additionalPairingTitle ?? "连接设备",
+                    detail: model.notice ?? instructions,
                     fillsAvailableHeight: true
                 ) {
                     ViewThatFits(in: .horizontal) {
@@ -143,20 +141,8 @@ struct BackupPairingView: View {
                 }
                 .pairingFace(visible: !waiting)
 
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 26) {
-                        invitationControls
-                            .frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
-                        ticket
-                    }
-                    VStack(alignment: .leading, spacing: 18) {
-                        invitationControls
-                        ticket.frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(maxHeight: .infinity)
-                .backupPanel()
-                .pairingFace(visible: waiting && !model.publishesNearby)
+                invitationPanel
+                    .pairingFace(visible: waiting && !model.publishesNearby)
 
                 nearbyWaiting
                     .frame(maxHeight: .infinity)
@@ -182,6 +168,11 @@ struct BackupPairingView: View {
                 Button("开启附近配对") { model.startPairing(nearby: makeNearbyPublication()) }
                     .heroSecondaryAction()
                     .disabled(!model.canStartPairing)
+                Button("开启网页传输") { model.startWebPairing() }
+                    .heroSecondaryAction()
+                    .disabled(!model.canStartPairing)
+                    .accessibilityIdentifier("startWebTransfer")
+                    .help("生成临时链接，让同一局域网中的设备通过浏览器收发照片。")
             }
         }
         Button("取消配对", action: model.cancelPairing)
@@ -232,12 +223,12 @@ struct BackupPairingView: View {
                 Text(message).foregroundStyle(BackupPalette.warning)
             }
             manualCodeForm
-            if model.incomingCount != nil {
-                Button("查看接收请求") {
+            if model.incomingCount != nil || model.expiredReviewPeerID != nil {
+                IncomingRequestBanner(model: model) {
                     if model.isBusy { model.cancelPairing() }
                     showsManualEntry = false
+                    openIncomingRequest()
                 }
-                .backupPrimaryAction()
             }
             Button("关闭") {
                 if model.isBusy { model.cancelPairing() }
@@ -251,15 +242,48 @@ struct BackupPairingView: View {
         .task { editingCode = true }
     }
 
+    private var invitationPanel: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 26) {
+                invitationControls
+                    .frame(minWidth: 280, idealWidth: 320, maxWidth: .infinity, alignment: .leading)
+                ticket
+            }
+            VStack(alignment: .leading, spacing: 18) {
+                invitationControls
+                ticket.frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .backupPanel()
+    }
+
+    // Reserve the larger set of instructions, but share the QR image and its live countdown.
     private var invitationControls: some View {
-        BackupStageTitle(
-            (model.activeChannel ?? model.selectedChannel) == .localNetwork ? "等待扫码" : "等待连接",
-            icon: "qrcode.viewfinder",
-            detail: "在另一台设备上扫描或粘贴配对码，然后在两台设备上确认配对。"
+        let web = model.webFingerprint != nil
+        return ZStack(alignment: .leading) {
+            invitationControls(web: false).pairingFace(visible: !web)
+            if model.selectedChannel == .localNetwork {
+                invitationControls(web: true).pairingFace(visible: web)
+            }
+        }
+    }
+
+    private func invitationControls(web: Bool) -> some View {
+        let title = (model.activeChannel ?? model.selectedChannel) == .localNetwork ? "等待扫码" : "等待连接"
+        return BackupStageTitle(
+            web ? "等待浏览器连接" : title, icon: web ? "globe" : "qrcode.viewfinder",
+            detail: web ? "仅限同一局域网。用相机扫码或分享链接，供一台设备在浏览器中打开。"
+                        : "在另一台设备上扫描或粘贴配对码，然后在两台设备上确认配对。"
         ) {
+            if web {
+                Text("设备 \(model.invitation?.nearbyDisplayID ?? "000000") · 局域网 · 网页")
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                certificateFingerprint
+            }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { invitationActions }
-                VStack(alignment: .leading, spacing: 8) { invitationActions }
+                HStack(spacing: 10) { invitationActions(web: web) }
+                VStack(alignment: .leading, spacing: 8) { invitationActions(web: web) }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -272,15 +296,29 @@ struct BackupPairingView: View {
         }
     }
 
+    private var certificateFingerprint: some View {
+        // Keep the web face's natural height stable even before a link has been created.
+        let fingerprint = model.webFingerprint ?? "00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000"
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("连接前请核对浏览器证书详情中的 SHA-256 指纹。无法核对或不一致时，请取消配对。")
+                .font(.callout).foregroundStyle(BackupPalette.muted)
+            Text(verbatim: fingerprint)
+                .font(.system(.callout, design: .monospaced).weight(.medium))
+                .textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var invitationFeedback: String? {
         guard model.invitation != nil else { return nil }
         return copyFailed ? "复制失败，请重试或扫码。" : model.notice
     }
 
-    @ViewBuilder private var invitationActions: some View {
+    @ViewBuilder private func invitationActions(web: Bool) -> some View {
+        let title = web ? "复制链接" : "复制配对码"
         Button(action: copyInvitation) {
             ZStack {
-                Label("复制配对码", systemImage: "doc.on.doc")
+                Label(title, systemImage: "doc.on.doc")
                     .opacity(copiedAt == nil ? 1 : 0)
                 if copiedAt != nil {
                     Label("已复制", systemImage: "checkmark")
@@ -292,9 +330,9 @@ struct BackupPairingView: View {
             .frame(minHeight: 20)
         }
         .tint(BackupPalette.actionFill)
-        .accessibilityIdentifier("copyPairingCode")
-        .accessibilityLabel(copiedAt == nil ? "复制配对码" : "已复制")
-        .help("复制后，可在另一台设备上打开「使用配对码连接」并粘贴。")
+        .accessibilityIdentifier(web ? "copyWebLink" : "copyPairingCode")
+        .accessibilityLabel(copiedAt == nil ? title : "已复制")
+        .help(web ? "只把一次性链接发给要连接的设备。" : "复制后，可在另一台设备上打开「使用配对码连接」并粘贴。")
 
         Button(action: model.cancelPairing) {
             Text("取消配对")
@@ -313,9 +351,8 @@ struct BackupPairingView: View {
     private var phonePairing: some View {
         VStack(alignment: .leading, spacing: 14) {
             MemolightHero(
-                title: additionalPairingTitle ?? (reconnecting ? "重新连接设备" : "连接设备"),
-                detail: replacementInstructions ?? (reconnecting ? "重新配对后可继续发送已选照片。"
-                    : "扫描另一台设备的配对码，或在这台设备上创建邀请。"),
+                title: additionalPairingTitle ?? "连接设备",
+                detail: replacementInstructions ?? "扫描另一台设备的配对码，或在这台设备上创建邀请。",
                 prefersHorizontalArt: !compact
             ) {
                 if model.isBusy {
@@ -487,7 +524,7 @@ struct BackupPairingView: View {
 
     private var phoneCreatorInstructions: String {
         switch model.selectedChannel {
-        case .localNetwork: "两台设备可加入同一 Wi-Fi。Apple 设备也可在附近通过 Wi-Fi 直连。"
+        case .localNetwork: "两台设备可加入同一 Wi-Fi，Apple 设备也可直连。附近配对使用蓝牙发现，通过局域网传输。"
         case .tailscale: "两台设备需加入同一 Tailscale 网络。"
         case .relay: "两台设备通过配置的公网中继连接。"
         case .bluetooth: "开启两台设备的蓝牙并让它们靠近。"
@@ -550,7 +587,7 @@ struct BackupPairingView: View {
         ) {
             Text("设备 \(invitationID) · \(channel.title)")
                 .font(.subheadline.monospacedDigit().weight(.semibold))
-            if let expiry = model.invitation?.expiresAt {
+            if model.publishesNearby, let expiry = model.invitation?.expiresAt {
                 HStack {
                     Text("有效期")
                     Text(expiry, style: .timer).monospacedDigit()
@@ -563,11 +600,12 @@ struct BackupPairingView: View {
     }
 
     private func copyInvitation() {
-        guard !model.publishesNearby, let invitation = model.invitation else { return }
+        guard let invitation = model.invitation, invitation.expiresAt > Date(),
+              let payload = model.invitationPayload else { return }
         #if os(macOS)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        copyFailed = !pasteboard.setString(invitation.qrPayload, forType: .string)
+        copyFailed = !pasteboard.setString(payload, forType: .string)
         if copyFailed {
             copiedAt = nil
             AccessibilityNotification.Announcement("复制失败，请重试或扫码。").post()
@@ -575,23 +613,23 @@ struct BackupPairingView: View {
         }
         #else
         UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: invitation.qrPayload]],
+            [[UTType.plainText.identifier: payload]],
             options: [.localOnly: true, .expirationDate: invitation.expiresAt]
         )
         #endif
         copiedAt = Date()
-        AccessibilityNotification.Announcement("已复制配对码").post()
+        AccessibilityNotification.Announcement(model.webFingerprint == nil ? "已复制配对码" : "已复制链接").post()
     }
 
     private var ticket: some View {
-        let payload = model.publishesNearby ? nil : model.invitation?.qrPayload
+        let payload = model.invitationPayload
         return VStack(spacing: 10) {
             PairingCodeImage(rendered: renderedCode?.payload == payload ? renderedCode : nil,
                              isWaitingForImage: payload != nil)
             HStack(spacing: 5) {
                 Image(systemName: "timer").accessibilityHidden(true)
                 Text("有效期")
-                if let expiration = model.invitation?.expiresAt {
+                if let expiration = model.invitation?.expiresAt, payload != nil {
                     Text(expiration, style: .timer)
                 } else {
                     Text(verbatim: "0:00")
@@ -610,9 +648,19 @@ struct BackupPairingView: View {
                 "确认配对", icon: "link",
                 detail: replacementInstructions ?? "两端确认后，都可以选择照片发送。"
             )
-            if let channel = model.activeChannel {
-                Text("接入渠道 · \(channel.title)").font(.subheadline)
+            if let channel = model.activeChannelTitle {
+                Text("接入渠道 · \(channel)").font(.subheadline)
             }
+            if let displayID = model.pendingDisplayID {
+                Text("本次连接 · \(displayID)").font(.headline.monospacedDigit())
+            }
+            #if os(macOS)
+            if model.webFingerprint != nil {
+                certificateFingerprint
+                Text("请确认对方浏览器显示相同的设备标识。网页收到的照片需下载保存。")
+                    .font(.callout).foregroundStyle(BackupPalette.muted)
+            }
+            #endif
             if let code = model.nearbyVerificationCode {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("核对校验码").font(.subheadline.weight(.semibold))

@@ -18,9 +18,11 @@ struct BackupView: View {
     @State private var nearbySearch: NearbySearch?
     @State private var showsManualPairing = false
     @State private var incomingNavigation = 0
+    @State private var expiryNavigation: UUID?
+    @State private var visibleRequestID: UUID?
+    private enum ScrollTarget { case incoming }
     #if os(macOS)
     @Environment(\.controlActiveState) private var windowActivity
-    @State private var selectedFiles: [URL] = []
     @State private var filePanel: NSOpenPanel?
     #else
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -32,13 +34,16 @@ struct BackupView: View {
     @State private var tagTask: Task<Void, Never>?
     @State private var photoPicker: PhotoPickerRequest?
     @State private var photoDraft = IndexSet()
+    @State private var accessRefresh: Task<Void, Never>?
     @State private var interruptedPicker: PhotoPickerRequest?
     @State private var isOpeningPicker = false
+    @State private var photoAccessDenied = false
     @State private var preview: URL?
 
     private struct PhotoPickerRequest: Identifiable {
         let id = UUID()
         let assets: PHFetchResult<PHAsset>
+        let limited: Bool
     }
 
     #endif
@@ -55,6 +60,25 @@ struct BackupView: View {
             .foregroundStyle(BackupPalette.ink)
             .tint(BackupPalette.accent)
             .task { await model.load() }
+            .alert("核对上次选片", isPresented: .constant(model.sendReview != nil), presenting: model.sendReview) { review in
+                Button("取消", role: .cancel) { model.sendReview = nil }
+                Button("确认发送") { model.confirmSend(review) }
+            } message: { review in
+                Text("上次有照片未能读取。请确认选片未变，或重新选择照片。共 \(review.selection.items.count) 张。")
+            }
+            .task(id: model.pendingRequestID) {
+                guard let deadline = model.incomingDeadline, let count = model.incomingCount else { return }
+                AccessibilityNotification.Announcement("\(model.incomingPeerLabel ?? "对方设备") 请求发送 \(count) 张照片，请查看接收请求。").post()
+                do {
+                    try await Task.sleep(until: deadline.advanced(by: .seconds(-15)), clock: .continuous)
+                    try Task.checkCancellation()
+                    AccessibilityNotification.Announcement("接收确认还剩 15 秒。").post()
+                } catch {}
+            }
+            .onChange(of: model.expiredReviewPeerID) { _, peerID in
+                guard peerID != nil, let peer = model.expiredReviewPeer else { return }
+                AccessibilityNotification.Announcement("\(peer.name) 的接收请求已超时。请重新配对。").post()
+            }
             .onChange(of: section) { _, selected in
                 if selected == .library { Task { await model.refresh(force: false) } }
                 if selected == .settings { Task { await model.refreshSavedParameters() } }
@@ -101,8 +125,9 @@ struct BackupView: View {
                     model.appDidEnterBackground()
                     nearbySearch = nil
                     tagTask?.cancel()
-                } else if phase == .active && section == .library {
-                    Task { await model.refresh() }
+                } else if phase == .active {
+                    if section == .library { Task { await model.refresh() } }
+                    if photoAccessDenied || photoPicker != nil { refreshPhotoAccess() }
                 }
             }
             .onChange(of: model.isReady) { _, ready in
@@ -115,8 +140,8 @@ struct BackupView: View {
             .onDisappear { tagTask?.cancel() }
             .sheet(item: $photoPicker) { request in
                 PhotoSelectionView(
-                    assets: request.assets, selected: $photoDraft,
-                    viewIncoming: model.incomingCount == nil ? nil : {
+                    assets: request.assets, selected: $photoDraft, limited: request.limited, model: model,
+                    viewIncoming: {
                         interruptedPicker = request
                         photoPicker = nil
                         openIncomingRequest()
@@ -145,13 +170,17 @@ struct BackupView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { showScanner = false }
                         }
-                        if model.incomingCount != nil {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("查看接收请求") {
-                                    showScanner = false
-                                    openIncomingRequest()
-                                }
+                        ToolbarItem(placement: .bottomBar) {
+                            Button("使用配对码连接") {
+                                showScanner = false
+                                showsManualPairing = true
                             }
+                        }
+                    }
+                    .safeAreaInset(edge: .top) {
+                        IncomingRequestBanner(model: model) {
+                            showScanner = false
+                            openIncomingRequest()
                         }
                     }
                 }
@@ -201,11 +230,7 @@ struct BackupView: View {
         switch destination {
         case .guide:
             VStack(spacing: 0) {
-                if model.incomingCount != nil {
-                    incomingRequestButton
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding()
-                }
+                IncomingRequestBanner(model: model, action: openIncomingRequest)
                 UserGuideView(session: guideSession)
             }
             .accessibilityIdentifier(destination.identifier)
@@ -256,13 +281,20 @@ struct BackupView: View {
                 .padding(.vertical, 16)
                 #endif
             }
-            .onChange(of: incomingNavigation) {
-                if destination == .work { scroll.scrollTo(destination, anchor: .top) }
-            }
-            .onAppear {
-                if destination == .work && model.incomingCount != nil {
-                    scroll.scrollTo(destination, anchor: .top)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if destination != .work || visibleRequestID != model.pendingRequestID || model.pendingRequestID == nil {
+                    IncomingRequestBanner(model: model, action: openIncomingRequest)
                 }
+            }
+            .onChange(of: incomingNavigation, initial: true) {
+                guard destination == .work else { return }
+                if model.incomingCount != nil {
+                    scroll.scrollTo(ScrollTarget.incoming, anchor: .top)
+                } else if let id = expiryNavigation, id == model.expiredReviewPeerID {
+                    scroll.scrollTo(id, anchor: .top)
+                    model.dismissReviewExpiry()
+                }
+                expiryNavigation = nil
             }
         }
         .id(destination)
@@ -297,18 +329,13 @@ struct BackupView: View {
 
     @ViewBuilder
     private func headerAccessory(_ destination: WorkspaceSection) -> some View {
-        if destination != .work, model.incomingCount != nil {
-            incomingRequestButton
-        } else if destination != .settings {
+        if destination != .settings {
             connectionStatus
         }
     }
 
-    private var incomingRequestButton: some View {
-        Button("查看接收请求", action: openIncomingRequest).backupPrimaryAction()
-    }
-
     private func openIncomingRequest() {
+        expiryNavigation = model.incomingCount == nil ? model.expiredReviewPeerID : nil
         section = .work
         incomingNavigation += 1
     }
@@ -325,7 +352,7 @@ struct BackupView: View {
         let color: Color
         let connected = model.peers.filter(\.isConnected)
         if model.hasPendingPeer {
-            label = model.activeChannel.map { "等待确认配对 · \($0.title)" } ?? "等待确认配对"
+            label = model.activeChannelTitle.map { "等待确认配对 · \($0)" } ?? "等待确认配对"
             color = BackupPalette.warning
         } else if let waiting = model.invitationStatus {
             label = waiting
@@ -334,10 +361,10 @@ struct BackupView: View {
             label = "正在创建邀请"
             color = BackupPalette.warning
         } else if model.isBusy {
-            label = model.activeChannel.map { "正在连接 · \($0.title)" } ?? "正在连接"
+            label = model.activeChannelTitle.map { "正在连接 · \($0)" } ?? "正在连接"
             color = BackupPalette.warning
         } else if let first = connected.first {
-            label = connected.count == 1 ? "设备已配对 · \(first.channel.title)" : "已配对 \(connected.count) 台设备"
+            label = connected.count == 1 ? "设备已配对 · \(first.channelTitle)" : "已配对 \(connected.count) 台设备"
             color = BackupPalette.success
         } else {
             label = "设备未配对"
@@ -375,13 +402,23 @@ struct BackupView: View {
     }
 
     private var showsPairing: Bool {
-        !model.isReady || model.isPairingAdditionalDevice || model.hasPendingPeer
+        model.peers.isEmpty || model.isPairingAdditionalDevice || model.hasPendingPeer
     }
 
     private func workspace(compact: Bool) -> some View {
-        let showsIncoming = model.incomingCount != nil || model.isReceivingBatch
+        let requestID = model.pendingRequestID
+        let showsIncoming = requestID != nil || model.isReceivingBatch
         return VStack(alignment: .leading, spacing: 14) {
-            if showsIncoming { batch(incomingOnly: true) }
+            if showsIncoming {
+                batch(incomingOnly: true)
+                    .id(ScrollTarget.incoming)
+                    .onGeometryChange(for: UUID?.self) { geometry in
+                        let frame = geometry.frame(in: .scrollView)
+                        let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
+                        return frame.maxY >= 80 && frame.minY < viewport * 0.55 ? requestID : nil
+                    } action: { visibleRequestID = $0 }
+                    .onDisappear { visibleRequestID = nil }
+            }
             if showsPairing { pairing(compact: compact) }
             if !model.peers.isEmpty {
                 BackupDevicesView(model: model, showsPairing: showsPairing, openLibrary: { section = .library })
@@ -397,7 +434,7 @@ struct BackupView: View {
     private func pairing(compact: Bool) -> some View {
         #if os(macOS)
         BackupPairingView(
-            model: model, makeNearbyPublication: makeNearbyPublication,
+            model: model, makeNearbyPublication: makeNearbyPublication, openIncomingRequest: openIncomingRequest,
             showsManualEntry: $showsManualPairing, openNearby: { nearbySearch = NearbySearch() }
         )
         #else
@@ -441,12 +478,6 @@ struct BackupView: View {
         let nearbyScanner = search.scanner
         return NavigationStack {
             List {
-                if model.incomingCount != nil {
-                    Button("查看接收请求") {
-                        nearbySearch = nil
-                        openIncomingRequest()
-                    }
-                }
                 if let failure = nearbyScanner.failure {
                     Text(failure.localizedDescription)
                     Button("重新查找") { nearbyScanner.start() }
@@ -460,6 +491,12 @@ struct BackupView: View {
                 }
                 if nearbyScanner.status == .idle && !nearbyScanner.devices.isEmpty {
                     Button("重新查找") { nearbyScanner.start() }
+                }
+            }
+            .safeAreaInset(edge: .top) {
+                IncomingRequestBanner(model: model) {
+                    nearbySearch = nil
+                    openIncomingRequest()
                 }
             }
             .navigationTitle("查找附近设备")
@@ -524,9 +561,9 @@ struct BackupView: View {
     private func batch(incomingOnly: Bool) -> some View {
         #if os(macOS)
         BackupBatchView(model: model, choosePhotos: choosePhotos, incomingOnly: incomingOnly,
-                        selectedFiles: selectedFiles, chooseFolder: chooseFolder)
+                        chooseFolder: chooseFolder)
         #else
-        BackupBatchView(model: model, choosePhotos: choosePhotos, incomingOnly: incomingOnly)
+        BackupBatchView(model: model, choosePhotos: choosePhotos, incomingOnly: incomingOnly, photoAccessDenied: photoAccessDenied)
         #endif
     }
 
@@ -542,9 +579,8 @@ struct BackupView: View {
         #if os(macOS)
         presentPanel(choosingFolder: false) { files in
             guard model.canSend else { return }
-            selectedFiles = files
             let source = FilePhotoSource(files: files)
-            model.select(items: source.itemIDs, source: source)
+            model.select(items: source.itemIDs, source: source, files: files)
         }
         #else
         guard !isOpeningPicker else { return }
@@ -553,22 +589,48 @@ struct BackupView: View {
             defer { isOpeningPicker = false }
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             guard model.canSend else { return }
-            guard authorization == .authorized || authorization == .limited else {
-                model.showNotice("请在设置中允许「光影拾记」读取照片。")
-                return
-            }
+            photoAccessDenied = authorization != .authorized && authorization != .limited
+            guard !photoAccessDenied else { return }
             if let interruptedPicker {
-                photoPicker = interruptedPicker
+                let refreshed = await IOSPhotoSource.refresh(interruptedPicker.assets, selection: photoDraft)
+                guard model.canSend else { return }
                 self.interruptedPicker = nil
+                photoDraft = refreshed.selection
+                photoPicker = PhotoPickerRequest(assets: refreshed.assets, limited: authorization == .limited)
             } else {
                 let assets = await IOSPhotoSource.selectableAssets()
                 guard model.canSend else { return }
                 photoDraft.removeAll()
-                photoPicker = PhotoPickerRequest(assets: assets)
+                photoPicker = PhotoPickerRequest(assets: assets, limited: authorization == .limited)
             }
         }
         #endif
     }
+
+    #if os(iOS)
+    private func refreshPhotoAccess() {
+        accessRefresh?.cancel()
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        photoAccessDenied = status != .authorized && status != .limited
+        guard !photoAccessDenied else {
+            photoPicker = nil
+            return
+        }
+        guard let request = photoPicker, request.limited || status == .limited else { return }
+        accessRefresh = Task {
+            let assets = await IOSPhotoSource.selectableAssets()
+            while !Task.isCancelled, photoPicker?.id == request.id {
+                let selected = photoDraft
+                let mapped = await IOSPhotoSource.remap(selected, from: request.assets, to: assets)
+                guard !Task.isCancelled, photoPicker?.id == request.id else { return }
+                if photoDraft != selected { continue }
+                photoDraft = mapped
+                photoPicker = PhotoPickerRequest(assets: assets, limited: status == .limited)
+                return
+            }
+        }
+    }
+    #endif
 
     #if os(macOS)
     private func chooseFolder() {

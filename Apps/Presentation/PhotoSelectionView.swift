@@ -7,7 +7,9 @@ struct PhotoSelectionView: View {
     @Environment(\.dismiss) private var dismiss
     let assets: PHFetchResult<PHAsset>
     @Binding var selected: IndexSet
-    let viewIncoming: (() -> Void)?
+    let limited: Bool
+    let model: BackupModel
+    let viewIncoming: () -> Void
     let onSelect: ([SourceItemID]) -> Bool
     @State private var isConfirming = false
 
@@ -15,21 +17,20 @@ struct PhotoSelectionView: View {
         NavigationStack {
             Group {
                 if assets.count == 0 {
-                    ContentUnavailableView(
-                        "没有可选照片", systemImage: "photo.on.rectangle.angled",
-                        description: Text("请确认系统相册里有已授权的静态照片。")
-                    )
+                    ScrollView {
+                        ContentUnavailableView(
+                            "没有可选照片", systemImage: "photo.on.rectangle.angled",
+                            description: Text("请确认系统相册里有已授权的静态照片。")
+                        )
+                        accessSummary
+                    }
                 } else {
                     photoGrid
                         .safeAreaInset(edge: .bottom, spacing: 0) { selectionFooter }
                 }
             }
             .safeAreaInset(edge: .top) {
-                if let viewIncoming {
-                    Button("查看接收请求", action: viewIncoming)
-                        .backupPrimaryAction()
-                        .padding(8)
-                }
+                IncomingRequestBanner(model: model, action: viewIncoming)
             }
             .background(BackupPalette.canvas)
             .navigationTitle("选择照片")
@@ -70,8 +71,22 @@ struct PhotoSelectionView: View {
         }
     }
 
+    private var accessSummary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if limited {
+                Text("仅显示已授权的静态照片。")
+                PhotoAccessSettings()
+            }
+            Text("全选包括此处列出的 \(assets.count) 张照片。仅支持本机 JPEG、HEIC、PNG 静态原件。")
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+    }
+
     private var photoGrid: some View {
         ScrollView {
+            accessSummary
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
                 ForEach(0..<assets.count, id: \.self) { index in
                     let asset = assets.object(at: index)
@@ -81,7 +96,7 @@ struct PhotoSelectionView: View {
                         PhotoCell(asset: asset, selected: selected.contains(index))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("照片 \(index + 1)")
+                    .accessibilityLabel("第 \(index + 1) 张，\(asset.selectionLabel)")
                     .accessibilityAddTraits(selected.contains(index) ? .isSelected : [])
                 }
             }
@@ -102,7 +117,7 @@ struct PhotoSelectionView: View {
             }
             .controlSize(.large)
             .backupPrimaryAction()
-            .disabled(selected.isEmpty || isConfirming || viewIncoming != nil)
+            .disabled(selected.isEmpty || isConfirming || model.incomingCount != nil)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
         }
@@ -115,9 +130,29 @@ struct PhotoSelectionView: View {
     }
 }
 
-private struct PhotoCell: View {
+struct PhotoAccessSettings: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button("在系统设置中管理照片访问") {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        }
+        .frame(minHeight: 44)
+    }
+}
+
+extension PHAsset {
+    var selectionLabel: String {
+        let kind = mediaSubtypes.contains(.photoScreenshot) ? "屏幕截图" : "静态照片"
+        guard let creationDate else { return kind }
+        return "\(kind)，\(creationDate.formatted(date: .long, time: .standard))"
+    }
+}
+
+struct PhotoCell: View {
     let asset: PHAsset
     let selected: Bool
+    var showsIndicator = true
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
 
@@ -147,18 +182,20 @@ private struct PhotoCell: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                ZStack {
-                    Circle()
-                        .fill(selected ? BackupPalette.actionFill : Color.black.opacity(0.32))
-                    Circle().strokeBorder(.white, lineWidth: 1.5)
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
+                if showsIndicator {
+                    ZStack {
+                        Circle()
+                            .fill(selected ? BackupPalette.actionFill : Color.black.opacity(0.32))
+                        Circle().strokeBorder(.white, lineWidth: 1.5)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
                     }
+                    .frame(width: 22, height: 22)
+                    .padding(7)
                 }
-                .frame(width: 22, height: 22)
-                .padding(7)
             }
             .clipShape(RoundedRectangle(cornerRadius: 7))
             .onAppear {

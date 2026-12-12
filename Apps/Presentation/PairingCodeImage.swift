@@ -27,7 +27,7 @@ struct PairingCodeImage: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("光影拾记配对二维码")
                 } else {
-                    Text("二维码无法显示，请复制配对码。")
+                    Text("二维码无法显示，请使用复制按钮。")
                         .font(.callout)
                         .foregroundStyle(.black)
                 }

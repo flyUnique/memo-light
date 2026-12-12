@@ -31,7 +31,7 @@ struct WorkspaceSummary: View {
     }
 
     private var location: String {
-        model.folder?.path(percentEncoded: false) ?? "尚未选择保存位置"
+        model.folder?.path(percentEncoded: false) ?? "首次接收时选择，无需提前设置"
     }
 
     private var channelPicker: some View {
@@ -148,13 +148,13 @@ struct WorkspaceSettingsView: View {
             Text(model.folder?.path(percentEncoded: false) ?? "尚未选择保存位置")
                 .font(.callout).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
                 .help(model.folder?.path(percentEncoded: false) ?? "选择存放照片副本的文件夹")
-            Text("选定文件夹后立即保存。")
+            Text(model.canChooseFolder ? "选定文件夹后立即保存。" : "首次接收可选择位置。更换位置前请先结束当前配对或连接。")
                 .font(.caption).foregroundStyle(BackupPalette.muted)
             HStack(spacing: 12) {
                 Button(model.folder == nil ? "选择文件夹" : "更改文件夹", action: chooseFolder)
                     .disabled(!model.canChooseFolder)
                 if let folder = model.folder {
-                    Button("在 Finder 查看") { NSWorkspace.shared.open(folder) }
+                    FinderButton(folder: folder)
                 }
             }
             if let error = model.folderSettingsError {
