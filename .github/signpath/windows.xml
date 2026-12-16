@@ -4,7 +4,7 @@
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <msi-file path="Memolight-${version}-Windows-x64.msi" author="Memolight" subject="光影拾记照片备份">
+    <msi-file path="Memolight-${version}-Windows-x64.msi" author="Memolight" subject="Memolight Photo Backup">
       <pe-file path="**/Memolight.exe" product-name="Memolight" product-version="${version}">
         <authenticode-sign />
       </pe-file>
