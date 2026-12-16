@@ -9,11 +9,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.memolight.android"
+        applicationId = "io.github.flyunique.memolight"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.1"
     }
 
     sourceSets["test"].resources.apply {
@@ -25,6 +25,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// Keep the published 1.0.0 debug app and its private backup library separate.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) {
+        it.applicationId.set("com.memolight.android")
     }
 }
 

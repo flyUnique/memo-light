@@ -30,6 +30,29 @@ Apple 工程继续用根目录的 Xcode 和 SwiftPM 入口。跨语言用例共�
 
 用 `scripts/test-relay.sh --android` 启动实际中继服务并测试 Kotlin 客户端。用 `scripts/package-android.sh debug` 生成调试 APK。指定 `release` 会生成待发布者签名的 APK。图文指南使用 Apple 端与原型共用的 HTML、样式和资源。
 
+## 正式版签名
+
+GitHub 上的 Android 正式版从 1.0.1 起使用应用 ID `io.github.flyunique.memolight`。调试版沿用 `com.memolight.android`。两者可以共存，各自保存照片、设置和配对身份。安装正式版不会迁移旧版数据。卸载任一版本前，请先导出并核对该版本中要保留的照片。
+
+下载 APK 后，用 Android SDK Build-Tools 中的 `apksigner` 检查签名。命令须成功，且唯一签名者的证书 SHA-256 摘要（`Signer #1 certificate SHA-256 digest`）须与下方一致。文件本身的 SHA-256 可另与发布页中的 `SHA256SUMS.txt` 核对。
+
+```sh
+apksigner verify --verbose --print-certs Memolight-1.0.1-Android.apk
+```
+
+```text
+84646b7283facc5c8d0ac1a3de8f4b15e85f8e77c479a01436b93071da6d1411
+```
+
+自行构建时，在仓库外保存并备份自己的密钥库。将 Build-Tools 加入 `PATH`，在仓库根目录执行以下命令，按提示输入密钥库密码。示例使用 Build-Tools 36.0.0。
+
+```sh
+export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+./scripts/package-android.sh signed /path/to/release.p12 key-alias
+```
+
+脚本先构建未签名的 Release APK，再检查对齐、签名、验签并复查对齐。成功后输出 `dist/android/app-release.apk`。密码由 `apksigner` 从标准输入读取。使用其他密钥签名的 APK 无法直接覆盖官方正式版。维护者发布更新时应沿用正式签名密钥，递增 `versionCode`，核对应用 ID 和证书摘要，并验证旧版数据保留情况。[Android 应用签名](https://developer.android.com/studio/publish/app-signing?hl=zh-cn) · [apksigner](https://developer.android.com/tools/apksigner)
+
 ## 优秀参考
 
 | 参考 | 用在本项目的做法 |

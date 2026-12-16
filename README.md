@@ -31,6 +31,7 @@
 ## 第一次传照片
 
 - **下载安装包。** 打开 [GitHub Releases](https://github.com/flyUnique/memo-light/releases/latest)，根据系统、处理器和签名说明选择对应的文件。iPhone 与 iPad 共用 iOS 包。标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
+- **Android 从调试版切换到正式版。** 从 1.0.1 起，正式版可与 1.0.0 调试版同时安装。两个应用的备份库和设置相互独立。请保留旧版，导出并核对其中的照片后再决定是否卸载。[核对正式版签名](docs/android-development.md#正式版签名)
 - **先看效果。** [下载源码 ZIP](https://github.com/flyUnique/memo-light/archive/refs/heads/main.zip) 并解压，用浏览器打开其中的 [Prototype/index.html](Prototype/index.html)。原型使用本地样张和模拟连接，可以离线体验收发、拒绝和重试。
 - **实际收发。** 安装或[从源码运行桌面端](#从源码运行)，再用同一局域网里的手机浏览器试传一张照片。应用内「使用指南」可以离线阅读。
 
@@ -103,7 +104,7 @@ cd memo-light
 | --- | --- | --- |
 | macOS 14 及以上 | Xcode、Swift 6.2 及以上 | 打开 `Memolight.xcodeproj`，选 `Memolight Mac` 和本机，按 **⌘R** |
 | iOS / iPadOS 17 及以上 | 同一 Xcode 工程，真机需要签名团队 | 选 `Memolight iOS` 和目标设备，按 **⌘R** |
-| [Android 10 及以上](docs/android-development.md) | Android SDK 35、JDK 17 或 21 | `./scripts/package-android.sh debug` |
+| [Android 10 及以上](docs/android-development.md) | Android SDK 35、JDK 17 或 21 | `./scripts/package-android.sh debug` · [签名打包](docs/android-development.md#正式版签名) |
 | [HarmonyOS 5 及以上](docs/harmonyos-client.md#开发与验证) | DevEco Studio、HarmonyOS SDK（API 20 及以上）、Native SDK、Perl、GNU Make | `./scripts/package-harmonyos.sh debug` |
 | [Windows 11 x64](docs/windows-client.md#构建与打包) | x64 JDK 21、.NET SDK 10、WiX 3 | 在 PowerShell 执行 `.\scripts\package-windows.ps1` |
 | [Ubuntu 24.04 LTS amd64](docs/ubuntu-client.md#构建与安装) | JDK 21、`fakeroot`、`unzip` | `./scripts/package-ubuntu.sh` |
