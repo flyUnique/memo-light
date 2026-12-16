@@ -41,7 +41,7 @@ MEMOLIGHT_TEST_WEB=1 android/gradlew -p android -PdesktopOnly :desktop:test --te
 MEMOLIGHT_LINUX_NEARBY_HELPER="$PWD/desktop/native/linux/NearbyBridge" \
   android/gradlew -p android -PdesktopOnly :desktop:run
 scripts/package-ubuntu.sh
-sudo apt install ./dist/memolight_0.1.0_amd64.deb
+sudo apt install ./dist/memolight_1.0.0_amd64.deb
 ```
 
 安装包携带 Java 运行时和离线图文指南，并声明 HEIC 缩略图的解码依赖。安装后可从应用菜单启动 Memolight，也可运行 `/opt/memolight/bin/Memolight`，打开的窗口标题为「光影拾记」。文件夹选择优先使用 Zenity，文件管理器通过系统默认关联打开。可按设备补充系统能力。

@@ -8,6 +8,7 @@
 <p align="center">在自己的设备之间备份照片原件。手机打开浏览器，就能和电脑双向传照片。</p>
 
 <p align="center">
+  <a href="https://github.com/flyUnique/memo-light/releases/latest">下载安装包</a> ·
   <a href="#第一次传照片">快速开始</a> ·
   <a href="docs/user-guide.md">图文指南</a> ·
   <a href="#从源码运行">从源码运行</a> ·
@@ -29,8 +30,9 @@
 
 ## 第一次传照片
 
+- **下载安装包。** 打开 [GitHub Releases](https://github.com/flyUnique/memo-light/releases/latest)，根据系统、处理器和签名说明选择对应的文件。iPhone 与 iPad 共用 iOS 包。标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
 - **先看效果。** [下载源码 ZIP](https://github.com/flyUnique/memo-light/archive/refs/heads/main.zip) 并解压，用浏览器打开其中的 [Prototype/index.html](Prototype/index.html)。原型使用本地样张和模拟连接，可以离线体验收发、拒绝和重试。
-- **实际收发。** 先[从源码运行桌面端](#从源码运行)，再用同一局域网里的手机浏览器试传一张照片。应用内「使用指南」可以离线阅读。
+- **实际收发。** 安装或[从源码运行桌面端](#从源码运行)，再用同一局域网里的手机浏览器试传一张照片。应用内「使用指南」可以离线阅读。
 
 ### 只在电脑上安装，用浏览器收发
 

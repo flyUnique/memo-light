@@ -71,7 +71,7 @@ compose.desktop {
         mainClass = "com.memolight.desktop.MainKt"
         nativeDistributions {
             packageName = "Memolight"
-            packageVersion = "0.1.0"
+            packageVersion = "1.0.0"
             description = "光影拾记照片备份"
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))
             vendor = "Memolight"
