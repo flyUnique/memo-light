@@ -117,22 +117,52 @@ Android、Windows 和 Ubuntu 共用仓库中的 Gradle Wrapper。请将 `JAVA_HO
 <details>
 <summary>Mac 通用版 ZIP、iOS 归档与签名</summary>
 
-在安装了 Xcode 的 Mac 上运行。脚本每次新建输出目录，保留上一次的归档。
+在安装了 Xcode 的 Mac 上运行。脚本使用 Release 配置，每次新建输出目录，保留上一次的归档。
+
+| 目标 | Debug 开发版 | Release 正式版 |
+| --- | --- | --- |
+| Mac | `com.memolight.prototype.mac` | `io.github.flyunique.memolight.mac` |
+| iPhone 和 iPad | `com.memolight.prototype.ios` | `io.github.flyunique.memolight.ios` |
+
+两套标识分别保存设置和设备身份。Mac 首次使用正式版时，请重新选择原备份位置，磁盘上的原件会保留。自行分发时，请将 Release 标识改成自己团队注册的 Bundle ID。
 
 ```sh
-# macOS 通用版，输出到 dist/macos/
+# Mac 通用版，使用本机临时签名，输出到 dist/macos/
 ./scripts/package-macos.sh
 
 # iOS 未签名设备归档，输出到 dist/ios/
 ./scripts/package-ios.sh
-
-# 导出签名 IPA，请将示例值替换为自己的团队 ID
-MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 ./scripts/package-ios.sh
 ```
 
-- Mac ZIP 默认使用临时签名，适合本地验证。设置 `MEMOLIGHT_MAC_SIGN_IDENTITY` 可指定 Developer ID Application 身份。对外分发前请完成[签名和公证](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)。
-- iOS 真机安装需要签名，NFC 读写还需要支持 NFC Tag Reading 的描述文件。`MEMOLIGHT_IOS_EXPORT_METHOD` 默认为 `debugging`，也可以选 `release-testing` 或 `app-store-connect`。允许 Xcode 更新签名资源时再设置 `MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1`。脚本只在本地导出 IPA。
-- iOS 自动化使用独立的测试设备。先看[模拟器版本和诊断说明](docs/technology.md#ios-模拟器测试)，再运行 `./scripts/test-ios-simulator.py --check`。
+**Mac 站外分发**
+
+在钥匙串中准备好 Developer ID Application 证书及其私钥。首次[配置公证凭据](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool)时，按终端提示操作。使用 Apple 账户时，在安全提示中输入 App 专用密码。请勿将密码或私钥写入仓库。
+
+```sh
+xcrun notarytool store-credentials memolight-notary
+
+# 将示例身份替换为本机证书名称
+MEMOLIGHT_MAC_SIGN_IDENTITY='Developer ID Application: Example (ABC123DE45)' \
+MEMOLIGHT_MAC_NOTARY_PROFILE=memolight-notary \
+./scripts/package-macos.sh
+```
+
+指定公证凭据后，脚本检查两个架构的签名、时间戳和强化运行时，提交给 Apple 公证。通过后装订凭证并验证，最后生成分发 ZIP。省略 `MEMOLIGHT_MAC_NOTARY_PROFILE` 时只签名，不提交公证。
+
+**iOS 和 iPadOS 的 TestFlight 公测**
+
+在 Xcode 登录开发者账户，确保对应 App ID 已启用 NFC Tag Reading。将示例团队 ID 替换为自己的值。以下命令允许 Xcode 在开发者账户中更新签名资源，已备齐证书和描述文件时可省略最后一个环境变量。
+
+```sh
+MEMOLIGHT_IOS_TEAM_ID=ABC123DE45 \
+MEMOLIGHT_IOS_EXPORT_METHOD=app-store-connect \
+MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1 \
+./scripts/package-ios.sh
+```
+
+脚本在本地导出 IPA，核对应用标识、团队、NFC 权限及分发描述文件。请在 App Store Connect 创建匹配的 App 记录，通过 Transporter 上传 IPA，按提示完成加密合规信息和[外部测试审核](https://developer.apple.com/cn/help/app-store-connect/test-a-beta-version/invite-external-testers)。审核通过后即可分享 TestFlight 公开链接。
+
+签名导出方式默认为 `debugging`，也可选 `release-testing` 在已登记的设备上测试。iOS 自动化使用独立的测试设备。先看[模拟器版本和诊断说明](docs/technology.md#ios-模拟器测试)，再运行 `./scripts/test-ios-simulator.py --check`。
 
 </details>
 

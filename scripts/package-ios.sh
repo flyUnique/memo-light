@@ -6,8 +6,9 @@ usage() {
 用法：scripts/package-ios.sh [输出目录]
 
 生成 Release 设备归档 .xcarchive，默认输出到仓库的 dist/ios/。
-设置 MEMOLIGHT_IOS_TEAM_ID 后使用 Xcode 自动签名并导出 IPA。
+设置 MEMOLIGHT_IOS_TEAM_ID 后使用 Xcode 自动签名并在本地导出 IPA。
 MEMOLIGHT_IOS_EXPORT_METHOD 可选 debugging（默认）、release-testing、app-store-connect。
+TestFlight 使用 app-store-connect。脚本核对导出包，不上传到 Apple。
 需要由 Xcode 更新签名资源时，设置 MEMOLIGHT_IOS_ALLOW_PROVISIONING_UPDATES=1。
 USAGE
 }
@@ -54,6 +55,7 @@ archive_args=(
     -destination 'generic/platform=iOS' -archivePath "$archive"
     -derivedDataPath "$repo_root/.build/packaging-ios"
     -disableAutomaticPackageResolution
+    "OTHER_CFLAGS=\$(inherited) \"-ffile-prefix-map=$repo_root=.\""
 )
 if [[ -n "$team_id" ]]; then
     archive_args+=(CODE_SIGN_STYLE=Automatic "DEVELOPMENT_TEAM=$team_id")
@@ -102,4 +104,45 @@ if [[ -z "$ipa" ]]; then
     printf '%s\n' 'Xcode 导出目录中未找到 IPA。' >&2
     exit 1
 fi
-printf 'IPA：%s\n' "$ipa"
+
+check_dir="$(mktemp -d "$run_dir/.verify.XXXXXX")"
+trap 'rm -rf -- "$check_dir"' EXIT
+ditto -x -k "$ipa" "$check_dir"
+app="$check_dir/Payload/光影拾记.app"
+codesign --verify --strict --deep "$app"
+codesign --display --entitlements - --xml "$app" > "$check_dir/entitlements.plist"
+security cms -D -i "$app/embedded.mobileprovision" > "$check_dir/profile.plist"
+python3 - "$check_dir" "$archive" "$team_id" "$method" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+root, archive, team, method = sys.argv[1:]
+root = Path(root)
+
+def read_plist(path):
+    with path.open("rb") as source:
+        return plistlib.load(source)
+
+expected_id = read_plist(Path(archive) / "Info.plist")["ApplicationProperties"]["CFBundleIdentifier"]
+app_id = read_plist(root / "Payload/光影拾记.app/Info.plist")["CFBundleIdentifier"]
+rights = read_plist(root / "entitlements.plist")
+profile = read_plist(root / "profile.plist")
+allowed = profile["Entitlements"]
+signed_id = rights.get("application-identifier")
+if app_id != expected_id or signed_id not in {f"{prefix}.{app_id}" for prefix in profile["ApplicationIdentifierPrefix"]}:
+    sys.exit("导出包的应用标识与归档或签名不符。")
+if allowed.get("application-identifier") != signed_id:
+    sys.exit("描述文件与签名的 App ID 不符。")
+if team not in profile["TeamIdentifier"] or rights.get("com.apple.developer.team-identifier") != team:
+    sys.exit("签名或描述文件与指定团队不符。")
+nfc = "com.apple.developer.nfc.readersession.formats"
+if "TAG" not in rights.get(nfc, []) or not {"TAG", "*"}.intersection(allowed.get(nfc, [])):
+    sys.exit("签名或描述文件缺少 NFC 标签读写权限。")
+if method != "debugging" and (rights.get("get-task-allow") or allowed.get("get-task-allow")):
+    sys.exit("分发包仍允许调试。")
+if method == "app-store-connect" and (profile.get("ProvisionedDevices") or profile.get("ProvisionsAllDevices")):
+    sys.exit("TestFlight 需要 App Store Connect 分发描述文件。")
+print(f"导出签名核对通过：{app_id}（{method}）")
+PY
+printf '本地 IPA：%s\n' "$ipa"

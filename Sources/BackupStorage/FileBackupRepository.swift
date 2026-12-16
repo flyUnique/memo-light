@@ -26,9 +26,7 @@ public struct BackupFileRevision: Hashable, Sendable {
 
     /// Other volumes can expose coarse or synthesized file identities and timestamps.
     public static func supportsCaching(at url: URL) -> Bool {
-        var volume = statfs()
-        guard statfs(url.path, &volume) == 0 else { return false }
-        return withUnsafeBytes(of: &volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }
+        (try? url.resourceValues(forKeys: [.volumeTypeNameKey]).volumeTypeName) == "apfs"
     }
 
     public init?(readableFile url: URL) {

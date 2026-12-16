@@ -28,6 +28,8 @@ xcuserdata/
 !.env.example
 *.p12
 *.pfx
+*.p8
+*.certSigningRequest
 *.mobileprovision
 *.provisionprofile
 *.jks
