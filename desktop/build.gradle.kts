@@ -71,8 +71,9 @@ compose.desktop {
         mainClass = "com.memolight.desktop.MainKt"
         nativeDistributions {
             packageName = "Memolight"
-            packageVersion = "1.0.0"
-            description = "光影拾记照片备份"
+            packageVersion = if (useWindowsDependencies) "1.0.2" else "1.0.0"
+            // JDK 21 writes this value into two WiX fields using code page 1252.
+            description = if (useWindowsDependencies) "Memolight Photo Backup" else "光影拾记照片备份"
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))
             vendor = "Memolight"
             targetFormats(TargetFormat.Msi, TargetFormat.Deb)
@@ -89,6 +90,9 @@ compose.desktop {
                 shortcut = true
                 menu = true
                 perUserInstall = true
+                // Keep binaries out of LocalAppData/Memolight (user data). JDK 21's
+                // per-user MSI omits removal entries for nested install roots (ICE64).
+                installationPath = "MemolightApp"
                 upgradeUuid = "93197bd2-b6d5-4cf8-a4ef-5401e4029531"
             }
         }

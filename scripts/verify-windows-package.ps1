@@ -44,14 +44,14 @@ if ($result.ExitCode -ne 0) {
     throw "MSI installation failed with code $($result.ExitCode)."
 }
 
-$launchers = @(Get-ChildItem $env:LOCALAPPDATA -Filter Memolight.exe -File -Recurse -ErrorAction SilentlyContinue)
-if ($launchers.Count -ne 1) { throw 'Expected one installed launcher.' }
-$app = $launchers[0].DirectoryName
+# Only package the program directory. LocalAppData\Memolight is reserved for user data.
+$app = Join-Path $env:LOCALAPPDATA 'MemolightApp'
+$launcher = Get-Item -LiteralPath (Join-Path $app 'Memolight.exe')
 $helpers = @(Get-ChildItem -LiteralPath $app -Filter NearbyBridge.exe -File -Recurse)
 if ($helpers.Count -ne 1) { throw 'Expected one installed Bluetooth bridge.' }
-foreach ($file in $launchers[0], $helpers[0]) {
+foreach ($file in $launcher, $helpers[0]) {
     if ($file.VersionInfo.ProductName -cne 'Memolight' -or $file.VersionInfo.ProductVersion -cne $version) {
-        throw "Unexpected product or version on $($file.Name)."
+        throw "$($file.Name) reports '$($file.VersionInfo.ProductName)' '$($file.VersionInfo.ProductVersion)', expected Memolight $version."
     }
     if ($RequireSignPath -and (Assert-SignPathSignature $file.FullName) -ne $signer) {
         throw "Installer and $($file.Name) have different signing certificates."

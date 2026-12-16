@@ -34,6 +34,8 @@ jobs:
           $env:PATH = "$env:JAVA_HOME\bin;$env:WIX\bin;$env:PATH"
           .\android\gradlew.bat -p android -PwindowsOnly :protocol:test
           if ($LASTEXITCODE -ne 0) { throw 'Protocol tests failed.' }
+          # Include WiX errors when jpackage exits without a useful Gradle message.
+          Set-Item -Path 'Env:ORG_GRADLE_PROJECT_compose.desktop.verbose' -Value 'true'
           .\scripts\package-windows.ps1
           .\scripts\verify-windows-package.ps1 -Source dist -Destination unsigned
 
