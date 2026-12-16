@@ -73,6 +73,10 @@ python3 -B -m unittest discover -s Tests/SimulatorTests -v
 
 iOS 27.2 模拟器构建 `24B8117` 的系统服务在应用启动前即可触发 XPC 断言，脚本在启动前排除该构建。直接从 Xcode 运行时需手选测试设备。其他构建可指定 UDID 单独验证。详见[故障诊断和复验](audits/2026-12-12-ios-simulator.md)。
 
+### 微信小程序
+
+执行 `scripts/package-wechat.sh`，使用 WASI SDK 35 将 Mbed TLS 3.6.8 的 TLS 1.3 客户端编译为 Wasm，同步 v3 会话和品牌主图。工程放在 `wechat/`，生成物留在工作区。微信平台接口集中在主线程，传输、哈希和照片格式校验交给 Worker。[构建、依赖和互通测试](wechat-client.md)
+
 ### 网页传输
 
 Mac 通过 SwiftPM 资源，Windows 和 Ubuntu 通过 JVM 资源打包 `Sources/BackupLAN/Web/index.html`。电脑提供 TLS 1.3 上的 HTTPS 和 WSS。入口使用 [URL 片段](https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Fragment)，HTTP 请求不携带邀请凭证。浏览器先由用户核对证书，再按 [WebSocket 标准](https://www.rfc-editor.org/rfc/rfc6455.html) 连接。页面只允许内容摘要匹配的[内联脚本](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src)、页面自身创建的 Worker 和本机 WebSocket。每个数据块最多 64 KiB，控制帧最多 16 KiB。浏览器没有原生端的证书固定接口，不能用页面中的参考指纹代替对浏览器证书的独立核对。

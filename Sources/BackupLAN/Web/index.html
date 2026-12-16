@@ -344,14 +344,19 @@ button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in 
 <script>
 'use strict';
 
-// The worker owns the socket and all bytes until a complete, verified Blob is ready.
-function transferWorker() {
+// Shared v3 session. Browsers use WSS and Blobs. The Mini Program injects pinned TLS and a file store.
+function transferWorker(platform) {
     'use strict';
     const CHUNK = 64 * 1024, CONTROL = 16 * 1024;
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILES = 500;
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-    const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal: true});
-    const emit = (type, fields = {}) => self.postMessage({type, ...fields});
+    const context = platform?.context ?? self;
+    const startTimer = platform?.startTimer ?? setTimeout;
+    const cancelTimer = platform?.cancelTimer ?? clearTimeout;
+    const encoder = platform?.codec ?? new TextEncoder();
+    const decoder = platform?.codec ?? new TextDecoder('utf-8', {fatal: true});
+    const nowMillis = () => platform ? Date.now() : performance.now();
+    const emit = (type, fields = {}) => context.postMessage({type, ...fields});
     function check(condition) {
         if (!condition) throw new Error('Invalid transfer');
     }
@@ -530,19 +535,20 @@ function transferWorker() {
     }
     function closeSession(reason = '连接已断开。请让电脑重新生成分享链接。') {
         if (phase === 'closed') return;
+        if (platform) reason = reason.replace(/分享链接|链接/g, '配对码');
         const interrupted = summary(true);
         phase = 'closed';
-        clearTimeout(timer);
+        cancelTimer(timer);
         if (socket) socket.close();
         emit('closed', {reason, summary: interrupted});
-        self.close();
+        context.close();
     }
     function timeout(ms, reason) {
-        clearTimeout(timer);
-        timer = setTimeout(() => closeSession(reason), ms);
+        cancelTimer(timer);
+        timer = startTimer(() => closeSession(reason), ms);
     }
     function complete(message, warning = false) {
-        clearTimeout(timer);
+        cancelTimer(timer);
         const finished = summary(false);
         // A decline can precede the very first read. Keep its summary empty but require review on retry.
         const requiresReview = batch.outgoing && (finished ? finished.unreadIndices.length > 0
@@ -553,7 +559,7 @@ function transferWorker() {
     }
     function detailed(size) { return batch.total === 1 || size > READ_SIZE; }
     function progress(label, fraction = 0, force = false, bytes = 0, size = 0) {
-        const now = performance.now();
+        const now = nowMillis();
         const {stored, skipped, failed, outgoing, total} = batch;
         const done = stored + skipped + failed;
         // Coalesce fast groups of small photos. Always show the first stage and final receipt.
@@ -568,7 +574,7 @@ function transferWorker() {
     }
     function result() {
         const {stored, skipped, failed, outgoing, reasons} = batch;
-        const counts = outgoing
+        const counts = outgoing || platform
             ? '新增 ' + stored + ' 张，已备份 ' + skipped + ' 张'
             : '本页接收 ' + stored + ' 张，已在暂存中 ' + skipped + ' 张';
         return counts + (failed ? '，失败 ' + failed + ' 张。' + [...reasons].join('') : '。');
@@ -577,7 +583,7 @@ function transferWorker() {
     const packet = new Uint8Array(5 + CHUNK);
     const header = new DataView(packet.buffer);
     function frame(kind, data) {
-        check(phase !== 'closed' && socket.readyState === WebSocket.OPEN && data.length > 0 &&
+        check(phase !== 'closed' && socket.readyState === 1 && data.length > 0 &&
               data.length <= (kind === 1 ? CONTROL : CHUNK) && socket.bufferedAmount < 2 * 1024 * 1024);
         packet[0] = kind;
         header.setUint32(1, data.length);
@@ -588,7 +594,7 @@ function transferWorker() {
         frame(1, encoder.encode(JSON.stringify({[name]: fields})));
     }
     function requestID() {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const bytes = platform ? platform.randomID() : crypto.getRandomValues(new Uint8Array(16));
         bytes[6] = (bytes[6] & 15) | 64;
         bytes[8] = (bytes[8] & 63) | 128;
         return Array.from(bytes, (n, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') +
@@ -602,21 +608,26 @@ function transferWorker() {
     }
     function join() {
         if (!localReady || !peerReady) return;
-        clearTimeout(timer);
+        cancelTimer(timer);
         phase = 'idle';
         emit('paired');
     }
     function connect({host, token}) {
         phase = 'connecting';
         timeout(15000, '连接超时。请检查两端是否在同一局域网，并重新获取链接。');
-        socket = new WebSocket('wss://' + host + '/session');
+        socket = platform?.socket ?? new WebSocket('wss://' + host + '/session');
         socket.binaryType = 'arraybuffer';
         socket.onopen = () => {
             try { send('hello', {version: 3, token}); } catch { closeSession(); }
             token = null;
         };
-        socket.onclose = socket.onerror = () => closeSession(phase === 'connecting'
+        socket.onclose = socket.onerror = () => closeSession(phase === 'connecting' && !platform
             ? '连接失败。请检查网络和浏览器证书，或让电脑重新生成分享链接。' : undefined);
+        if (platform) {
+            socket.onFrame = (kind, bytes) => kind === 1 ? handle(JSON.parse(decoder.decode(bytes))) : receive(bytes);
+            socket.onopen();
+            return;
+        }
         socket.onmessage = event => {
             try {
                 const bytes = new Uint8Array(event.data), view = new DataView(event.data);
@@ -679,7 +690,7 @@ function transferWorker() {
         }
         const {resolve} = pending;
         pending = null;
-        clearTimeout(timer);
+        cancelTimer(timer);
         // A peer can offer another batch in the same packet as its last acknowledgment.
         if (name === 'batchDecision' || name === 'batchBusy') {
             check(name === 'batchBusy' || typeof value.accepted === 'boolean');
@@ -708,10 +719,11 @@ function transferWorker() {
     }
     async function writePhoto(bytes, offset, size) {
         for (let i = 0; i < bytes.length; i += CHUNK) {
-            if (socket.bufferedAmount > 512 * 1024) {
-                const start = performance.now();
+            if (platform) await platform.drain();
+            else if (socket.bufferedAmount > 512 * 1024) {
+                const start = nowMillis();
                 while (socket.bufferedAmount > 512 * 1024) {
-                    check(phase === 'sending' && performance.now() - start < 30000 && socket.readyState === WebSocket.OPEN);
+                    check(phase === 'sending' && nowMillis() - start < 30000 && socket.readyState === 1);
                     await new Promise(resolve => setTimeout(resolve, 12));
                 }
             }
@@ -819,7 +831,8 @@ function transferWorker() {
     }
     function failure(id, code) {
         batch.failed++;
-        batch.reasons.add(code === 'storage' ? '本页最多暂存 500 张、共 128 MiB。请先下载并清空暂存，或改用客户端。'
+        batch.reasons.add(code === 'storage' ? platform?.storageMessage ?? '本页最多暂存 500 张、共 128 MiB。请先下载并清空暂存，或改用客户端。'
+                    : code === 'corruptBackup' ? '备份库中的同内容副本校验失败，已保留原文件。'
                     : code === 'unsupportedFormat' ? '仅支持 JPEG、HEIC 和 PNG 静态照片。'
                     : code === 'sourceUnavailable' ? '电脑无法读取原件。' : '照片校验失败，请让电脑重发。');
         send('itemError', {id, failure: {code}});
@@ -829,6 +842,7 @@ function transferWorker() {
         if (!photo || typeof photo.digest !== 'string' || !/^[0-9a-f]{64}$/.test(photo.digest) ||
             !Number.isSafeInteger(photo.byteCount) || photo.byteCount <= 0 || typeof photo.displayName !== 'string' ||
             !photo.displayName || encoder.encode(photo.displayName).length > 1024) return 'invalidDescriptor';
+        if (platform) return photo.byteCount > platform.maxBytes ? 'storage' : null;
         if (received.has(photo.digest)) return received.get(photo.digest) === photo.byteCount ? null : 'integrity';
         if (heldBytes + photo.byteCount > MAX_BYTES || received.size >= MAX_FILES) return 'storage';
         return null;
@@ -843,13 +857,21 @@ function transferWorker() {
             if (current.error) return failure(id, current.error);
             const {bytes, hash, size, photo: original} = current;
             if (size !== original.byteCount || hash.hex() !== original.digest) return failure(id, 'integrity');
-            if (received.has(original.digest)) {
+            if (current.present) {
                 batch.skipped++;
-                progress('已在暂存中', null);
+                progress(platform ? '已备份' : '已在暂存中', null);
                 return send('committed', {id, result: 'alreadyPresent'});
             }
             const format = photoFormat(bytes);
             if (!format) return failure(id, 'unsupportedFormat');
+            if (platform) {
+                body = {id, photo: original, publishing: true};
+                progress('正在校验并保存', 1, true, size, size);
+                return platform.publish(original, format, bytes, SHA256).then(() => published(id), () => {
+                    body = null;
+                    failure(id, 'storage');
+                });
+            }
             let blob;
             try { blob = new Blob([bytes], {type: 'image/' + format}); }
             catch { return failure(id, 'storage'); }
@@ -869,19 +891,25 @@ function transferWorker() {
         }
         check((name === 'probe' || name === 'commit') && batch.stored + batch.skipped + batch.failed < batch.total);
         const error = descriptorError(photo);
+        if (error) return prepare(name, id, photo, error, false);
+        if (!platform) return prepare(name, id, photo, null, received.has(photo.digest));
+        // A durable library must recheck the actual bytes, including after a previous session.
+        return platform.inspect(photo, SHA256, photoFormat).then(status =>
+            prepare(name, id, photo, status === 'present' ? null : status, status === 'present'));
+    }
+    function prepare(name, id, photo, error, present) {
         if (name === 'probe') {
             if (error) return failure(id, error);
-            const present = received.has(photo.digest);
             if (present) {
                 batch.skipped++;
-                progress('已在暂存中', null);
+                progress(platform ? '已备份' : '已在暂存中', null);
             }
             return send('presence', {id, result: present ? 'alreadyPresent' : 'missing'});
         }
         check(Number.isSafeInteger(photo.byteCount) && photo.byteCount > 0);
-        body = {id, photo, error, size: 0, hash: new SHA256()};
+        body = {id, photo, error, present, size: 0, hash: new SHA256()};
         // Duplicate commits still require a full digest check, but never a second copy.
-        if (!error && !received.has(photo.digest)) {
+        if (!error && !present) {
             try { body.bytes = new Uint8Array(photo.byteCount); }
             catch { body.error = 'storage'; }
         }
@@ -889,15 +917,17 @@ function transferWorker() {
     }
     function published(id) {
         check(body?.publishing && body.id === id);
-        heldBytes += body.photo.byteCount;
-        received.set(body.photo.digest, body.photo.byteCount);
+        if (!platform) {
+            heldBytes += body.photo.byteCount;
+            received.set(body.photo.digest, body.photo.byteCount);
+        }
         const report = detailed(body.photo.byteCount);
         body = null;
         batch.stored++;
         send('committed', {id, result: 'stored'});
         progress('已接收', null, report);
     }
-    self.onmessage = ({data}) => {
+    context.onmessage = ({data}) => {
         try {
             switch (data.type) {
                 case 'connect': check(phase === 'initial'); connect(data); break;

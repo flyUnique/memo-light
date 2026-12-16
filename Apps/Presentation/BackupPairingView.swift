@@ -56,6 +56,13 @@ struct BackupPairingView: View {
     #endif
     @FocusState private var editingCode: Bool
 
+    @State private var useMiniProgram = false
+
+    private var displayedPayload: String? {
+        if useMiniProgram, let code = model.miniProgramPayload { return code }
+        return model.invitationPayload
+    }
+
     var body: some View {
         pairingStage
             #if os(macOS)
@@ -69,14 +76,15 @@ struct BackupPairingView: View {
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled { copiedAt = nil }
             }
-            .onChange(of: model.invitationPayload) {
+            .onChange(of: model.invitationPayload) { useMiniProgram = false }
+            .onChange(of: displayedPayload) {
                 copiedAt = nil
                 #if os(macOS)
                 copyFailed = false
                 #endif
             }
-            .task(id: model.invitationPayload) {
-                guard let payload = model.invitationPayload else {
+            .task(id: displayedPayload) {
+                guard let payload = displayedPayload else {
                     renderedCode = nil
                     return
                 }
@@ -121,7 +129,7 @@ struct BackupPairingView: View {
             instructions = replacementInstructions
         } else {
             instructions = switch model.selectedChannel {
-            case .localNetwork: "两台设备可加入同一 Wi-Fi，Apple 设备也可直连。另一台设备没装光影拾记时，可用网页传输。"
+            case .localNetwork: "加入同一 Wi-Fi 后，用客户端或微信小程序扫码。Apple 设备也可通过附近 Wi-Fi 直连。"
             case .tailscale: "两台设备连接同一 Tailscale 网络后，在另一台设备上扫描或粘贴配对码。"
             case .relay: "通过中继服务器连接两台设备。在另一台设备上扫描或粘贴配对码。"
             case .bluetooth: "开启两端蓝牙并让设备靠近。在另一台设备上查找附近设备后，在两端核对校验码。"
@@ -274,12 +282,22 @@ struct BackupPairingView: View {
         return BackupStageTitle(
             web ? "等待浏览器连接" : title, icon: web ? "globe" : "qrcode.viewfinder",
             detail: web ? "仅限同一局域网。用相机扫码或分享链接，供一台设备在浏览器中打开。"
+                        : useMiniProgram ? "在微信小程序「光影拾记」中扫码，然后在两台设备上确认配对。"
                         : "在另一台设备上扫描或粘贴配对码，然后在两台设备上确认配对。"
         ) {
             if web {
                 Text("设备 \(model.invitation?.nearbyDisplayID ?? "000000") · 局域网 · 网页")
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                 certificateFingerprint
+            } else if model.miniProgramPayload != nil {
+                Picker("扫码方式", selection: $useMiniProgram) {
+                    Text("客户端").tag(false)
+                    Text("微信小程序").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 252)
+                .padding(.top, 6)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { invitationActions(web: web) }
@@ -601,7 +619,7 @@ struct BackupPairingView: View {
 
     private func copyInvitation() {
         guard let invitation = model.invitation, invitation.expiresAt > Date(),
-              let payload = model.invitationPayload else { return }
+              let payload = displayedPayload else { return }
         #if os(macOS)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -622,7 +640,7 @@ struct BackupPairingView: View {
     }
 
     private var ticket: some View {
-        let payload = model.invitationPayload
+        let payload = displayedPayload
         return VStack(spacing: 10) {
             PairingCodeImage(rendered: renderedCode?.payload == payload ? renderedCode : nil,
                              isWaitingForImage: payload != nil)

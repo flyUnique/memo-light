@@ -81,7 +81,7 @@ class UbuntuBackupTest {
         runBlocking(Dispatchers.IO) {
             withTimeout(60_000) {
                 val invitation = CompletableDeferred<String>()
-                val server = async { first.host(route) { code, _ -> invitation.complete(code) } }
+                val server = async { first.host(route) { code, _, _ -> invitation.complete(code) } }
                 second.join(invitation.await()).use { sender ->
                     server.await().use { receiver ->
                         val approval = async { first.approve(receiver) }

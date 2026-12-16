@@ -189,6 +189,7 @@ final class BackupModel {
     private var ticket: (invitation: LANInvitation, payload: String?)?
     var invitation: LANInvitation? { ticket?.invitation }
     var invitationPayload: String? { ticket?.payload }
+    var miniProgramPayload: String? { ticket?.payload == nil ? nil : host?.miniProgramPayload }
     private(set) var webFingerprint: String?
 
     private static func displayFingerprint(_ invitation: LANInvitation) -> String {

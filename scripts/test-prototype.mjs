@@ -26,6 +26,14 @@ await withChrome(async ({ command, read, waitFor }) => {
   async function checkWebTransfer() {
     await click('device', 'mac');
     const initialHeight = await read('document.querySelector(".pair-slot").offsetHeight');
+    await click('make-code', '');
+    const originalCode = await read('state.code');
+    await click('qr-mode', 'wechat');
+    assert.equal(await read('state.code'), originalCode);
+    assert.match(await text('#mac-content'), /微信小程序演示/);
+    assert.equal(await read('document.querySelector(".pair-slot").offsetHeight'), initialHeight);
+    await click('qr-mode', 'native');
+    await click('cancel-code');
     await click('make-code', 'web');
     assert.match(await text('#connection-label'), /等待浏览器连接/);
     assert.equal(await read('document.querySelector(".pair-slot").offsetHeight'), initialHeight);

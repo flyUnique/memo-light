@@ -1,0 +1,4 @@
+{
+  "light": { "nav": "#f5f5fa", "ink": "black" },
+  "dark": { "nav": "#151520", "ink": "white" }
+}

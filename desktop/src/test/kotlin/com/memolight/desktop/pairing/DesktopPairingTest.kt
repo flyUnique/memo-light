@@ -82,7 +82,7 @@ class DesktopPairingTest {
                 val services = FixtureLan()
                 val desktop = DesktopPairing(directory, FixtureProtection, services)
                 val invitation = CompletableDeferred<String>()
-                val server = async { desktop.host(HostRoute.Lan(loopback)) { code, _ -> invitation.complete(code) } }
+                val server = async { desktop.host(HostRoute.Lan(loopback)) { code, _, _ -> invitation.complete(code) } }
                 val code = invitation.await()
                 assertEquals(PairingChannel.LAN, LanInvitation.parse(code).channel)
                 desktop.join(code).use { client ->
@@ -105,7 +105,7 @@ class DesktopPairingTest {
                 val services = FixtureLan()
                 val desktop = DesktopPairing(directory, FixtureProtection, services)
                 val waiting = CompletableDeferred<Unit>()
-                val pending = launch { desktop.host(HostRoute.Lan(loopback)) { _, _ -> waiting.complete(Unit) } }
+                val pending = launch { desktop.host(HostRoute.Lan(loopback)) { _, _, _ -> waiting.complete(Unit) } }
                 waiting.await()
                 val endpoint = services.endpoint
                 pending.cancelAndJoin()

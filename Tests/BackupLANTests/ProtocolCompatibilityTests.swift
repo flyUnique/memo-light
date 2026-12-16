@@ -46,6 +46,12 @@ struct ProtocolCompatibilityTests {
         let payload = "memolight-backup:1:00112233-4455-6677-8899-AABBCCDDEEFF:"
             + "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:"
             + "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=:4102444800"
+        let network = try #require(WebNetwork(address: "192.168.1.10", mask: "255.255.255.0"))
+        let alternate = try #require(invitation.miniProgramCode(network: network, port: 52001))
+        #expect(alternate == "memolight-wx:1:192.168.1.10:52001:\(payload)")
+        #expect(invitation.miniProgramCode(network: .loopback, port: 52001) == nil)
+        #expect(invitation.miniProgramCode(network: network, port: 443) == nil)
+        #expect(throws: LANError.invalidInvitation) { try LANInvitation(qrPayload: alternate) }
         #expect(invitation.qrPayload == payload)
         #expect(try LANInvitation(qrPayload: payload) == invitation)
     }

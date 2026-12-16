@@ -1,0 +1,13 @@
+{
+  "pages": ["pages/backup/index"],
+  "workers": "workers",
+  "window": {
+    "navigationBarTitleText": "光影拾记",
+    "navigationBarBackgroundColor": "@nav",
+    "navigationBarTextStyle": "@ink",
+    "backgroundColor": "@nav"
+  },
+  "darkmode": true,
+  "themeLocation": "theme.json",
+  "style": "v2"
+}

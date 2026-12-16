@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -166,8 +167,8 @@ private fun PairingEntry(
         Body(when {
             needsSettings -> "请先在「设置」保存 ${channel.label} 参数。仍可粘贴对方的配对码。"
             channel == PairingChannel.BLUETOOTH -> "仅支持 Windows 与 Ubuntu 电脑蓝牙直传。请在另一端查找附近设备。"
-            channel == PairingChannel.LAN && state.nearbyAvailable -> "附近配对通过蓝牙发现设备。对方未安装客户端时，可开启网页传输。"
-            channel == PairingChannel.LAN -> "对方未安装客户端时，可开启网页传输，分享链接或二维码。"
+            channel == PairingChannel.LAN && state.nearbyAvailable -> "生成配对码后，可以用客户端或微信小程序扫码。附近配对通过蓝牙发现设备。"
+            channel == PairingChannel.LAN -> "附近配对不可用。可生成配对码供客户端或微信小程序扫码，也可开启网页传输。"
             else -> "为本次连接生成配对码，也可以粘贴对方设备生成的配对码。"
         })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -186,7 +187,7 @@ private fun PairingEntry(
                 Text("读取 NFC 标签")
             }
         }
-        if (!state.nearbyAvailable) Body("附近配对当前不可用。可使用局域网、Tailscale 或公网中继。")
+        if (!state.nearbyAvailable && channel != PairingChannel.LAN) Body("附近配对当前不可用。可使用局域网、Tailscale 或公网中继。")
         OutlinedTextField(code, { editCode(it.take(4096)) }, Modifier.fillMaxWidth(),
             label = { Text("粘贴配对码") }, singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,21 +210,22 @@ private fun WaitingPairing(
     workspace: DesktopWorkspace,
     copyInvitation: (String) -> Boolean,
 ) {
-    val ticket = pairing.code
+    var miniProgram by remember(pairing.code) { mutableStateOf(false) }
+    val ticket = if (miniProgram) pairing.miniProgramCode else pairing.code
     if (sideBySide && ticket != null) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = minimumHeight), horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                WaitingDetails(pairing)
+                WaitingDetails(pairing, miniProgram) { miniProgram = it }
                 WaitingActions(ticket, pairing.webFingerprint != null, workspace, copyInvitation)
             }
             QrCode(ticket, 184.dp)
         }
     } else {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            WaitingDetails(pairing)
+            WaitingDetails(pairing, miniProgram) { miniProgram = it }
             if (ticket != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 QrCode(ticket, 152.dp)
             }
@@ -233,7 +235,8 @@ private fun WaitingPairing(
 }
 
 @Composable
-private fun WaitingDetails(pairing: PairingState) {
+@OptIn(ExperimentalLayoutApi::class)
+private fun WaitingDetails(pairing: PairingState, miniProgram: Boolean, select: (Boolean) -> Unit) {
     if (pairing.webFingerprint != null) {
         TaskTitle("等待浏览器连接")
         Body("同一局域网内用相机扫码或打开链接，限一台设备。")
@@ -241,7 +244,17 @@ private fun WaitingDetails(pairing: PairingState) {
         CertificatePin(pairing.webFingerprint)
     } else {
         TaskTitle(if (pairing.code == null) "等待附近设备" else "等待另一台设备连接")
-        Body(if (pairing.code == null) "在另一台设备上查找附近设备，再核对两端的校验码。" else "用另一台设备扫码，或粘贴完整配对码。")
+        Body(when {
+            pairing.code == null -> "在另一台设备上查找附近设备，再核对两端的校验码。"
+            miniProgram -> "在微信小程序「光影拾记」中扫描配对码。"
+            else -> "用另一台设备扫码，或粘贴完整配对码。"
+        })
+        if (pairing.miniProgramCode != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!miniProgram, { select(false) }, { Text("客户端") })
+                FilterChip(miniProgram, { select(true) }, { Text("微信小程序") })
+            }
+        }
     }
     val deadline = pairing.expiresAt
     val expiry by produceState(deadline.secondsLeft(), deadline) {

@@ -180,6 +180,7 @@
     .group-batches .backup-recipient + .backup-recipient { margin-top: 12px; }
     .backup-recipient > .current-photo { width: 100%; }
     .access-options { display: inline-grid; grid-template-columns: repeat(4, minmax(0,1fr)); padding: 3px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; }
+    .access-options.qr-options { grid-template-columns: repeat(2, minmax(0,1fr)); margin-bottom: 12px; }
     .access-options button { font-size: 13px; padding: 5px 10px; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; white-space: nowrap; }
     .access-options [aria-pressed="true"] { border-color: var(--selected-line); background: var(--accent-soft); color: var(--accent); }
     .access-fields { display: grid; gap: 10px; }
@@ -506,7 +507,7 @@
     }
     readLibrary();
     const state = {
-      web: false, webExpired: false, lastWeb: false,
+      miniProgram: false, web: false, webExpired: false, lastWeb: false,
       expired: {}, primaryId: '8C21F3', phoneCreator: false, phoneRoute: 'lan', invitationExpired: false,
       pairing: 'offline', approvals: new Set(), code: '', selected: { mac: new Set(), phone: new Set(), extra: new Set() }, primaryJobKey: null,
       get job() { return this.groupJobs.get(this.primaryJobKey); },
@@ -715,6 +716,13 @@
       return `<div class="pair-slot">${active}${inactive}</div>${join}${pairingFeedback()}`;
     }
 
+    function qrOptions(selected, action) {
+      return `<div class="access-options qr-options" role="group" aria-label="扫码方式">
+        <button type="button" data-action="${action}" data-value="native" aria-pressed="${!selected}">客户端</button>
+        <button type="button" data-action="${action}" data-value="wechat" aria-pressed="${!!selected}">微信小程序</button>
+      </div>`;
+    }
+
     function webTicket(id, code, extra = false) {
       const launch = extra ? 'group-jump' : 'jump';
       const destination = extra ? 'extra' : 'phone-scan';
@@ -781,14 +789,15 @@
           'pair', `<div class="action-row">${button}</div>`);
       }
       const heading = scanned ? (confirmed ? '等待手机确认' : '确认配对') : (channel === 'lan' ? '等待手机扫码' : '等待手机连接');
+      const options = !scanned && channel === 'lan' && !state.phoneDemo ? qrOptions(state.miniProgram, 'qr-mode') : '';
       const description = scanned ? `设备 ${state.primaryId} · ${channels[channel]}。两端确认后，都可以选择照片发送。`
-        : `设备 ${state.primaryId} · ${channels[channel]}。在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">手机演示</button> 中模拟扫码，然后在两端确认配对。`;
+        : `设备 ${state.primaryId} · ${channels[channel]}。在 <button type="button" class="pair-jump" data-action="jump" data-value="phone-scan">${options && state.miniProgram ? "微信小程序演示" : "手机演示"}</button> 中模拟扫码，然后在两端确认配对。`;
       const buttons = scanned ? (confirmed ? action('前往手机确认', 'jump', 'phone-pair', 'primary', 'arrow')
         : action('确认配对', 'pair', 'mac', 'primary', 'check')) + action('取消配对', 'disconnect', '', 'secondary')
         : action('复制配对码', 'copy-code', '', 'pair-copy', 'copy') + action('取消配对', 'cancel-code', '', 'secondary');
       const refresh = scanned ? '' : `<button type="button" class="ticket-refresh" data-action="make-code" aria-label="刷新配对码" title="刷新配对码">${icon('refresh')}</button>`;
       return `<div class="stage"><div class="pair-stage"><div class="pair-info">${titleIcon(scanned ? 'pair' : 'scan')}<h3>${heading}</h3><p>${description}</p>
-        <div class="pair-details"><div class="action-row">${buttons}</div>${scanned ? '' : '<p id="copy-error" role="status" hidden>无法复制。请手动复制二维码下方的演示码。</p>'}</div></div>
+        <div class="pair-details">${options}<div class="action-row">${buttons}</div>${scanned ? '' : '<p id="copy-error" role="status" hidden>无法复制。请手动复制二维码下方的演示码。</p>'}</div></div>
         <div class="pair-ticket"><img src="assets/pairing.png" alt="演示用配对二维码" width="155" height="155"><div class="ticket-footer"><span class="ticket-code">${state.code || '000000'}</span>${refresh}</div></div></div></div>`;
     }
 
@@ -825,7 +834,7 @@
           ${action('取消配对', 'phone-create', 'cancel', 'secondary')}</div>`);
       }
       if (state.pairing === 'code' && !state.nearby) {
-        content = hero('扫描配对码', `${host} 已生成配对码。模拟扫码后，在两端确认配对。`,
+        content = hero('扫描配对码', `${host} 已生成${state.miniProgram ? '微信小程序' : ''}配对码。模拟扫码后，在两端确认配对。`,
           action('扫描配对码', 'scan', '', 'primary', 'scan')
             + action('使用配对码连接', 'mac-join', 'code', 'secondary', 'pair') + discover);
       }
@@ -952,7 +961,11 @@
           : `<section class="extra-invitation">${webEntry(invite.displayId, true)}</section>`;
         heading = invite.nearby ? '等待附近设备' : invite.channel === 'lan' ? '等待扫码' : '等待连接';
         detail = invite.nearby ? `<strong>${invite.deviceName}</strong>` : `<strong>${channels[invite.channel]} · ${invite.code}</strong>`;
-        if (owner) actions = action(`前往 ${deviceLabel('extra')} 加入`, 'group-jump', 'extra', 'primary', 'arrow');
+        if (owner) {
+          const options = invite.owner === 'mac' && !state.phoneDemo && invite.channel === 'lan' && !invite.nearby
+            ? qrOptions(invite.miniProgram, 'extra-qr-mode') : '';
+          actions = options + action(`前往 ${invite.miniProgram ? '微信小程序' : deviceLabel('extra')} 加入`, 'group-jump', 'extra', 'primary', 'arrow');
+        }
         else if (invite.nearby) {
           heading = '连接附近设备';
           actions = action('查找附近设备', 'extra-discover', '', 'primary', 'pair') + action('读取 NFC 标签', 'extra-discover', 'nfc', 'secondary', 'scan');
@@ -1496,6 +1509,7 @@
     }
 
     function makeCode(nearby = false, web = false) {
+      state.miniProgram = false;
       state.web = web;
       state.webExpired = false;
       const next = String(100000 + Math.floor(Math.random() * 900000));
@@ -1944,6 +1958,12 @@
           if ((state.web && state.pairing === 'code' && state.code === value) ||
               (state.extraInvitation?.web && state.extraInvitation.phase === 'waiting' && state.extraInvitation.code === value)) void copyCode(button);
           return;
+        case 'qr-mode':
+        case 'extra-qr-mode':
+          if (name === 'qr-mode') state.miniProgram = value === 'wechat';
+          else if (state.extraInvitation) state.extraInvitation.miniProgram = value === 'wechat';
+          focus = `[data-action="${name}"][data-value="${value}"]`;
+          break;
         case 'copy-code':
           if (state.pairing === 'code') void copyCode(button);
           return;

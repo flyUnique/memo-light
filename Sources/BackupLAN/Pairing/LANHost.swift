@@ -6,11 +6,15 @@ public actor LANHost {
     public nonisolated let invitation: LANInvitation
     /// One-use HTTPS link. Share only with the intended browser and never log its fragment.
     public nonisolated let webURL: URL?
+    /// Alternative QR for clients without Bonjour. Shares the native invitation, pin and listener.
+    public nonisolated let miniProgramPayload: String?
     private let listener: PairingListener
     private let port: UInt16
     private let supportsNearby: Bool
 
-    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16, supportsNearby: Bool, webURL: URL? = nil) {
+    private init(invitation: LANInvitation, listener: PairingListener, port: UInt16, supportsNearby: Bool,
+                 webURL: URL? = nil, miniProgramPayload: String? = nil) {
+        self.miniProgramPayload = miniProgramPayload
         self.webURL = webURL
         self.invitation = invitation
         self.listener = listener
@@ -149,8 +153,14 @@ public actor LANHost {
                                                  localEndpoint: localEndpoint, trustAnchor: relayTrustAnchor)
                 destination = .relay(host: host, port: relayPort, ticket: ticket)
             }
+            var miniProgramPayload: String?
+            #if os(macOS)
+            if advertisesBonjour, let network = try? WebNetwork.local() {
+                miniProgramPayload = invitation.miniProgramCode(network: network, port: port)
+            }
+            #endif
             return LANHost(invitation: invitation.addressed(to: destination), listener: listener, port: port,
-                           supportsNearby: route == .localNetwork)
+                           supportsNearby: route == .localNetwork, miniProgramPayload: miniProgramPayload)
         } catch {
             await listener.cancel()
             if case .tailscale = route, let error = error as? LANError, error == .networkUnavailable {

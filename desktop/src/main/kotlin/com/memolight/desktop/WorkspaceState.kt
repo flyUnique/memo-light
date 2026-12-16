@@ -28,6 +28,7 @@ internal data class PairingState(
     val channel: PairingChannel = PairingChannel.LAN,
     val replacement: Int? = null,
     val code: String? = null,
+    val miniProgramCode: String? = null,
     val expiresAt: Instant? = null,
     val verification: String? = null,
     val displayId: String? = null,

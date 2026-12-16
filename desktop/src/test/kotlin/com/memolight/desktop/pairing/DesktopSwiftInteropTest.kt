@@ -56,7 +56,11 @@ class DesktopSwiftInteropTest {
                             "localhost", requireNotNull(System.getenv("MEMOLIGHT_TEST_RELAY_PORT")).toInt(),
                             requireNotNull(System.getenv("MEMOLIGHT_RELAY_ACCESS_KEY")),
                         ) else HostRoute.Lan()
-                        val accepting = async { desktop.host(route) { code, _ -> invitation.complete(code) } }
+                        val accepting = async {
+                            desktop.host(route) { code, _, miniProgramCode ->
+                                invitation.complete(if (mode == "wechat") checkNotNull(miniProgramCode) else code)
+                            }
+                        }
                         val code = invitation.await()
                         val pending = Files.createTempFile(work, "windows-invitation-", ".tmp")
                         try {

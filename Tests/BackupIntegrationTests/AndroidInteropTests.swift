@@ -111,7 +111,7 @@ struct AndroidInteropTests {
             let certificate = URL(fileURLWithPath: try #require(environment["MEMOLIGHT_TEST_RELAY_CA"]))
             host = try await LANHost.start(identity: identity, route: .relay(host: "localhost", port: relayPort),
                                            relayAccessKey: accessKey, relayTrustAnchor: Data(contentsOf: certificate))
-        case "lan-device":
+        case "lan-device", "wechat":
             host = try await LANHost.start(identity: identity, advertise: true)
         default:
             host = try await LANHost.start(identity: identity, advertise: false)
@@ -121,6 +121,8 @@ struct AndroidInteropTests {
         if channel == "nearby" {
             await host.allowNearby()
             payload = host.nearbyOffer(psm: 129).encoded
+        } else if channel == "wechat" {
+            payload = try #require(host.miniProgramPayload)
         } else {
             payload = host.invitation.qrPayload
         }
@@ -140,6 +142,11 @@ struct AndroidInteropTests {
             try await session.approve(receiver: library, onBatchOffer: { $0 == 1 }) { update in
                 if update.isFinished { received.continuation.yield(update) }
             }
+            if channel == "wechat" {
+                // The client holds its first encrypted offer until it sees ours.
+                _ = try await published(root.appendingPathComponent("offering"))
+                await #expect(throws: LANError.sessionBusy) { try await session.beginBatch(count: 1) }
+            }
             var batches = received.stream.makeAsyncIterator()
             let original = try #require(await batches.next())
             #expect(original.stored == 1 && original.failed == 0)
@@ -151,6 +158,12 @@ struct AndroidInteropTests {
             try await session.finishBatch(failed: 0)
             let replay = try #require(await batches.next())
             #expect(replay.skipped == 1 && replay.stored == 0)
+            if channel == "wechat" {
+                let resend = try await send(source, on: session)
+                #expect(resend.skipped == 1 && resend.stored == 0)
+                let record = try #require(try await library.list().records.first)
+                #expect(try Data(contentsOf: record.fileURL) == Data(contentsOf: photo))
+            }
             #expect(try await library.list().records.count == 1)
         } catch {
             await session.disconnect()

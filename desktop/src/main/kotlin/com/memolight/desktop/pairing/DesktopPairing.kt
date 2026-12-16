@@ -67,13 +67,24 @@ internal class DesktopPairing(
         )
     }
 
-    suspend fun host(route: HostRoute, onInvitation: (String, Instant) -> Unit): LanConnection {
+    suspend fun host(route: HostRoute, onInvitation: (String, Instant, String?) -> Unit): LanConnection {
         require(route != HostRoute.Bluetooth)
         return hostInvitation(
             route,
             nearby = false,
             publish = {
-                onInvitation(checkNotNull(it.invitationCode), it.expiresAt)
+                val code = checkNotNull(it.invitationCode)
+                val port = it.localPort
+                val alternate = if (route is HostRoute.Lan && route.web == null && port >= 32768) {
+                    withContext(Dispatchers.IO) {
+                        // Failure to find a private address must not disable the native invitation.
+                        val address = route.bindAddress ?: runCatching { webAddress().ip }.getOrNull()
+                        if (address is java.net.Inet4Address && address.isSiteLocalAddress) {
+                            "memolight-wx:1:${address.hostAddress}:$port:$code"
+                        } else null
+                    }
+                } else null
+                onInvitation(code, it.expiresAt, alternate)
                 null
             },
             finish = { accepted, _ -> accepted.connection },

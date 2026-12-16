@@ -186,9 +186,9 @@ internal class DesktopWorkspace(
                 }
                 Candidate(paired.connection, paired)
             } else {
-                Candidate(pairingAdapter.host(route) { code, expiry ->
+                Candidate(pairingAdapter.host(route) { code, expiry, alternate ->
                     val displayId = LanInvitation.parse(code).displayId
-                    scope.launch { waiting(pending, code, expiry, displayId) }
+                    scope.launch { waiting(pending, code, expiry, displayId, miniProgramCode = alternate) }
                 })
             }
         }
@@ -272,10 +272,13 @@ internal class DesktopWorkspace(
         }
     }
 
-    private fun waiting(pending: Attempt, code: String?, expiry: Instant, id: String, webFingerprint: String? = null) {
+    private fun waiting(
+        pending: Attempt, code: String?, expiry: Instant, id: String,
+        webFingerprint: String? = null, miniProgramCode: String? = null,
+    ) {
         if (attempt !== pending || state.value.pairing?.phase != PairingPhase.STARTING) return
         mutate { state -> state.copy(pairing = state.pairing?.copy(
-            phase = PairingPhase.WAITING, code = code, expiresAt = expiry, displayId = id, webFingerprint = webFingerprint,
+            phase = PairingPhase.WAITING, code = code, miniProgramCode = miniProgramCode, expiresAt = expiry, displayId = id, webFingerprint = webFingerprint,
         )) }
     }
 

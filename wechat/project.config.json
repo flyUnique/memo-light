@@ -1,0 +1,13 @@
+{
+  "description": "光影拾记局域网照片备份",
+  "projectname": "memolight-wechat",
+  "appid": "touristappid",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "miniprogram/",
+  "setting": {
+    "es6": true,
+    "enhance": true,
+    "minified": true,
+    "urlCheck": true
+  }
+}

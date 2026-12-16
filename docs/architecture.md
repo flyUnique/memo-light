@@ -88,6 +88,10 @@ Windows 和 Ubuntu 共用 `desktop/` 中的 Compose Desktop 工作台、配对�
 
 附近 Wi-Fi 传输复用局域网 v1 邀请和 v3 会话协议。Apple 端为 Bonjour 监听和服务连接设置 `NWParameters.includePeerToPeer`。Android 端由系统创建仅供本地通信的 Wi-Fi 热点，另一台设备加入后使用正常局域网邀请和服务发现。热点租约独立于备份会话，重新生成配对码时可以继续使用同一热点。
 
+### 微信小程序局域网接入
+
+Mac 的 `LANHost` 和 Windows、Ubuntu 的 `DesktopPairing` 可为同一份局域网邀请附上私网 IPv4 与临时端口。小程序选择器只切换二维码和复制内容，不新增监听、凭证或会话版本。微信通过 TCP 和 Worker 内的 TLS 1.3 连接原生监听，校验证书指纹后使用同一 v3 会话。小程序复用网页 Worker 的会话与格式校验逻辑，独立管理本机接收库和用户主动导出。[小程序结构与互通验证](wechat-client.md)
+
 ### 局域网网页传输
 
 网页是桌面端局域网邀请的另一种加入方式。Mac 的 `LANHost.startWeb()` 与 Windows、Ubuntu 的 `DesktopWeb` 在具体的私网 IPv4 地址和临时端口上提供同一个[内置页面](../Sources/BackupLAN/Web/index.html)。浏览器只能访问首页和同源的 `/session` WebSocket。没有公开目录、文件查询接口或后台服务。主机检查来源子网、请求头长度、Host 和升级请求的 Origin，握手有时限。取消、到期或消费一次性凭证时释放监听。

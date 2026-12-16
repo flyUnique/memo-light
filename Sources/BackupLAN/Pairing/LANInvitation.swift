@@ -90,6 +90,11 @@ public struct LANInvitation: Equatable, Sendable {
         return Self.routedPrefix + fields.joined(separator: "|")
     }
 
+    func miniProgramCode(network: WebNetwork, port: UInt16) -> String? {
+        guard case .bonjour = destination, network.address != .loopback, port >= 32768 else { return nil }
+        return "memolight-wx:1:\(network.address):\(port):\(qrPayload)"
+    }
+
     private static func key(_ field: Substring) -> Data? {
         guard let bytes = Data(base64Encoded: String(field)), bytes.count == 32 else { return nil }
         return bytes
