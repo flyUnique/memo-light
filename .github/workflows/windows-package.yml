@@ -1,0 +1,64 @@
+name: Package Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - name: Preserve the original bytes of shared web and guide assets
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test and build the MSI and application directory
+        shell: pwsh
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          $env:PATH = "$env:JAVA_HOME\bin;$env:WIX\bin;$env:PATH"
+          .\android\gradlew.bat -p android -PwindowsOnly :protocol:test
+          if ($LASTEXITCODE -ne 0) { throw 'Protocol tests failed.' }
+          .\scripts\package-windows.ps1
+          $image = 'desktop/build/compose/binaries/main/app/Memolight'
+          foreach ($file in 'Memolight.exe', 'runtime/bin/server/jvm.dll', 'app/Memolight.cfg') {
+            if (-not (Test-Path "$image/$file" -PathType Leaf)) { throw "Missing $file" }
+          }
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path $image).Path, "$PWD/dist/Memolight-Windows-x64.zip",
+            [IO.Compression.CompressionLevel]::Optimal, $true)
+
+      - name: Verify a per-user MSI installation on the disposable runner
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem dist -Recurse -File -Filter '*.msi')
+          if ($packages.Count -ne 1) { throw 'Expected exactly one MSI.' }
+          $msi = $packages[0].FullName
+          $process = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /L*v install.log" -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            Get-Content install.log -Tail 30
+            throw "MSI installation failed with code $($process.ExitCode)."
+          }
+          $apps = @(Get-ChildItem $env:LOCALAPPDATA -Filter Memolight.exe -File -Recurse -ErrorAction SilentlyContinue)
+          if ($apps.Count -ne 1) { throw 'Expected one installed launcher.' }
+          $app = $apps[0].DirectoryName
+          $helpers = @(Get-ChildItem $app -Filter NearbyBridge.exe -File -Recurse)
+          if ($helpers.Count -ne 1) { throw 'Missing installed Bluetooth bridge.' }
+          if (-not (Test-Path "$app/runtime/bin/server/jvm.dll")) { throw 'Missing installed JVM.' }
+          Get-FileHash $msi, 'dist/Memolight-Windows-x64.zip' | Format-List
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: memolight-windows-x64
+          path: |
+            dist/**/*.msi
+            dist/Memolight-Windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

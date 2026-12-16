@@ -55,6 +55,8 @@ Windows 使用卷序列号与目录文件标识复核库身份。原件版本还
 
 ## 构建与打包
 
+仓库的 [Package Windows x64](../.github/workflows/windows-package.yml) 可在 GitHub Actions 手动运行。它在 Windows Server 2025 x64 构建机上执行共享协议和桌面测试，生成 MSI 与包含运行时的便携 ZIP，并在临时构建机上验证按用户安装。解压这个 ZIP 后运行 `Memolight/Memolight.exe`。构建任务只有仓库读取权限，发布者核对产物后另外上传到 Release。Windows 11 的交互、网卡和外设验证仍需在对应设备上完成。
+
 Kotlin 和 Compose Desktop 可在开发主机编译运行。验证包的原生 Windows MSI 构建使用 Windows 11 x64、JDK 21、.NET SDK 10 与 WiX 3。打包脚本会先构建自带 .NET 运行环境的 BLE 辅助程序，再运行测试和构建安装包。安装包附带 JVM 运行环境。 [Compose Desktop 打包](https://kotlinlang.org/docs/multiplatform/compose-native-distribution.html) · [JDK 21 jpackage](https://docs.oracle.com/en/java/javase/21/jpackage/packaging-overview.html)
 
 ```powershell
