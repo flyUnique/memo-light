@@ -90,7 +90,8 @@ compose.desktop {
                 shortcut = true
                 menu = true
                 perUserInstall = true
-                installationPath = "Programs\\Memolight"
+                // Backslashes are escape characters inside jpackage's quoted argument file.
+                installationPath = "Programs/Memolight"
                 upgradeUuid = "93197bd2-b6d5-4cf8-a4ef-5401e4029531"
             }
         }
