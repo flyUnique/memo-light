@@ -45,7 +45,7 @@ if ($result.ExitCode -ne 0) {
 }
 
 # Only package the program directory. LocalAppData\Memolight is reserved for user data.
-$app = Join-Path $env:LOCALAPPDATA 'Programs\Memolight'
+$app = Join-Path $env:LOCALAPPDATA 'MemolightApp'
 $launcher = Get-Item -LiteralPath (Join-Path $app 'Memolight.exe')
 $helpers = @(Get-ChildItem -LiteralPath $app -Filter NearbyBridge.exe -File -Recurse)
 if ($helpers.Count -ne 1) { throw 'Expected one installed Bluetooth bridge.' }

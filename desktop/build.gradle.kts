@@ -90,8 +90,9 @@ compose.desktop {
                 shortcut = true
                 menu = true
                 perUserInstall = true
-                // Backslashes are escape characters inside jpackage's quoted argument file.
-                installationPath = "Programs/Memolight"
+                // Keep binaries out of LocalAppData/Memolight (user data). JDK 21's
+                // per-user MSI omits removal entries for nested install roots (ICE64).
+                installationPath = "MemolightApp"
                 upgradeUuid = "93197bd2-b6d5-4cf8-a4ef-5401e4029531"
             }
         }
