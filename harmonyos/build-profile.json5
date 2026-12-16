@@ -6,6 +6,15 @@
         "name": "default",
         "compatibleSdkVersion": "5.0.0(12)",
         "runtimeOS": "HarmonyOS"
+      },
+      {
+        "name": "production",
+        "bundleName": "io.github.flyunique.memolight.hmos",
+        "resource": {
+          "directories": ["./AppScope/production/resources", "./AppScope/resources"]
+        },
+        "compatibleSdkVersion": "5.0.0(12)",
+        "runtimeOS": "HarmonyOS"
       }
     ],
     "buildModeSet": [
@@ -18,7 +27,7 @@
       "name": "entry",
       "srcPath": "./entry",
       "targets": [
-        { "name": "default", "applyToProducts": ["default"] }
+        { "name": "default", "applyToProducts": ["default", "production"] }
       ]
     }
   ]

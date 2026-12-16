@@ -66,8 +66,29 @@ scripts/package-harmonyos.sh debug
 
 公开 OpenHarmony SDK 缺少华为 Scan Kit，命令中的 `--without-scan-kit` 仅用于公开 SDK 的检查。完整扫码构建使用华为 HarmonyOS SDK。
 
+### 构建与发布签名
+
+| 命令参数 | 构建产品 | 包名 | 输出 |
+| --- | --- | --- | --- |
+| `debug` | `default` | `com.memolight.harmonyos` | 开发 HAP，沿用原开发配置 |
+| `release` | `production` | `io.github.flyunique.memolight.hmos` | 未签名的 APP 和 HAP |
+| `signed` | `production` | `io.github.flyunique.memolight.hmos` | 验签通过的 APP 和独立 HAP |
+
+产物按命令参数分别写入 `dist/harmonyos/` 下的同名目录。正式包与开发包拥有独立的应用沙盒，保留开发包即可保留原备份和设置。正式包优先使用 `AppScope/production/resources` 中的名称与直角图标，桌面名称与华为登记的「光影拾记 Memolight」一致。开发包继续显示「光影拾记」。
+
+签名使用 JDK 21 和 DevEco Studio 随附的 `hap-sign-tool.jar`。在仓库外准备同一别名的 `.p12` 密钥库、`.cer` 发布证书链及 `.p7b` 应用市场发布 Profile。密钥与密钥库使用相同密码。交互运行时按提示输入密码，也可从密码管理器通过标准输入提供一行密码。私钥和密码分别加密备份，不写进工程、命令参数或构建日志。
+
+```sh
+scripts/package-harmonyos.sh release
+scripts/package-harmonyos.sh signed /path/to/signing-directory memolight-release
+(cd dist/harmonyos/signed && shasum -a 256 -c SHA256SUMS)
+```
+
+脚本检查 Profile 签名、分发类型、有效期、包名和构建模式，分别签署 APP 与独立 HAP，验签并比对嵌入的 Profile。默认 APP 按 Hvigor 规则签署外层归档，内部模块由应用市场处理。提交应用市场时使用 `Memolight-signed.app`。独立 HAP 使用同一发布 Profile，不作为通用侧载安装包。真机调试另配调试证书与包含设备的调试 Profile。脚本只生成本机文件。[华为发布准备工作](https://developer.huawei.com/consumer/cn/doc/app/agc-help-release-app-prepare-0000002306311921/) · [Hvigor 打包配置](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-hmos-hvigor-build-profile-app/)
+
 ### 验证记录
 
+- 2026-12-16，使用 DevEco Studio 完整 SDK 分别构建开发包与正式包，核对两个包名和调试标记。正式版 1.0.0（3）的 APP 及独立 HAP 均通过 SDK 验签。比对证书链、发布 Profile、设备类型、ARM64 与 x86_64 原生库、OpenSSL 许可和离线指南。开发包被正式签名流程拒绝，修改后的 HAP 副本未通过验签。Node 加载本机 OpenSSL 3.5.10 扩展后通过 75 项，单独运行的 Swift 及 Kotlin/JVM 互通均通过。未连接鸿蒙真机，未提交应用市场。
 - 2026-12-12，DevEco Node 运行协议、存储和工作台测试，加载本机 N-API 库。共享设备动作表覆盖空闲、传输中、接收待确认、正在配对和满额。验证同一 URI 的同长度替换、重新配对后重试、明确重新选择和迟到的确认。公开 API 12 SDK 的类型检查排除 Scan Kit。使用 DevEco Studio 完整 SDK 生成未签名调试 HAP，核对两个原生库架构、ArkTS 字节码和离线指南。
 - 在本机真实 TLS 回环中，Node 鸿蒙协议客户端分别与 Swift 和 Kotlin/JVM 主机完成拒绝、双向收发、重发去重。另用独立测试程序发送四张内容不同、每张 54,825 字节的 JPEG。鸿蒙接收时暂扣回执，收到第四份正文后再发出首份回执。两条链路均通过双向字节核对及四张重发去重。
 - 用 Node 内存通道传输相同的 100 张小图，给每份提交回执加入 4 毫秒模拟延迟。逐张提交与每组最多四张交替执行各三轮，每轮结束后核对内容。发送耗时中位数分别为 594.19 毫秒和 169.89 毫秒。此项只衡量会话协议，未计入真实网络、TLS 和磁盘写入。
