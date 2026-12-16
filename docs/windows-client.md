@@ -55,7 +55,11 @@ Windows 使用卷序列号与目录文件标识复核库身份。原件版本还
 
 ## 构建与打包
 
-仓库的 [Package Windows x64](../.github/workflows/windows-package.yml) 可在 GitHub Actions 手动运行。它在 Windows Server 2025 x64 构建机上执行共享协议和桌面测试，生成 MSI，验证按用户安装，然后将安装目录打包为便携 ZIP。解压这个 ZIP 后运行 `Memolight/Memolight.exe`。默认生成未签名验证包，工作流只读仓库，不会自动发布。Windows 11 的交互、网卡和外设验证仍需在对应设备上完成。
+仓库的 [Package Windows x64](../.github/workflows/windows-package.yml) 可在 GitHub Actions 手动运行。它在 Windows Server 2025 x64 构建机上执行共享协议和桌面测试，生成 MSI，验证按用户安装，然后将安装目录打包为便携 ZIP。解压这个 ZIP 后运行 `MemolightApp/Memolight.exe`。默认生成未签名验证包，工作流只读仓库，不会自动发布。Windows 11 的交互、网卡和外设验证仍需在对应设备上完成。
+
+从 v1.0.2 起，原生 MSI 沿用 v1.0.0 的升级标识，按用户安装到 `%LOCALAPPDATA%\MemolightApp`。验证脚本只从这个目录生成便携包。JDK 21 为按用户安装的多级目录生成 WiX 定义时会漏掉中间目录的卸载规则（ICE64），因此使用单层程序目录。`%LOCALAPPDATA%\Memolight` 是用户数据目录，不能用作程序安装目录。JDK 21 的 WiX 模板会把描述同时写入安装包摘要与添加或删除程序的注释，Windows 描述需兼容代码页 1252，以免触发 `LGHT0311`。修改描述时同步核对 `.github/signpath/windows.xml` 中的 MSI 主题。
+
+[v1.0.2 原生构建](https://github.com/flyUnique/memo-light/actions/runs/49824953144)和[安装验收](https://github.com/flyUnique/memo-light/actions/runs/49827020670)在 Windows Server 2025 x64 上通过。使用公开的 v1.0.0 MSI 升级，确认旧产品已注销、新产品版本正确、桌面与开始菜单快捷方式指向新版。升级后的 212 个文件与便携 ZIP 逐个核对 SHA-256 一致。安装版和便携版的「光影拾记」窗口均能响应并正常退出，升级和卸载均保留独立数据目录中的测试文件。未在 Windows 11 实机上验证网络、蓝牙和 NFC。
 
 ### SignPath 开源签名
 
@@ -92,7 +96,7 @@ scripts/test-relay.sh --windows
 
 JVM 测试与 macOS 桌面预览覆盖共享逻辑，Windows 验收仍需分别核对签名安装、目录选择、Windows 防火墙、网卡切换、DPI／键鼠、DPAPI、BLE 和实体 NFC 标签。Tailscale 在真实 Tailnet 单列验收，回环环境只验证协议与邀请寻址。使用公网中继的真实部署也单独记录。
 
-在 Windows 上解压便携验证 ZIP 后，双击 `Memolight.cmd`。便携包由 `:windows:stagePortableWindows` 和 `scripts/package-windows-portable.py` 组装，需要 x64 WinRT 助手及带 SHA-256 校验的 Temurin 21 Windows JRE ZIP。打包前核对启动器入口与应用 JAR 中的类，旧入口的构建产物需要重新暂存。
+仅在使用跨平台脚本生成的验证包或 v1.0.0 便携包时，解压后双击 `Memolight.cmd`。跨平台验证包由 `:windows:stagePortableWindows` 和 `scripts/package-windows-portable.py` 组装，需要 x64 WinRT 助手及带 SHA-256 校验的 Temurin 21 Windows JRE ZIP。打包前核对启动器入口与应用 JAR 中的类，旧入口的构建产物需要重新暂存。
 
 ## 本地验证记录
 

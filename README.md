@@ -30,8 +30,8 @@
 
 ## 第一次传照片
 
-- **下载安装包。** 打开 [GitHub Releases](https://github.com/flyUnique/memo-light/releases/latest)，根据系统、处理器和签名说明选择对应的文件。iPhone 与 iPad 共用 iOS 包。标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
-- **Windows 下载与验签。** [v1.0.0 的 MSI 和便携 ZIP](https://github.com/flyUnique/memo-light/releases/tag/v1.0.0) 均未签名。后续版本计划通过 SignPath Foundation 签名。[Code signing policy](docs/windows-signing.md) 说明了签名范围、审核人和核对方法。
+- **下载安装包。** [Android 正式版](https://github.com/flyUnique/memo-light/releases/tag/v1.0.1) · [macOS、Ubuntu、iOS、iPadOS、鸿蒙和中继](https://github.com/flyUnique/memo-light/releases/tag/v1.0.0)。iPhone 与 iPad 共用 iOS 包。标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
+- **Windows 11 x64。** [下载 v1.0.2](https://github.com/flyUnique/memo-light/releases/tag/v1.0.2)。双击 MSI 安装，或完整解压便携 ZIP 后运行 `MemolightApp\Memolight.exe`。两个包均未签名。[Code signing policy](docs/windows-signing.md) 说明了签名范围、审核人和核对方法。
 - **Android 从调试版切换到正式版。** 从 1.0.1 起，正式版可与 1.0.0 调试版同时安装。两个应用的备份库和设置相互独立。请保留旧版，导出并核对其中的照片后再决定是否卸载。[核对正式版签名](docs/android-development.md#正式版签名)
 - **先看效果。** [下载源码 ZIP](https://github.com/flyUnique/memo-light/archive/refs/heads/main.zip) 并解压，用浏览器打开其中的 [Prototype/index.html](Prototype/index.html)。原型使用本地样张和模拟连接，可以离线体验收发、拒绝和重试。
 - **实际收发。** 安装或[从源码运行桌面端](#从源码运行)，再用同一局域网里的手机浏览器试传一张照片。应用内「使用指南」可以离线阅读。

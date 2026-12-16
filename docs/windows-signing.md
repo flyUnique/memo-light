@@ -1,8 +1,8 @@
 # Code signing policy
 
-**Windows 签名状态** · 光影拾记计划通过 [SignPath Foundation](https://signpath.org/) 申请开源签名。当前 [v1.0.0 的 Windows 安装包和便携包](https://github.com/flyUnique/memo-light/releases/tag/v1.0.0) 均未签名。请以各版本发布说明和文件的实际数字签名为准。签名不会追溯到已发布的文件。
+**Windows 签名状态** · [v1.0.2 的 Windows 安装包和便携包](https://github.com/flyUnique/memo-light/releases/tag/v1.0.2) 均未签名，v1.0.0 也未签名。请以各版本发布说明和文件的实际数字签名为准。签名不会追溯到已发布的文件。
 
-**Status** · Memolight is preparing to use SignPath Foundation for Windows releases. The Windows packages in v1.0.0 are unsigned. The following attribution applies only to future releases explicitly marked as signed through SignPath.
+**Status** · The Windows packages in v1.0.2 and v1.0.0 are unsigned. The following attribution applies only to future releases explicitly marked as signed through SignPath.
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
