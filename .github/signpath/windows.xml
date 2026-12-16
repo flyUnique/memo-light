@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <msi-file path="Memolight-${version}-Windows-x64.msi" author="Memolight" subject="光影拾记照片备份">
+      <pe-file path="**/Memolight.exe" product-name="Memolight" product-version="${version}">
+        <authenticode-sign />
+      </pe-file>
+      <pe-file path="**/NearbyBridge.exe" product-name="Memolight" product-version="${version}">
+        <authenticode-sign />
+      </pe-file>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

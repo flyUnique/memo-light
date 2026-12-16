@@ -55,7 +55,25 @@ Windows 使用卷序列号与目录文件标识复核库身份。原件版本还
 
 ## 构建与打包
 
-仓库的 [Package Windows x64](../.github/workflows/windows-package.yml) 可在 GitHub Actions 手动运行。它在 Windows Server 2025 x64 构建机上执行共享协议和桌面测试，生成 MSI 与包含运行时的便携 ZIP，并在临时构建机上验证按用户安装。解压这个 ZIP 后运行 `Memolight/Memolight.exe`。构建任务只有仓库读取权限，发布者核对产物后另外上传到 Release。Windows 11 的交互、网卡和外设验证仍需在对应设备上完成。
+仓库的 [Package Windows x64](../.github/workflows/windows-package.yml) 可在 GitHub Actions 手动运行。它在 Windows Server 2025 x64 构建机上执行共享协议和桌面测试，生成 MSI，验证按用户安装，然后将安装目录打包为便携 ZIP。解压这个 ZIP 后运行 `Memolight/Memolight.exe`。默认生成未签名验证包，工作流只读仓库，不会自动发布。Windows 11 的交互、网卡和外设验证仍需在对应设备上完成。
+
+### SignPath 开源签名
+
+签名政策及当前状态见 [Code signing policy](windows-signing.md)。申请获批后再配置以下步骤。
+
+1. 按 [SignPath 的 GitHub 接入说明](https://docs.signpath.io/trusted-build-systems/github) 将项目关联到本仓库，使用 GitHub 托管的构建机。签名策略限定本仓库的 `main` 和指定工作流，每次签名由维护者人工审批。提交请求的令牌仅授予提交权限。
+2. 在 SignPath 导入 [Windows 签名配置](../.github/signpath/windows.xml)。对照首次未签名构建生成的 MSI 核实摘要中的作者和主题，以及两个程序的产品名和版本。配置只匹配一个安装包、一个主程序和一个蓝牙助手。发布前同步 `desktop/build.gradle.kts` 的 `packageVersion` 和 `NearbyBridge.csproj` 的 `Version`。
+3. 在 GitHub 的 Environments 建立 `windows-signing`，只允许 `main` 部署。将 `SIGNPATH_API_TOKEN` 保存为环境 Secret。将下方四项保存为环境 Variables，值使用 SignPath 控制台分配的实际 ID 或 slug。
+
+   | 变量 | 对应设置 |
+   | --- | --- |
+   | `SIGNPATH_ORGANIZATION_ID` | 组织 ID |
+   | `SIGNPATH_PROJECT_SLUG` | 项目 |
+   | `SIGNPATH_SIGNING_POLICY_SLUG` | 正式签名策略 |
+   | `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | 上述 MSI 签名配置 |
+
+4. 从 `main` 手动运行工作流并选择 `sign`。核对提交、测试和待签文件后，在 SignPath 批准本次请求。工作流最多等待一小时。拒绝、超时或验签失败时不会产生已签名发布包。
+5. 仅从 `memolight-windows-x64-signed` 下载发布文件。全新的构建机先验证 MSI 的签名、发布者和时间戳，然后按用户安装并核对两个程序与 MSI 的签名证书、产品名及版本。便携 ZIP 从该安装目录生成。发布前在 Windows 11 上复核并将 MSI 和 ZIP 的摘要合并到该版的校验清单，发布说明中链接签名政策。
 
 Kotlin 和 Compose Desktop 可在开发主机编译运行。验证包的原生 Windows MSI 构建使用 Windows 11 x64、JDK 21、.NET SDK 10 与 WiX 3。打包脚本会先构建自带 .NET 运行环境的 BLE 辅助程序，再运行测试和构建安装包。安装包附带 JVM 运行环境。 [Compose Desktop 打包](https://kotlinlang.org/docs/multiplatform/compose-native-distribution.html) · [JDK 21 jpackage](https://docs.oracle.com/en/java/javase/21/jpackage/packaging-overview.html)
 
