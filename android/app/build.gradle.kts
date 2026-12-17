@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.flyunique.memolight"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.1"
+        versionCode = 5
+        versionName = "1.0.3"
     }
 
     sourceSets["test"].resources.apply {

@@ -71,7 +71,7 @@ compose.desktop {
         mainClass = "com.memolight.desktop.MainKt"
         nativeDistributions {
             packageName = "Memolight"
-            packageVersion = if (useWindowsDependencies) "1.0.2" else "1.0.0"
+            packageVersion = "1.0.3"
             // JDK 21 writes this value into two WiX fields using code page 1252.
             description = if (useWindowsDependencies) "Memolight Photo Backup" else "光影拾记照片备份"
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))
