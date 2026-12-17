@@ -24,7 +24,13 @@ function matches(service: mdns.LocalServiceInfo, name: string): boolean {
   return service.serviceName.toLowerCase() === name.toLowerCase() && type === SERVICE_TYPE;
 }
 
-export class JoinError extends Error {}
+export class JoinError extends Error {
+  readonly retryable: boolean;
+  constructor(message: string, retryable: boolean = false) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
 
 class JoinAttempt {
   readonly failure: Promise<never>;
@@ -38,7 +44,7 @@ class JoinAttempt {
     this.deadline = Date.now() + milliseconds;
     this.failure = new Promise<never>((_, reject) => { this.reject = reject; });
     this.timer = setTimeout(() => {
-      this.cancel(timeoutMessage);
+      this.cancel(timeoutMessage, true);
     }, milliseconds);
   }
 
@@ -54,9 +60,9 @@ class JoinAttempt {
     this.channel = undefined;
   }
 
-  cancel(message: string): void {
+  cancel(message: string, retryable: boolean = false): void {
     this.stopped = true;
-    this.reject?.(new JoinError(message));
+    this.reject?.(new JoinError(message, retryable));
     this.finish();
   }
 
@@ -129,7 +135,7 @@ export class LanTransport {
     } catch (error) {
       if (error instanceof JoinError) throw error;
       throw new JoinError(tailscale ? '无法通过 Tailscale 连接设备，请检查两端网络和访问权限。'
-        : '无法与对方建立安全连接。请检查 Wi-Fi 是否允许设备互访，或改用蓝牙配对。');
+        : '无法与对方建立安全连接。请检查 Wi-Fi 是否允许设备互访，或改用蓝牙配对。', true);
     } finally {
       attempt.finish();
       if (this.pending === attempt) this.pending = undefined;
@@ -168,7 +174,7 @@ export class LanTransport {
             } else if (!waitingForAnnouncement) {
               // A match may arrive while the last speculative lookup is in flight.
               if (speculative) lookup();
-              else reject(new JoinError(LOOKUP_FAILED));
+              else reject(new JoinError(LOOKUP_FAILED, true));
             }
           });
         };

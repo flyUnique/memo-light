@@ -56,7 +56,9 @@ function session(clock) {
         close() { this.readyState = 3; }
     }
     const self = { postMessage: value => events.push(value), close: () => { stopped = true; } };
-    const action = (type, fields) => self.onmessage({ data: { type, ...fields } });
+    const action = (type, fields) => self.onmessage({ data: {
+        type, ...(type === 'decide' ? {requestId: events.at(-1).requestId} : {}), ...fields
+    } });
     const peer = (...messages) => {
         assert.ok(!stopped);
         const bytes = Buffer.concat(messages.map(frame));
@@ -257,6 +259,22 @@ test('multichunk upload waits for the host receipt and never silently skips loca
     assert.equal(writes.length, 0);
     peer({committed: {id, result: 'stored'}});
     assert.equal((await next('finishBatch')).failed, 1);
+});
+
+test('a delayed consent cannot authorize the next offer, even with a reused wire ID', () => {
+    const { action, peer, events, take, writes } = session();
+    const offerBatch = {id: randomUUID(), total: 1};
+    peer({offerBatch});
+    const first = events.at(-1);
+    action('decide', {accepted: false});
+    assert.equal(take('batchDecision').accepted, false);
+    peer({offerBatch});
+    assert.notEqual(first.requestId, events.at(-1).requestId);
+    action('decide', {accepted: true, requestId: first.requestId});
+    action('decide', {accepted: true, requestId: undefined});
+    assert.equal(writes.length, 0);
+    action('decide', {accepted: true});
+    assert.equal(take('batchDecision').accepted, true);
 });
 
 test('native grouped frames, binary download, save acknowledgment, duplicate detection and clearing', async () => {

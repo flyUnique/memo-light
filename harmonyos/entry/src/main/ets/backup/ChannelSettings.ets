@@ -2,6 +2,28 @@ import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { relayAddress, tailnetSetting } from '../protocol/Invitation';
 
+export function tailnetIssue(raw: string): string {
+  try { tailnetSetting(raw); return ''; } catch (_) {
+    return '请输入本机 Tailscale 地址或完整的 .ts.net 名称。';
+  }
+}
+
+export function relayHostIssue(raw: string): string {
+  try { relayAddress(raw); return ''; } catch (_) {
+    return '请输入中继域名或 IP 地址，不含协议和端口。';
+  }
+}
+
+export function portIssue(raw: string): string {
+  return /^\d{1,5}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 ? '' : '端口须为 1 到 65535 的整数。';
+}
+
+export function keyIssue(raw: string, canReuse: boolean): string {
+  const key = raw.trim();
+  if (!key && canReuse) return '';
+  return /^[0-9a-fA-F]{64}$/.test(key) ? '' : '请输入 64 位十六进制中继访问密钥。';
+}
+
 export class ChannelSettings {
   tailnet: string = '';
   relayHost: string = '';
@@ -82,7 +104,7 @@ export class SettingsStore {
     const host = relayAddress(raw);
     const port = Number(portText);
     const key = rawKey.trim();
-    if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    if (portIssue(portText)) {
       throw new Error('Invalid relay settings');
     }
     const endpoint: RelayEndpoint = { host: host, port: port };
@@ -90,7 +112,7 @@ export class SettingsStore {
       const saved = await this.load();
       if (host === saved.relayHost && port === saved.relayPort && saved.hasRelayKey) return endpoint;
     }
-    if (!/^[0-9a-fA-F]{64}$/.test(key)) {
+    if (keyIssue(key, false)) {
       throw new Error('Invalid relay settings');
     }
     const store = await this.open();

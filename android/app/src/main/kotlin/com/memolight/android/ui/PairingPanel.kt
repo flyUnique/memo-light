@@ -23,6 +23,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -65,8 +67,8 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     var manual by rememberSaveable { mutableStateOf(false) }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     val hostDraft = rememberSaveableStateHolder()
-    if (state.connection == ConnectionPhase.DISCOVERING) return
-    if (state.connection != ConnectionPhase.DISCONNECTED) {
+    val discovering = state.connection == ConnectionPhase.DISCOVERING
+    if (!discovering && state.connection != ConnectionPhase.DISCONNECTED) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val heading = when {
@@ -125,6 +127,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     }
     val context = LocalContext.current
     val code = model.manualPairingCode
+    val focus = LocalFocusManager.current
     val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         scanning = allowed
         permissionDenied = !allowed
@@ -132,22 +135,36 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
     }
     val cameraAllowed = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val submit = {
-        if (code.isNotBlank()) model.connect(code)
+        if (code.isNotBlank()) {
+            focus.clearFocus()
+            model.connect(code)
+        }
     }
 
-    PairingHero(state) {
-        if (cameraAllowed) scanning = true else permit.launch(Manifest.permission.CAMERA)
-    }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!discovering) PairingHero(state) {
+            focus.clearFocus()
+            if (cameraAllowed) scanning = true else permit.launch(Manifest.permission.CAMERA)
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            TextButton(onClick = {
-                model.clearPairingDrafts()
-                model.clearPairingMessage()
-                creating = true
-            }) { Text("创建配对邀请") }
-            TextButton(onClick = { manual = !manual }) { Text("使用配对码连接") }
-            if (manual) {
+            NearbyPanel(state, model) {
+                TextButton(onClick = {
+                    manual = !manual
+                    if (!manual) {
+                        model.clearPairingDrafts()
+                        model.clearPairingMessage()
+                    }
+                }) { Text(if (manual) "收起配对码" else "使用配对码连接") }
+            }
+            if (model.canRetryConnection && !manual) {
+                BatchActions("重试连接", submit, "换个配对码", {
+                    model.clearPairingDrafts()
+                    model.clearPairingMessage()
+                    manual = true
+                })
+            }
+            if (manual && !discovering) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (permissionDenied && !cameraAllowed) {
                         Text("请允许相机访问，或粘贴配对码继续连接。")
@@ -160,7 +177,7 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                         value = code,
                         onValueChange = {
                             if (it.length <= 1024 && it != code) {
-                                model.manualPairingCode = it
+                                model.editPairingCode(it)
                                 if (state.message != null) model.clearPairingMessage()
                             }
                         },
@@ -171,16 +188,39 @@ internal fun PairingPanel(state: BackupUiState, model: BackupViewModel) {
                         keyboardActions = KeyboardActions(onGo = { submit() }),
                         singleLine = true,
                     )
-                    Button(enabled = code.isNotBlank(), onClick = submit) { Text("连接设备") }
+                    BatchActions(if (model.canRetryConnection) "重试连接" else "连接设备", submit, "取消", {
+                        focus.clearFocus()
+                        model.clearPairingDrafts()
+                        model.clearPairingMessage()
+                        manual = false
+                    }, primaryEnabled = code.isNotBlank())
                 }
             }
         }
     }
-    if (scanning && cameraAllowed) {
+    if (!discovering) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("邀请对方", style = MaterialTheme.typography.titleLarge)
+                Text("选择接入渠道，让另一台设备扫码、粘贴配对码或查找附近设备。")
+                OutlinedButton(onClick = {
+                    focus.clearFocus()
+                    model.clearPairingDrafts()
+                    model.clearPairingMessage()
+                    manual = false
+                    creating = true
+                }) { Text("创建配对邀请") }
+            }
+        }
+    }
+    if (scanning && cameraAllowed && !discovering) {
         PairingScanner(
             onResult = {
-                scanning = false
-                model.connect(it)
+                if (scanning) {
+                    scanning = false
+                    manual = false
+                    model.connect(it)
+                }
             },
             onClose = { scanning = false },
             onManual = {
@@ -208,11 +248,7 @@ private fun PairingHero(state: BackupUiState, onScan: () -> Unit) {
         }
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                when {
-                    state.replacingDevice != null -> "重新配对"
-                    state.devices.isNotEmpty() -> "连接其他设备"
-                    else -> "连接设备"
-                },
+                "加入对方",
                 style = MaterialTheme.typography.headlineSmall,
                 color = Color.White,
             )

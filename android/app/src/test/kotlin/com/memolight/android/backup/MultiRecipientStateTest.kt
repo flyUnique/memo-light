@@ -1,12 +1,36 @@
 package com.memolight.android.backup
 
 import com.memolight.protocol.PairingChannel
+import com.memolight.protocol.PairingFailure
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MultiRecipientStateTest {
+    @Test
+    fun requestIdentityAndDuplicateDisplayIdsSurviveChangesInSelection() {
+        val peers = (1..8).map { PairedDevice(it, PairingChannel.LAN, displayId = if (it < 3) "AB12CD" else "DE000$it") }
+        val offer = IncomingOffer(1, 2)
+        val state = BackupUiState(devices = peers, incoming = offer, connection = ConnectionPhase.READY)
+        assertEquals(null, state.viewing(IncomingOffer(1, 2)).viewedOffer)
+        assertEquals(offer, state.viewing(offer).viewedOffer)
+        assertEquals(8, state.targets.map(state::shortId).distinct().size)
+        assertEquals("AB12CD（1）", state.toggleRecipient(2).shortId(peers.first()))
+        assertEquals("DE0003", state.shortId(peers[2]))
+    }
+
+    @Test
+    fun retryOnlyUsesLiveInvitationsAfterTransportFailures() {
+        val now = Instant.ofEpochSecond(42)
+        for (failure in PairingFailure.entries) {
+            assertFalse(failure.canRetryCode(now, now))
+            assertEquals(failure in listOf(PairingFailure.NETWORK, PairingFailure.TAILSCALE, PairingFailure.RELAY),
+                failure.canRetryCode(now.plusSeconds(1), now))
+        }
+    }
+
     private val photos = SelectedPhotos(1) { error("A draft must not read a photo") }
 
     private fun BackupUiState.matchesSubmission(shown: BackupUiState) =

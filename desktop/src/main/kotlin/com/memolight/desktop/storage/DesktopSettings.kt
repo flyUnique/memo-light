@@ -62,14 +62,13 @@ internal class DesktopSettings(
     }
 
     fun saveTailnet(address: String) {
-        val host = cleanHost(address)
-        require(host.isEmpty() || isTailnetLiteral(host) || (host.endsWith(".ts.net") && isDomain(host)))
+        val host = requireNotNull(tailnetHost(address))
         update("UPDATE settings SET tailnet_address = ? WHERE id = 1") { it.setString(1, host) }
     }
 
     fun saveRelay(host: String, port: Int, accessKey: String) {
-        val endpoint = cleanHost(host)
-        require(port in 1..65535 && (ipv4(endpoint) != null || ipv6(endpoint) != null || isDomain(endpoint)))
+        val endpoint = requireNotNull(relayHost(host))
+        require(port in 1..65535)
         val key = accessKey.trim()
         if (key.isEmpty()) {
             val saved = load()
@@ -165,23 +164,33 @@ internal class DesktopSettings(
         }
     }
 
-    private companion object {
-        val RELAY_KEY = Regex("[0-9a-fA-F]{64}")
-        val LABEL = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-        val IPV6 = Regex("[0-9a-f:.]+")
-        val DECIMAL = Regex("[0-9.]+")
-        val TAILNET_IPV6_PREFIX = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())
+    companion object {
+        fun tailnetHost(address: String): String? = cleanHost(address).takeIf {
+            it.isEmpty() || isTailnetLiteral(it) || (it.endsWith(".ts.net") && isDomain(it))
+        }
 
-        fun cleanHost(input: String): String {
+        fun relayHost(host: String): String? = cleanHost(host).takeIf {
+            ipv4(it) != null || ipv6(it) != null || isDomain(it)
+        }
+
+        fun relayPort(port: String): Int? = port.toIntOrNull()?.takeIf { it in 1..65535 && port.all { c -> c in '0'..'9' } }
+
+        val RELAY_KEY = Regex("[0-9a-fA-F]{64}")
+        private val LABEL = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        private val IPV6 = Regex("[0-9a-f:.]+")
+        private val DECIMAL = Regex("[0-9.]+")
+        private val TAILNET_IPV6_PREFIX = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())
+
+        private fun cleanHost(input: String): String {
             val host = input.trim().lowercase(Locale.ROOT).removeSuffix(".")
             return if (host.startsWith('[') && host.endsWith(']') && ':' in host) host.substring(1, host.lastIndex)
             else host
         }
 
-        fun isDomain(host: String): Boolean =
+        private fun isDomain(host: String): Boolean =
             host.length in 1..253 && !DECIMAL.matches(host) && host.split('.').all(LABEL::matches)
 
-        fun ipv4(host: String): List<Int>? {
+        private fun ipv4(host: String): List<Int>? {
             val parts = host.split('.')
             if (parts.size != 4) return null
             return parts.map { part ->
@@ -189,18 +198,18 @@ internal class DesktopSettings(
             }
         }
 
-        fun ipv6(host: String): ByteArray? {
+        private fun ipv6(host: String): ByteArray? {
             if (host.length > 45 || ':' !in host || !IPV6.matches(host)) return null
             return try { (InetAddress.getByName(host) as? Inet6Address)?.address } catch (_: UnknownHostException) { null }
         }
 
-        fun isTailnetLiteral(host: String): Boolean {
+        private fun isTailnetLiteral(host: String): Boolean {
             ipv4(host)?.let { return it[0] == 100 && it[1] in 64..127 }
             return ipv6(host)?.let { address ->
                 TAILNET_IPV6_PREFIX.indices.all { address[it] == TAILNET_IPV6_PREFIX[it] }
             } ?: false
         }
 
-        fun relayContext(host: String, port: Int) = "memolight.windows.relay/v1\n$host\n$port".encodeToByteArray()
+        private fun relayContext(host: String, port: Int) = "memolight.windows.relay/v1\n$host\n$port".encodeToByteArray()
     }
 }

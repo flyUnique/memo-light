@@ -58,6 +58,7 @@ xcuserdata/
 /harmonyos/**/build/
 /harmonyos/entry/src/main/resources/rawfile/UserGuide/
 /harmonyos/entry/src/main/resources/base/media/app_icon.png
+/harmonyos/entry/src/main/resources/base/media/pairing_hero.jpg
 
 # Local script dependencies and bytecode
 node_modules/

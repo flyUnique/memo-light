@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -78,6 +79,8 @@ internal class DesktopWorkspace(
     private val transferSlots = TransferSlots()
     private val peers = mutableMapOf<Int, Peer>()
     private var attempt: Attempt? = null
+    private var retryExpiry: Job? = null
+    private var nfcJob: Job? = null
     private var consent: Consent? = null
     private var nextId = 1
     private var nextSendAttempt = 1L
@@ -119,6 +122,7 @@ internal class DesktopWorkspace(
     }
 
     fun navigate(page: Page) {
+        if (page != state.value.page) cancelNfc()
         mutate { it.copy(page = page) }
         if (page == Page.LIBRARY) catalog.open()
         if (page == Page.SETTINGS || page == Page.WORKBENCH) scope.launch { refreshNfcReader() }
@@ -194,14 +198,23 @@ internal class DesktopWorkspace(
         }
     }
 
+    fun editCode(code: String) {
+        retryExpiry?.cancel()
+        mutate { state -> state.copy(pairing = state.pairing?.copy(input = PairingInput(code), feedback = null)) }
+    }
+
     fun join(code: String) {
+        if (attempt != null || state.value.pairing?.phase != PairingPhase.ENTRY) return
         val invitation = try {
             LanInvitation.parse(code)
         } catch (error: PairingException) {
+            editCode("")
             reportPairing(error.failure.message)
             return
         }
-        startAttempt(invitation.channel) { Candidate(pairingAdapter.join(code)) }
+        startAttempt(invitation.channel, joining = true, input = code, expiresAt = invitation.expiresAt) {
+            Candidate(pairingAdapter.join(code))
+        }
     }
 
     fun findNearby() {
@@ -211,9 +224,11 @@ internal class DesktopWorkspace(
     }
 
     private fun beginSearch(entry: PairingState) {
+        cancelNfc()
+        retryExpiry?.cancel()
         val pending = Attempt()
         attempt = pending
-        mutate { it.copy(page = Page.WORKBENCH, pairing = entry.copy(phase = PairingPhase.DISCOVERING, offers = emptyList(), feedback = null), notice = null) }
+        mutate { it.copy(page = Page.WORKBENCH, pairing = entry.copy(phase = PairingPhase.DISCOVERING, input = null, offers = emptyList(), feedback = null), notice = null) }
         pending.job = scope.launch {
             try {
                 val offers = nearby.discover()
@@ -232,19 +247,44 @@ internal class DesktopWorkspace(
 
     fun joinNearby(offer: NearbyOffer) {
         if (offer !in state.value.pairing?.offers.orEmpty()) return
-        startAttempt(if (offer.psm == 0) PairingChannel.LAN else PairingChannel.BLUETOOTH) {
+        startAttempt(if (offer.psm == 0) PairingChannel.LAN else PairingChannel.BLUETOOTH, joining = true) {
             val paired = if (offer.psm == 0) pairingAdapter.joinNearby(offer)
             else pairingAdapter.joinBluetooth(offer) { nearby.openStream(offer) }
             Candidate(paired.connection, paired)
         }
     }
 
-    private fun startAttempt(channel: PairingChannel, browser: Boolean = false, open: suspend (Attempt) -> Candidate) {
+    private fun startAttempt(
+        channel: PairingChannel,
+        browser: Boolean = false,
+        joining: Boolean = false,
+        input: String? = null,
+        expiresAt: Instant? = null,
+        open: suspend (Attempt) -> Candidate,
+    ) {
         val entry = state.value.pairing ?: return
         if (attempt != null || !state.value.canStartPairing) return
+        cancelNfc()
+        retryExpiry?.cancel()
         val pending = Attempt()
         attempt = pending
-        mutate { it.copy(pairing = entry.copy(phase = PairingPhase.STARTING, channel = channel, offers = emptyList(), feedback = null), notice = null) }
+        val starting = PairingState(PairingPhase.STARTING, channel, entry.replacement, joining = joining)
+        mutate { it.copy(pairing = starting, notice = null) }
+        fun fail(message: String, reason: PairingFailure) {
+            if (attempt !== pending) return
+            cancelPairing(message, keepEntry = true)
+            if (input == null || expiresAt == null || expiresAt <= Instant.now() ||
+                reason !in setOf(PairingFailure.NETWORK, PairingFailure.TAILSCALE, PairingFailure.RELAY)
+            ) return
+            val retry = PairingInput(input, retry = true)
+            mutate { it.copy(pairing = it.pairing?.copy(input = retry)) }
+            retryExpiry = scope.launch {
+                delay((expiresAt.toEpochMilli() - System.currentTimeMillis()).coerceIn(0L, 120_000L) + 1)
+                if (state.value.pairing?.input === retry) {
+                    cancelPairing(PairingFailure.EXPIRED.message, keepEntry = true)
+                }
+            }
+        }
         pending.job = scope.launch {
             try {
                 val candidate = open(pending)
@@ -253,7 +293,7 @@ internal class DesktopWorkspace(
                     return@launch
                 }
                 pending.candidate = candidate
-                mutate { it.copy(pairing = entry.copy(phase = PairingPhase.CONFIRMING, channel = channel,
+                mutate { it.copy(pairing = starting.copy(phase = PairingPhase.CONFIRMING,
                     webFingerprint = it.pairing?.webFingerprint,
                     verification = candidate.nearby?.verificationCode, displayId = candidate.connection.displayId, feedback = null)) }
             } catch (error: CancellationException) {
@@ -265,9 +305,9 @@ internal class DesktopWorkspace(
                         "网页传输不可用。请连接有局域网 IPv4 地址的 Wi-Fi 或有线网络，并检查防火墙设置。"
                     else -> error.failure.messageFor(channel)
                 }
-                if (attempt === pending) cancelPairing(message, keepEntry = true)
+                fail(message, error.failure)
             } catch (_: Exception) {
-                if (attempt === pending) cancelPairing(PairingFailure.NETWORK.messageFor(channel), keepEntry = true)
+                fail(PairingFailure.NETWORK.messageFor(channel), PairingFailure.NETWORK)
             }
         }
     }
@@ -345,6 +385,8 @@ internal class DesktopWorkspace(
     }
 
     fun cancelPairing(message: String? = null, keepEntry: Boolean = false) {
+        retryExpiry?.cancel()
+        cancelNfc()
         val pending = attempt
         attempt = null
         pending?.job?.cancel()
@@ -460,7 +502,7 @@ internal class DesktopWorkspace(
             peer.receiveLease = transferSlots.tryReserve(peer.channel) ?: return@withContext ReceiveDecision.BUSY
             val request = Consent(incoming)
             consent = request
-            mutate { it.copy(incoming = request.incoming) }
+            mutate { it.copy(incoming = request.incoming, viewedRequest = null, review = null) }
             var accepted = false
             try {
                 accepted = request.decision.await()
@@ -469,13 +511,20 @@ internal class DesktopWorkspace(
                 if (!accepted) peer.releaseReceive()
                 if (consent === request) {
                     consent = null
-                    mutate { it.copy(incoming = null) }
+                    mutate { it.copy(incoming = null, viewedRequest = null) }
                 }
             }
         }
     }
 
+    fun viewIncoming(incoming: Incoming) {
+        if (consent?.incoming !== incoming || incoming.secondsLeft() == 0L) return
+        cancelNfc()
+        mutate { it.copy(viewedRequest = incoming, page = Page.WORKBENCH) }
+    }
+
     fun decide(incoming: Incoming, accept: Boolean) {
+        if (state.value.viewedRequest !== incoming) return
         val request = consent ?: return
         if (request.incoming !== incoming || incoming.secondsLeft() == 0L) return
         if (!accept) return finishDecision(request, false)
@@ -501,7 +550,7 @@ internal class DesktopWorkspace(
     private fun finishDecision(request: Consent, accept: Boolean) {
         val incoming = request.incoming
         consent = null
-        mutate { it.copy(incoming = null) }
+        mutate { it.copy(incoming = null, viewedRequest = null) }
         updateDevice(incoming.id) { it.copy(declined = !accept,
             receiveInterrupted = !accept && it.receiveInterrupted,
             phase = if (accept) DevicePhase.RECEIVING else DevicePhase.DECLINED,
@@ -578,23 +627,30 @@ internal class DesktopWorkspace(
 
     fun useNfc(write: Boolean) {
         if (state.value.nfcBusy) return
-        mutate { it.copy(nfcBusy = true, notice = "请把光影拾记标签靠近 NFC 读卡器。") }
-        scope.launch {
-            try {
-                val result = if (write) nfc.write() else nfc.read()
-                show(result.message)
-                if (!write && result == NfcResult.MARKER && nearby.available) findNearby()
+        mutate { it.copy(nfcBusy = true, nfcWriting = write, nfcFeedback = "请把光影拾记标签靠近 NFC 读卡器。") }
+        nfcJob = scope.launch {
+            val result = try {
+                if (write) nfc.write() else nfc.read()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                show("无法读取 NFC 设备。")
-            } finally {
-                mutate { it.copy(nfcBusy = false) }
+                null
             }
+            nfcJob = null
+            mutate { it.copy(nfcBusy = false, nfcFeedback = result?.message ?: "无法读取 NFC 设备。") }
+            if (!write && result == NfcResult.MARKER && nearby.available) findNearby()
         }
     }
 
+    fun cancelNfc() {
+        nfcJob?.cancel()
+        nfcJob = null
+        mutate { it.copy(nfcBusy = false, nfcFeedback = null) }
+    }
+
     suspend fun shutdown() {
+        cancelNfc()
+        retryExpiry?.cancel()
         val current = attempt
         val active = peers.values.toList()
         attempt = null
@@ -645,7 +701,7 @@ private fun PairingFailure.messageFor(channel: PairingChannel): String {
     return when (channel) {
         PairingChannel.LAN -> message
         PairingChannel.TAILSCALE -> PairingFailure.TAILSCALE.message
-        PairingChannel.RELAY -> "公网中继连接已中断。请检查网络并重新生成配对码。"
+        PairingChannel.RELAY -> "公网中继连接已中断。请检查网络后重试。"
         PairingChannel.BLUETOOTH -> PairingFailure.BLUETOOTH.message
     }
 }

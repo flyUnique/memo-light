@@ -8,6 +8,7 @@
     { "name": "accent", "value": "#5844C2" },
     { "name": "accent_text", "value": "#FFFFFF" },
     { "name": "secondary_action_text", "value": "#5844C2" },
+    { "name": "warning", "value": "#A44425" },
     { "name": "outline", "value": "#DEDBEF" }
   ]
 }

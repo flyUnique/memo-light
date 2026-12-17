@@ -36,6 +36,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.ProviderException
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -44,6 +45,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,6 +133,7 @@ internal data class BackupUiState(
     val selectionNotice: String? = null,
     val review: SendRequest? = null,
     val incoming: IncomingOffer? = null,
+    val viewedOffer: IncomingOffer? = null,
     val expiredReviewId: Int? = null,
     val revealDeviceId: Int? = null,
     val photos: List<LibraryPhoto> = emptyList(),
@@ -150,6 +153,13 @@ internal data class BackupUiState(
                 (connection == ConnectionPhase.DISCONNECTED && connectedCount == 0 && replacingDevice == null))
     val targets: List<PairedDevice> get() = devices.filter { it.connected && it.selected }
     val restoring: PairedDevice? get() = devices.find { it.id == replacingDevice }
+    fun shortId(device: PairedDevice): String =
+        if (devices.any { it.id != device.id && it.displayId == device.displayId }) "${device.displayId}（${device.id}）"
+        else device.displayId
+
+    fun viewing(offer: IncomingOffer): BackupUiState =
+        if (incoming === offer && offer.remainingSeconds() > 0) copy(viewedOffer = offer) else this
+
     val sender: PairedDevice? get() = devices.find { it.id == incoming?.peerId }
     val expiredSender: PairedDevice? get() = devices.find { it.id == expiredReviewId && it.reviewExpired }
     val blockedReason: String? get() {
@@ -158,7 +168,7 @@ internal data class BackupUiState(
         if (selected.isEmpty()) return "请勾选要接收照片的设备。"
         val busy = selected.filterNot { isIdle(it) }
         if (busy.isEmpty()) return null
-        return "设备 ${busy.joinToString("、") { it.displayId }} 正在处理另一批照片。请等设备空闲，或取消勾选后发送给其他设备。"
+        return "设备 ${busy.joinToString("、", transform = ::shortId)} 正在处理另一批照片。请等设备空闲，或取消勾选后发送给其他设备。"
     }
     val canStart: Boolean get() = selection != null && blockedReason == null
 
@@ -207,6 +217,10 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     val state = mutableState.asStateFlow()
     // Pairing drafts stay in memory across Activity recreation.
     var manualPairingCode by mutableStateOf("")
+        private set
+    var canRetryConnection by mutableStateOf(false)
+        private set
+    private var retryExpiry: Job? = null
     var tailnetDraft by mutableStateOf(TailnetSettingsDraft())
         private set
     var relayDraft by mutableStateOf(RelaySettingsDraft())
@@ -258,8 +272,15 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         }
     }
 
+    fun editPairingCode(code: String) {
+        retryExpiry?.cancel()
+        retryExpiry = null
+        canRetryConnection = false
+        manualPairingCode = code
+    }
+
     fun clearPairingDrafts() {
-        manualPairingCode = ""
+        editPairingCode("")
         pendingHostPermission = null
     }
 
@@ -270,7 +291,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     }
 
     fun editRelay(host: String = relayDraft.host, port: String = relayDraft.port, key: String = relayDraft.accessKey) {
-        if (!relayDraft.saving && host.length <= 253 && port.length <= 5 && port.all { it in '0'..'9' } && key.length <= 64) {
+        if (!relayDraft.saving && host.length <= 253 && port.length <= 10 && key.length <= 256) {
             relayDraft = RelaySettingsDraft(host, port, key)
         }
     }
@@ -286,11 +307,9 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         val draft = tailnetDraft
         if (draft.saving) return
         val address = draft.address.trim()
-        if (address.isNotEmpty()) {
-            try { LanInvitation.tailnetAddress(address) } catch (_: PairingException) {
-                tailnetDraft = draft.copy(message = "请输入本机的 Tailscale IPv4 或 IPv6 地址。")
-                return
-            }
+        if (!draft.valid) {
+            tailnetDraft = draft.copy(message = "请输入本机的 Tailscale IPv4 或 IPv6 地址。")
+            return
         }
         tailnetDraft = draft.copy(saving = true, message = null)
         viewModelScope.launch {
@@ -306,7 +325,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         val saved = hostSettings.value ?: return
         if (draft.saving) return
         val port = draft.portNumber
-        val host = try { LanInvitation.relayHost(draft.host) } catch (_: PairingException) {
+        val host = draft.normalizedHost ?: run {
             relayDraft = draft.copy(message = "请输入有效的中继服务器地址。")
             return
         }
@@ -314,14 +333,11 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             relayDraft = draft.copy(message = "请输入 1 到 65535 之间的 TLS 端口。")
             return
         }
-        // Previously saved hosts may use brackets or a trailing dot. Keep their credential
-        // binding if the user is still editing the same endpoint.
-        val sameEndpoint = saved.hasRelayKey(draft.host, port) || saved.hasRelayKey(host, port)
-        if (draft.accessKey.isEmpty() && sameEndpoint) {
+        if (draft.accessKey.isEmpty() && draft.hasSavedKey(saved)) {
             relayDraft = RelaySettingsDraft(saved.relayHost, saved.relayPort.toString(), message = "已保存公网中继设置。")
             return
         }
-        if (!AndroidInvitationHost.RELAY_KEY.matches(draft.accessKey)) {
+        if (!draft.keyValid) {
             relayDraft = draft.copy(message = "请输入此中继服务器的 64 位十六进制访问密钥。")
             return
         }
@@ -473,11 +489,12 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
 
     fun connect(code: String) {
         if (state.value.connection != ConnectionPhase.DISCONNECTED) return
+        clearPairingDrafts()
         val invitation = try { LanInvitation.parse(code) } catch (error: PairingException) {
             show(error.failure.message)
             return
         }
-        beginPairing(invitation.channel) { joining ->
+        beginPairing(invitation.channel, retryCode = code, expiresAt = invitation.expiresAt) { joining ->
             val address = if (invitation.channel == PairingChannel.LAN) discovery.find(invitation) else null
             withContext(Dispatchers.IO) { joining.join(invitation, address) }
             null
@@ -487,6 +504,8 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     private fun beginPairing(
         channel: PairingChannel,
         nearby: Boolean = false,
+        retryCode: String? = null,
+        expiresAt: Instant? = null,
         join: suspend (LanConnection) -> String?,
     ) {
         if (connection != null || hosting != null) return
@@ -513,6 +532,15 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                         "这次邀请已失效。请在对方设备上重新开启附近配对，再试一次。"
                     } else error.failure.message
                     cancelPairing(message)
+                    if (retryCode != null && expiresAt != null && error.failure.canRetryCode(expiresAt)) {
+                        manualPairingCode = retryCode
+                        canRetryConnection = true
+                        retryExpiry = viewModelScope.launch {
+                            delay((expiresAt.toEpochMilli() - System.currentTimeMillis()).coerceIn(0L, 120_000L) + 1)
+                            clearPairingDrafts()
+                            show(PairingFailure.EXPIRED.message)
+                        }
+                    }
                 }
             }
         }
@@ -587,7 +615,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
             peer.incomingSlot = transferSlots.tryReserve(peer.channel) ?: return@withContext ReceiveDecision.BUSY
             val request = Consent(IncomingOffer(id, count, startedNanos))
             consent = request
-            mutableState.update { it.copy(incoming = request.offer, review = null) }
+            mutableState.update { it.copy(incoming = request.offer, viewedOffer = null, review = null) }
             var accepted = false
             try {
                 accepted = request.decision.await()
@@ -596,16 +624,22 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
                 if (!accepted) peer.releaseIncoming()
                 if (consent === request) {
                     consent = null
-                    mutableState.update { it.copy(incoming = null) }
+                    mutableState.update { it.copy(incoming = null, viewedOffer = null) }
                 }
             }
         }
 
+    fun viewIncoming(offer: IncomingOffer): Boolean {
+        mutableState.update { it.viewing(offer) }
+        return state.value.viewedOffer === offer && state.value.incoming === offer
+    }
+
     fun decide(offer: IncomingOffer, accepted: Boolean) {
+        if (state.value.viewedOffer !== offer) return
         val current = consent?.takeIf { it.offer === offer && offer.remainingSeconds() > 0 } ?: return
         consent = null
         mutableState.update { state ->
-            state.copy(incoming = null, devices = state.devices.map { device ->
+            state.copy(incoming = null, viewedOffer = null, devices = state.devices.map { device ->
                 if (device.id == offer.peerId) device.receiveDecision(offer.count, accepted) else device
             })
         }
@@ -726,7 +760,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         if (consent?.offer?.peerId == id) {
             consent?.decision?.complete(false)
             consent = null
-            mutableState.update { it.copy(incoming = null) }
+            mutableState.update { it.copy(incoming = null, viewedOffer = null) }
         }
         val last = peers.isEmpty()
         mutableState.update { state ->
@@ -763,7 +797,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     }
 
     fun cancelPairing(message: String? = null) {
-        if (message == null) clearPairingDrafts()
+        clearPairingDrafts()
         val closing = connection
         connection = null
         val closingHost = hosting
@@ -871,11 +905,14 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         get() = when (this) {
             PairingFailure.INVALID_CODE -> "配对码无效，请从对方设备复制完整配对码。"
             PairingFailure.EXPIRED -> "配对码已失效，请在对方设备上重新生成。"
-            PairingFailure.IDENTITY -> "无法确认对方设备的身份，请核对当前设备并重新配对。"
+            PairingFailure.IDENTITY -> "设备身份不符，请在对方设备上重新生成配对码。"
             PairingFailure.VERSION -> "设备的备份协议版本不同，请更新应用。"
             PairingFailure.NETWORK -> "无法连接对方设备。请确认两台设备在同一局域网，并检查本地网络权限。"
-            PairingFailure.TAILSCALE -> "Tailscale 连接未完成。请检查两端网络和访问权限，重新生成配对码。"
-            PairingFailure.RELAY -> "公网中继连接未完成。请检查网络和中继服务，重新生成配对码。"
+            PairingFailure.TAILSCALE -> "Tailscale 连接未完成。请检查两端网络和访问权限后重试。"
+            PairingFailure.RELAY -> "公网中继连接未完成。请检查网络和中继服务后重试。"
             PairingFailure.BLUETOOTH -> "无法通过蓝牙连接对方设备。请检查两端的蓝牙、附近设备权限和本次邀请。"
         }
 }
+
+internal fun PairingFailure.canRetryCode(expiresAt: Instant, now: Instant = Instant.now()): Boolean =
+    expiresAt > now && (this == PairingFailure.NETWORK || this == PairingFailure.TAILSCALE || this == PairingFailure.RELAY)

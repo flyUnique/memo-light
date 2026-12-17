@@ -91,6 +91,8 @@ Mac 通过 SwiftPM 资源，Windows 和 Ubuntu 通过 JVM 资源打包 `Sources/
 
 ### 跨端交互回归
 
+[2026-12-17 交互与布局验收](audits/2026-12-17-interaction-layout.md)记录了配对分组、来件确认、目标摘要、设置校验、窄窗和大字号的各端验证范围。
+
 在项目根目录运行 `node scripts/test-prototype.mjs`。需要 Node.js 22 或更高版本与 Chrome，其他安装位置可用 `CHROME_BIN` 指定可执行文件。脚本用独立的临时浏览器配置打开本地原型，验证 320 × 568 CSS px 深色大字号和 1200 × 820 CSS px 浅色默认字号下的发送焦点、拒绝后重新选择、逐台重试、目标勾选和多设备并发。
 
 运行 `MEMOLIGHT_TEST_BONJOUR=1 MEMOLIGHT_TEST_REVIEW_TIMEOUT=1 swift test` 可额外覆盖本机发现和自然等待 90 秒的来件超时。原生各端的构建、回环与设备验收范围见[交互优化与跨端复验](audits/2026-12-12-interaction-fixes.md)。

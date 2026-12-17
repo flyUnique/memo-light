@@ -88,9 +88,7 @@ struct PairingChannelForm: Equatable {
                 result.tailscaleHost = host
             }
         case .relay:
-            let port = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hostIsBlank = relayHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if hostIsBlank && relayAccessKey.isEmpty && (port.isEmpty || port == "443" || port == String(previous.relayPort)) {
+            if clearsRelay(previous) {
                 result.relayHost = ""
                 result.relayPort = 443
                 result.relayAccessKey = ""
@@ -103,6 +101,39 @@ struct PairingChannelForm: Equatable {
         return result
     }
 
+    private func clearsRelay(_ previous: SavedConnectionSettings) -> Bool {
+        let port = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        return relayHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && relayAccessKey.isEmpty
+            && (port.isEmpty || port == "443" || port == String(previous.relayPort))
+    }
+
+    private var portNumber: UInt16? {
+        let value = relayPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.utf8.allSatisfy({ (48...57).contains($0) }), let port = UInt16(value), port > 0 else { return nil }
+        return port
+    }
+
+    struct RelayIssues {
+        var host: String?
+        var port: String?
+        var key: String?
+    }
+
+    func relayIssues(updating previous: SavedConnectionSettings) -> RelayIssues {
+        var issues = RelayIssues()
+        guard !clearsRelay(previous) else { return issues }
+        // Check the host independently so an invalid port does not hide an address error.
+        if (try? BackupAccessRoute.relay(host: relayHost, port: 443).validated()) == nil {
+            issues.host = "请输入中继服务器的主机名或 IP 地址，无需填写协议或端口。"
+        }
+        if portNumber == nil { issues.port = InputError.port.errorDescription }
+        if !BackupAccessRoute.isValidRelayAccessKey(relayAccessKey) {
+            let changed = !previous.relayHost.isEmpty && (relayHost != previous.relayHost || portNumber != previous.relayPort)
+            issues.key = changed && relayAccessKey.isEmpty ? "服务器或端口已更改，请重新输入中继访问密钥。" : InputError.key.errorDescription
+        }
+        return issues
+    }
+
     func route(for profile: PairingChannel) throws -> BackupAccessRoute? {
         switch profile {
         case .localNetwork:
@@ -112,9 +143,7 @@ struct PairingChannelForm: Equatable {
         case .tailscale:
             return try BackupAccessRoute.tailscale(host: tailscaleHost).validated()
         case .relay:
-            guard let port = UInt16(relayPort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
-                throw InputError.port
-            }
+            guard let port = portNumber else { throw InputError.port }
             let route = try BackupAccessRoute.relay(host: relayHost, port: port).validated()
             guard BackupAccessRoute.isValidRelayAccessKey(relayAccessKey) else { throw InputError.key }
             return route

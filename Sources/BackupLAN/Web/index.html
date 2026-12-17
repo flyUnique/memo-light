@@ -146,7 +146,7 @@ li { border-top: 1px solid var(--line); padding-block: .7rem; font-size: .93rem;
 li :focus-visible { outline-offset: -3px }
 .file { gap: .8rem }
 .preview { width: 3.5rem; height: 3.5rem; flex: none; border-radius: .75rem; overflow: hidden; background: var(--wash); color: var(--muted); position: relative; display: grid; place-items: center }
-.preview img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0 }
+.preview img { width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0 }
 .preview img:not([src]) { display: none }
 button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in }
 #viewer { background: var(--card); color: var(--text); border: 0; padding: .75rem; border-radius: 1.25rem; width: min(92vw, 45rem); max-height: 94vh; max-height: 94dvh }
@@ -193,7 +193,7 @@ button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in 
     #selection { padding-block: 1.35rem }
     .stack { font-size: .88rem; width: 8rem; height: 5.85rem }
     .line, .file { gap: .4rem }
-    #incoming .actions > * { flex: 1 1 auto; padding-inline: .65rem }
+    #incoming .actions > * { flex: 1 1 100%; padding-inline: .65rem }
     #connection .tile { display: none }
     .actions > * { flex: 1 1 auto }
     .file .preview { width: 2.65rem; height: 2.65rem }
@@ -232,13 +232,13 @@ button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in 
             <img alt="" data-art="hero">
             <div class="intro">
                 <p class="caption"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#wifi"/></svg> 局域网 · 网页传输</p>
-                <h1 id="title">连接电脑</h1>
+                <h1 id="title">加入对方</h1>
                 <p id="peer"></p>
             </div>
         </div>
         <div class="content">
             <h2 class="caption"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#shield"/></svg> <span id="step">核对证书指纹</span></h2>
-            <p id="detail" role="status">请将浏览器证书中的 SHA-256 指纹与电脑上显示的指纹逐一比对。无法查看或不一致时，请勿连接。</p>
+            <p id="detail" role="status">请将浏览器证书中的 SHA-256 指纹与电脑上显示的指纹逐一比对。无法查看或不一致时，请取消配对并向电脑获取新链接。</p>
             <div id="closedResult" hidden></div>
             <noscript>请在启用 JavaScript 的浏览器中打开电脑分享的完整链接。</noscript>
             <details id="certificate" hidden>
@@ -270,9 +270,14 @@ button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in 
             <div class="line">
                 <div class="with-icon">
                     <span class="tile"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#computer"/></svg></span>
-                    <div><h2 id="device"></h2><p id="route">局域网<span id="guidance"> · 逐批确认</span></p></div>
+                    <div><h2 id="device"></h2><p id="route">局域网<span id="guidance"> · 逐批确认</span><span id="pendingStatus" hidden> · 待确认接收</span></p></div>
                 </div>
                 <button id="disconnect" class="quiet">断开连接</button>
+                <button id="manageConnection" class="quiet" aria-expanded="false" aria-controls="pendingActions" hidden>管理连接</button>
+            </div>
+            <div id="pendingActions" hidden>
+                <p>拒绝本批会保留连接。断开后需重新配对。</p>
+                <button id="endConnection" class="quiet">取消等待并断开</button>
             </div>
             <div id="progress" hidden tabindex="-1">
                 <p id="progressText" role="status"></p>
@@ -520,6 +525,7 @@ function transferWorker(platform) {
         return null;
     }
     let socket, timer, pending, batch, body;
+    let reviewSequence = 0;
     let originals = [];
     let phase = 'initial', localReady = false, peerReady = false, lastProgress = -Infinity;
     const received = new Map();
@@ -675,10 +681,11 @@ function transferWorker(platform) {
             check(Number.isSafeInteger(total) && total > 0 && total <= 2147483647);
             if (phase === 'offering') return send('batchBusy', {id});
             check(phase === 'idle');
-            batch = {...newBatch(total, false), id, until: Date.now() + 90000};
+            // Bind the UI decision to this offer even if a peer reuses a wire ID.
+            batch = {...newBatch(total, false), id, requestId: ++reviewSequence, until: Date.now() + 90000};
             phase = 'review';
             timeout(90000, '接收请求已超时，请重新配对。');
-            return emit('review', {total, until: batch.until});
+            return emit('review', {requestId: batch.requestId, total, until: batch.until});
         }
         if (phase === 'receiving') return receiveControl(name, value);
         check(pending && id.toUpperCase() === pending.id && pending.expected.includes(name));
@@ -808,8 +815,8 @@ function transferWorker(platform) {
         await request('finishBatch', {failed: batch.failed}, ['batchFinished']);
     }
 
-    function decide(accepted) {
-        if (phase !== 'review') return;
+    function decide({accepted, requestId}) {
+        if (phase !== 'review' || requestId !== batch.requestId || typeof accepted !== 'boolean') return;
         if (Date.now() >= batch.until) return closeSession('接收请求已超时，请重新配对。');
         send('batchDecision', {id: batch.id, accepted});
         if (!accepted) return complete('已拒绝本批。仍可发送或接收下一批。');
@@ -938,7 +945,7 @@ function transferWorker(platform) {
                     join();
                     break;
                 case 'offer': offer(data.files, data.retry).catch(() => closeSession()); break;
-                case 'decide': decide(data.accepted); break;
+                case 'decide': decide(data); break;
                 case 'published': published(data.id); break;
                 case 'publishFailed':
                     check(body?.publishing && body.id === data.id);
@@ -1004,7 +1011,7 @@ function startPage() {
         details('需要分享链接', '请在电脑上开启网页传输', '用这台设备扫描二维码，或打开电脑分享的完整链接。每条链接仅供一台设备使用。');
         return;
     }
-    let worker, workerURL, reviewTimer, paired = false;
+    let worker, workerURL, reviewTimer, currentRequest, paired = false;
     let selection = [], previous = [], proposed = [], requiresReview = false;
     let operation = null, lastReceipt, lastSent = '', heldBytes = 0;
     const downloads = new Set();
@@ -1012,7 +1019,7 @@ function startPage() {
     const initialHint = byId('target').textContent;
     text('peer', link.peer); text('device', link.peer); text('sender', peer);
     text('fingerprint', link.fingerprint.match(/../g).join(' '));
-    show('certificate'); show('connect');
+    show('certificate'); show('connect'); show('cancel');
     const post = (type, fields = {}) => worker.postMessage({type, ...fields});
     const focus = id => byId(id).focus({preventScroll: true});
     const nameOf = file => file.name.split(/[\\/]/).pop();
@@ -1140,6 +1147,10 @@ function startPage() {
     function busy(mode) {
         if (operation === mode) return;
         operation = mode;
+        show('pendingStatus', mode === 'review');
+        show('disconnect', mode !== 'review');
+        show('manageConnection', mode === 'review');
+        show('pendingActions', false);
         endReview();
         byId('clear').disabled = Boolean(mode && mode !== 'review');
         byId('retry').disabled = Boolean(mode);
@@ -1189,6 +1200,7 @@ function startPage() {
     function closePage(reason, summary) {
         if (viewer.open) viewer.close();
         clearInterval(reviewTimer);
+        currentRequest = null;
         if (worker) {
             worker.onmessage = null;
             worker.onerror = null;
@@ -1267,6 +1279,7 @@ function startPage() {
                 if (viewer.open) viewer.close();
                 proposed = [];
                 busy('review');
+                bindRequest(data);
                 // A previous decline is obsolete once a new request arrives. Keep verified counts.
                 if (lastReceipt) renderResult(byId('inbound'), lastReceipt.text, lastReceipt.problem);
                 show('inbound', Boolean(lastReceipt));
@@ -1310,9 +1323,9 @@ function startPage() {
     }
 
     byId('connect').onclick = () => {
-        show('connect', false); show('cancel');
+        show('connect', false);
         text('state', '连接中');
-        details('正在连接', '等待电脑响应', '请保持电脑和此页面打开。');
+        details('加入对方', '等待电脑响应', '请保持电脑和此页面打开。');
         try {
             const source = '(' + transferWorker.toString() + ')()';
             workerURL = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
@@ -1329,25 +1342,53 @@ function startPage() {
         post('confirm');
     };
     byId('cancel').onclick = byId('disconnect').onclick = () => {
+        if (operation === 'review') return;
+        if (!worker) return closePage('已取消配对。请核对电脑身份后重新获取分享链接。');
         if (operation === 'transfer' && !window.confirm('中止本批并断开连接？已完成的项目会保留。')) return;
         post('close');
     };
-    byId('review').onclick = () => {
-        byId('incoming').classList.remove('pending');
-        updateReceiptHint();
-        show('review', false); show('receiptHint'); show('accept'); show('decline');
-        byId('incoming').scrollIntoView({block: 'nearest'});
-        byId('accept').focus();
-    };
-    function decide(accepted) {
-        clearInterval(reviewTimer);
-        show('incoming', false);
-        // Do not clear the deduplication set between approval and the first progress update.
-        if (accepted) busy('transfer');
-        post('decide', {accepted});
+    function bindRequest(request) {
+        currentRequest = request;
+        // Keep pending clicks on old controls from acting on a later request.
+        const controls = byId('incoming').querySelector('.actions');
+        controls.replaceWith(controls.cloneNode(true));
+        let reviewed = false;
+        const valid = () => currentRequest === request && operation === 'review' && Date.now() < request.until;
+        const manage = byId('manageConnection');
+        const actions = byId('pendingActions');
+        actions.hidden = true;
+        manage.setAttribute('aria-expanded', 'false');
+        manage.textContent = '管理连接';
+        manage.onclick = () => {
+            if (!valid()) return;
+            actions.hidden = !actions.hidden;
+            manage.setAttribute('aria-expanded', String(!actions.hidden));
+            manage.textContent = actions.hidden ? '管理连接' : '收起操作';
+        };
+        const end = byId('endConnection').cloneNode(true);
+        byId('endConnection').replaceWith(end);
+        end.onclick = () => { if (valid() && !actions.hidden) post('close'); };
+        byId('review').onclick = () => {
+            if (!valid()) return;
+            reviewed = true;
+            byId('incoming').classList.remove('pending');
+            updateReceiptHint();
+            show('review', false); show('receiptHint'); show('accept'); show('decline');
+            byId('incoming').scrollIntoView({block: 'nearest'});
+            byId('accept').focus();
+        };
+        function decide(accepted) {
+            if (!reviewed || !valid()) return;
+            currentRequest = null;
+            clearInterval(reviewTimer);
+            show('incoming', false);
+            // Do not clear the deduplication set between approval and the first progress update.
+            if (accepted) busy('transfer');
+            post('decide', {accepted, requestId: request.requestId});
+        }
+        byId('accept').onclick = () => decide(true);
+        byId('decline').onclick = () => decide(false);
     }
-    byId('accept').onclick = () => decide(true);
-    byId('decline').onclick = () => decide(false);
 
     function updateSelectionLayout() {
         const empty = !selection.length;

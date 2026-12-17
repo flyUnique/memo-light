@@ -33,7 +33,9 @@ struct MemolightHero<Actions: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if compact { Color.clear.frame(height: 96).accessibilityHidden(true) }
+            if compact && !typeSize.isAccessibilitySize {
+                Color.clear.frame(height: 96).accessibilityHidden(true)
+            }
             Text(title)
                 .font(compact ? .title.bold() : .system(size: 32, weight: .bold))
                 .foregroundStyle(.white)
@@ -65,6 +67,7 @@ struct MemolightHero<Actions: View>: View {
                     Image(decorative: "MemolightLandscape")
                         .resizable()
                         .scaledToFill()
+                        .opacity(typeSize.isAccessibilitySize ? 0.25 : 1)
                         .frame(width: artWidth, height: compact ? min(height, width * 0.55) : height,
                                alignment: .center)
                         .clipped()

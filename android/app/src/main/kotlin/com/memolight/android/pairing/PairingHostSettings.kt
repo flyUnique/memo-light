@@ -3,7 +3,9 @@ package com.memolight.android.pairing
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.memolight.protocol.LanInvitation
 import com.memolight.protocol.PairingChannel
+import com.memolight.protocol.PairingException
 import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
@@ -34,7 +36,14 @@ internal data class PairingHostSettings(
     }
 }
 
-internal data class TailnetSettingsDraft(val address: String = "", val saving: Boolean = false, val message: String? = null)
+internal data class TailnetSettingsDraft(val address: String = "", val saving: Boolean = false, val message: String? = null) {
+    val valid: Boolean get() = address.isBlank() || try {
+        LanInvitation.tailnetAddress(address)
+        true
+    } catch (_: PairingException) {
+        false
+    }
+}
 
 internal data class RelaySettingsDraft(
     val host: String = "",
@@ -43,7 +52,13 @@ internal data class RelaySettingsDraft(
     val saving: Boolean = false,
     val message: String? = null,
 ) {
-    val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1..65535 }
+    val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1..65535 && port.all { digit -> digit in '0'..'9' } }
+    val normalizedHost: String? get() = try { LanInvitation.relayHost(host) } catch (_: PairingException) { null }
+    val keyValid: Boolean get() = AndroidInvitationHost.RELAY_KEY.matches(accessKey)
+
+    // Preserve older bindings whose host used brackets or a trailing dot.
+    fun hasSavedKey(saved: PairingHostSettings): Boolean =
+        saved.hasRelayKey(host, portNumber) || normalizedHost?.let { saved.hasRelayKey(it, portNumber) } == true
 }
 
 /** Keeps the relay credential encrypted under a separate app-owned key. */

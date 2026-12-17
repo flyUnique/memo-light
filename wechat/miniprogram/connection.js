@@ -32,6 +32,7 @@ class Connection {
                         });
                         socket.onConnect(() => {
                             if (this.closed) return;
+                            this.connected = true;
                             try {
                                 this.send({ type: 'start', seed: randomValues,
                                     fingerprint: api.base64ToArrayBuffer(fingerprint), token, expires });
@@ -97,7 +98,8 @@ class Connection {
         this.library.perform(this, { action: 'discard' }).catch(() => {});
         try { this.worker?.terminate(); } catch {}
         try { this.socket?.close(); } catch {}
-        this.update({ type: 'closed', reason, summary });
+        // Only a failure before TCP connected guarantees we never submitted the invitation.
+        this.update({ type: 'closed', reason, summary, retryable: !this.connected && reason === networkError });
     }
 }
 

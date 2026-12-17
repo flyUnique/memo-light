@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -114,6 +115,16 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::finishExport)
 
     val incoming = state.incoming
+    val viewIncoming: (() -> Unit)? = incoming?.let { offer ->
+        {
+            if (model.viewIncoming(offer)) {
+                focus.clearFocus()
+                keyboard?.hide()
+                tab = 0
+                scope.launch { backupScroll.scrollTo(0) }
+            }
+        }
+    }
     val expired = state.expiredSender
     var foreground by remember { mutableIntStateOf(0) }
     // Recheck provider access on foreground and when a previously unread selection needs confirmation.
@@ -133,20 +144,18 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
             tab,
             selectTab,
             reminder = {
-                if (incoming != null && (tab != 0 || backupScroll.canScrollBackward)) {
+                if (incoming != null && viewIncoming != null &&
+                    (state.viewedOffer !== incoming || tab != 0 || backupScroll.canScrollBackward)
+                ) {
                     Column(Modifier.padding(horizontal = 20.dp)) {
-                        IncomingTime(incoming, "设备 ${state.sender?.displayId} 请求发送 ${incoming.count} 张")
-                        TextButton(onClick = {
-                            focus.clearFocus()
-                            keyboard?.hide()
-                            tab = 0
-                            scope.launch { backupScroll.scrollTo(0) }
-                        }, contentPadding = deviceActionPadding) { Text("查看接收请求") }
+                        val source = state.sender?.let { "设备 ${state.shortId(it)} · ${it.channel.title}" }.orEmpty()
+                        IncomingTime(incoming, "$source 请求发送 ${incoming.count} 张照片")
+                        TextButton(onClick = viewIncoming, contentPadding = deviceActionPadding) { Text("查看接收请求") }
                     }
                 } else if (incoming == null && expired != null) {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         Text(
-                            "设备 ${expired.displayId} 的接收请求已超时。连接已结束，请重新配对。",
+                            "设备 ${state.shortId(expired)} 的接收请求已超时。连接已结束，请重新配对。",
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -162,7 +171,7 @@ internal fun MemolightApp(model: BackupViewModel = viewModel()) {
         ) {
             when (tab) {
                 0 -> CompositionLocalProvider(LocalPreviews provides previews) {
-                    BackupPage(state, model, backupScroll, openLibrary) {
+                    BackupPage(state, model, backupScroll, openLibrary, viewIncoming) {
                         try {
                             pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         } catch (_: ActivityNotFoundException) {
@@ -317,24 +326,21 @@ private fun BackupPage(
     model: BackupViewModel,
     scroll: ScrollState,
     openLibrary: () -> Unit,
+    viewIncoming: (() -> Unit)?,
     choosePhotos: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val viewIncoming: (() -> Unit)? = if (state.incoming == null) null else {
-        { scope.launch { scroll.scrollTo(0) } }
-    }
     state.review?.let { review ->
-        ConfirmSelection(review, model::dismissReview, { model.confirmReview(review) }, viewIncoming)
+        ConfirmSelection(review, state::shortId, model::dismissReview, { model.confirmReview(review) }, viewIncoming)
     }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        state.incoming?.let { offer ->
+        state.incoming?.takeIf { state.viewedOffer === it }?.let { offer ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("确认接收 ${offer.count} 张照片", style = MaterialTheme.typography.titleMedium)
-                    Text("来自设备 ${state.sender?.displayId} · ${state.sender?.channel?.title}。确认后保存到本机光影拾记备份库。")
+                    Text("来自设备 ${state.sender?.let(state::shortId)} · ${state.sender?.channel?.title}。确认后保存到本机光影拾记备份库。")
                     IncomingTime(offer)
                     Text("超时后连接将结束，需重新配对。", style = MaterialTheme.typography.bodySmall)
                     BatchActions("确认接收", { model.decide(offer, true) }, "拒绝本批", { model.decide(offer, false) })
@@ -349,7 +355,7 @@ private fun BackupPage(
         }
         if (state.connection != ConnectionPhase.READY) {
             state.restoring?.let { device ->
-                Text("重新配对设备 ${device.displayId} · ${device.channel.title}", style = MaterialTheme.typography.titleMedium)
+                Text("重新配对设备 ${state.shortId(device)} · ${device.channel.title}", style = MaterialTheme.typography.titleMedium)
                 Text("本次配对将沿用这台设备的记录。请核对新标识，配对后不会自动发送照片。")
             }
             if (state.connection == ConnectionPhase.DISCONNECTED &&
@@ -364,9 +370,6 @@ private fun BackupPage(
                 }
             }
             PairingPanel(state, model)
-            if (state.connection == ConnectionPhase.DISCONNECTED || state.connection == ConnectionPhase.DISCOVERING) {
-                NearbyPanel(state, model)
-            }
         }
         if (state.connection == ConnectionPhase.READY || state.connection == ConnectionPhase.DISCOVERING) {
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -433,7 +436,7 @@ private fun BatchPanel(
                 SelectionReview(selection, "已选 ${selection.count} 张照片", viewIncoming)
                 Text("已选 ${selection.count} 张 · 发给 ${state.targets.size} 台设备")
                 if (state.targets.isNotEmpty()) {
-                    Text(state.targets.joinToString("、") { "设备 ${it.displayId} · ${it.channel.title}" })
+                    Text(state.targets.joinToString("、", transform = state::shortId))
                 }
                 state.blockedReason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 BatchActions("发送照片", { model.send(state) }, "重新选择", choosePhotos, state.canStart, state.canChoosePhotos)
@@ -460,9 +463,10 @@ private fun DeviceRow(
     }
     val active = device.receiving || device.outgoing == OutgoingPhase.SENDING
     val reviewing = state.incoming?.peerId == device.id
-    val waiting = reviewing || device.outgoing?.running == true
-    val label = "设备 ${device.displayId} · ${device.channel.title}"
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    var managing by remember(device.id, state.incoming) { mutableStateOf(false) }
+    val waiting = device.outgoing?.running == true
+    val label = "设备 ${state.shortId(device)} · ${device.channel.title}"
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp).toggleable(
                 value = device.selected,
@@ -477,6 +481,7 @@ private fun DeviceRow(
         }
         val action = when {
             !device.connected -> "重新配对"
+            reviewing -> if (managing) "收起操作" else "管理连接"
             active -> "中止并断开"
             waiting -> "取消等待并断开"
             else -> "断开连接"
@@ -484,8 +489,11 @@ private fun DeviceRow(
         TextButton(
             enabled = device.connected || state.canAddDevice,
             onClick = {
-                if (device.connected) model.disconnectPeer(device.id)
-                else model.addDevice(replacing = device.id)
+                when {
+                    reviewing -> managing = !managing
+                    device.connected -> model.disconnectPeer(device.id)
+                    else -> model.addDevice(replacing = device.id)
+                }
             },
             contentPadding = deviceActionPadding,
             modifier = Modifier.semantics { contentDescription = "$action，$label" },
@@ -496,6 +504,14 @@ private fun DeviceRow(
             if (device.reviewExpired) "未及时确认接收，连接已结束。请重新配对。" else "连接已断开",
             modifier = Modifier.bringIntoViewRequester(deviceAnchor),
         )
+    } else if (reviewing) {
+        Text("待确认接收", color = MaterialTheme.colorScheme.primary)
+        if (managing) {
+            Text("拒绝本批会保留连接。断开后需重新配对。", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = {
+                if (model.state.value.incoming === state.incoming) model.disconnectPeer(device.id)
+            }) { Text("取消等待并断开") }
+        }
     } else if (active || waiting) {
         Text("断开后保留已保存的照片，继续时需重新配对。", style = MaterialTheme.typography.bodySmall)
     }
@@ -519,7 +535,7 @@ private fun DeviceRow(
     val progress = device.outgoingProgress
     device.sentPhotos?.let { photos ->
         val heading = if (device.outgoing?.running == true) "发送" else "上次发送"
-        val title = "$heading ${photos.count} 张 · 设备 ${device.displayId}"
+        val title = "$heading ${photos.count} 张 · 设备 ${state.shortId(device)}"
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (device.outgoing?.running != true) {
             SelectionReview(photos, title, viewIncoming, progress?.failedIndices.orEmpty())
@@ -548,8 +564,8 @@ private fun DeviceRow(
     }
     if (device.connected && (device.needsRetry || device.outgoing == OutgoingPhase.COMPLETED)) {
         val action = if (device.needsRetry) "重试这一批" else "重发同一批"
-        if (device.needsRetry && !device.selected) Text("只重试设备 ${device.displayId} 的原选片，不影响当前勾选。")
-        if (!device.needsRetry && !device.selected) Text("请勾选设备 ${device.displayId} 后重发。")
+        if (device.needsRetry && !device.selected) Text("只重试设备 ${state.shortId(device)} 的原选片，不影响当前勾选。")
+        if (!device.needsRetry && !device.selected) Text("请勾选设备 ${state.shortId(device)} 后重发。")
         if (reviewing || device.receiving) Text("处理完这台设备的来件后可继续。")
         TextButton(
             enabled = state.canRetry(device.id),

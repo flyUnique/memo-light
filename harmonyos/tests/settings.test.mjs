@@ -82,3 +82,17 @@ test('channel settings survive reopening and bind relay credentials to one saved
     await rm(directory, { force: true, recursive: true });
   }
 });
+
+test('draft errors are field-specific and only the saved relay endpoint can reuse a key', async () => {
+  const { tailnetIssue, relayHostIssue, portIssue, keyIssue } = await import('../entry/src/main/ets/backup/ChannelSettings.ets');
+  assert.equal(tailnetIssue('100.64.0.8'), '');
+  assert.match(tailnetIssue('192.168.0.2'), /Tailscale/);
+  assert.match(relayHostIssue('https://relay.example.org/'), /地址|域名/);
+  assert.equal(relayHostIssue('relay.example.org'), '');
+  for (const value of ['1', '65535']) assert.equal(portIssue(value), '');
+  for (const value of ['0', '', '70000', '-1', '1.1']) assert.match(portIssue(value), /65535/);
+  assert.equal(keyIssue('', true), '');
+  assert.match(keyIssue('', false), /密钥/);
+  assert.match(keyIssue('g'.repeat(64), true), /64/);
+  assert.equal(keyIssue('e'.repeat(64), false), '');
+});

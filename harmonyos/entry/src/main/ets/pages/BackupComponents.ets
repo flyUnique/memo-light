@@ -8,6 +8,8 @@ export struct WorkbenchAction {
   @Prop prominent: boolean = false;
   @Prop available: boolean = true;
   @Prop compact: boolean = false;
+  @Prop onArtwork: boolean = false;
+  @Prop fullWidth: boolean = false;
   @Prop contextLabel: string = '';
   onPress: () => void = () => {};
 
@@ -15,14 +17,17 @@ export struct WorkbenchAction {
     Button(this.label)
       .type(ButtonType.Normal)
       .borderRadius(10)
-      .backgroundColor(this.prominent ? $r('app.color.accent') : $r('app.color.canvas'))
-      .fontColor(this.prominent ? $r('app.color.accent_text') : $r('app.color.secondary_action_text'))
-      .labelStyle({ maxLines: 2, font: { size: this.compact ? 14 : 16 } })
+      .backgroundColor(this.onArtwork ? Color.White :
+        (this.prominent ? $r('app.color.accent') : $r('app.color.canvas')))
+      .fontColor(this.onArtwork ? '#271947' :
+        (this.prominent ? $r('app.color.accent_text') : $r('app.color.secondary_action_text')))
+      .labelStyle({ maxLines: 3, font: { size: this.compact ? 14 : 16 } })
       .padding({ top: this.compact ? 14 : 12, bottom: this.compact ? 14 : 12,
         left: this.compact ? 8 : 16, right: this.compact ? 8 : 16 })
-      .constraintSize({ minWidth: 44, minHeight: 44 })
+      .constraintSize({ minWidth: this.fullWidth ? '100%' : 44, maxWidth: '100%', minHeight: 44 })
       .focusBox({ margin: LengthMetrics.vp(2), strokeWidth: LengthMetrics.vp(2),
-        strokeColor: ColorMetrics.resourceColor($r('app.color.secondary_action_text')) })
+        strokeColor: ColorMetrics.resourceColor(this.onArtwork ?
+          $r('app.color.accent_text') : $r('app.color.secondary_action_text')) })
       .accessibilityText(this.contextLabel.length > 0 ? this.label + '，' + this.contextLabel : this.label)
       .enabled(this.available)
       .onClick(this.onPress);
@@ -108,7 +113,7 @@ export struct LibraryThumbnail {
     Stack() {
       if (this.visible && !this.failed) {
         Image(this.uri)
-          .width('100%').height('100%').objectFit(ImageFit.Cover)
+          .width('100%').height('100%').objectFit(ImageFit.Contain)
           .sourceSize({ width: 360, height: 240 }).autoResize(true).syncLoad(false)
           .onError(() => { this.failed = true; });
       } else {
@@ -161,6 +166,13 @@ export struct RecipientCard {
   remove: (id: number) => void = () => {};
   openLibrary: () => void = () => {};
 
+  @Prop requestId: number = 0;
+  @State private managedRequestId: number = -1;
+
+  private get manageRequest(): boolean {
+    return this.device.reviewing && this.managedRequestId === this.requestId;
+  }
+
   private disconnectAction(): string {
     if (this.device.reviewing || (this.device.outgoing && this.device.progress === undefined)) return '取消等待并断开';
     return this.device.outgoing || this.device.receiving ? '中止并断开' : '断开连接';
@@ -168,7 +180,7 @@ export struct RecipientCard {
 
   build() {
     Column({ space: 8 }) {
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         Row() {
           Row() {
@@ -184,10 +196,14 @@ export struct RecipientCard {
           Column({ space: 4 }) {
             Text(this.device.label)
               .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
-            Text(this.device.status).fontColor($r('app.color.muted')).fontSize(13);
+            Text(this.device.reviewing ? '待确认接收' : this.device.status).fontColor($r('app.color.muted')).fontSize(13);
           }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 'calc(100% - 48vp)' });
         }.constraintSize({ maxWidth: '100%' });
-        if (this.device.connected) {
+        if (this.device.reviewing) {
+          WorkbenchAction({ label: this.manageRequest ? '收起操作' : '管理连接',
+            contextLabel: this.device.label, compact: true,
+            onPress: () => { this.managedRequestId = this.manageRequest ? -1 : this.requestId; } });
+        } else if (this.device.connected) {
           WorkbenchAction({ label: this.disconnectAction(),
             contextLabel: this.device.label, compact: true, onPress: () => { this.disconnect(this.device.id); } });
         } else {
@@ -197,7 +213,11 @@ export struct RecipientCard {
             available: this.removeAvailable, onPress: () => { this.remove(this.device.id); } });
         }
       }.width('100%');
-      if (this.device.reviewing || this.device.outgoing || this.device.receiving) {
+      if (this.manageRequest) {
+        WorkbenchAction({ label: '取消等待并断开', contextLabel: this.device.label,
+          onPress: () => { this.disconnect(this.device.id); } });
+      }
+      if (this.manageRequest || this.device.outgoing || this.device.receiving) {
         Text('已保存的照片会保留，继续时需重新配对这台设备。').fontSize(13).fontColor($r('app.color.muted'));
       }
       if (this.device.progress !== undefined) {

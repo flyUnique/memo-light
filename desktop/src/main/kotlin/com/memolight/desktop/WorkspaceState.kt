@@ -23,10 +23,15 @@ internal val PairingChannel.label: String
 
 internal enum class PairingPhase { ENTRY, STARTING, WAITING, DISCOVERING, CONFIRMING, APPROVING }
 
+// Keep the draft in memory without exposing its contents in state diagnostics.
+internal class PairingInput(val text: String, val retry: Boolean = false)
+
 internal data class PairingState(
     val phase: PairingPhase = PairingPhase.ENTRY,
     val channel: PairingChannel = PairingChannel.LAN,
     val replacement: Int? = null,
+    val input: PairingInput? = null,
+    val joining: Boolean = false,
     val code: String? = null,
     val miniProgramCode: String? = null,
     val expiresAt: Instant? = null,
@@ -132,6 +137,7 @@ internal data class WorkspaceState(
     val preparingSelection: Boolean = false,
     val selectionFeedback: String? = null,
     val incoming: Incoming? = null,
+    val viewedRequest: Incoming? = null,
     val review: SendReview? = null,
     val expiredRequest: Int? = null,
     val settings: SavedSettings = SavedSettings(),
@@ -151,6 +157,8 @@ internal data class WorkspaceState(
     val nearbyAvailable: Boolean = false,
     val nfcAvailable: Boolean = false,
     val nfcBusy: Boolean = false,
+    val nfcWriting: Boolean = false,
+    val nfcFeedback: String? = null,
 ) {
     val atCapacity: Boolean get() = devices.count(DeviceState::connected) >= 8
     val canStartPairing: Boolean get() = !atCapacity && incoming == null
@@ -166,7 +174,13 @@ internal data class WorkspaceState(
 
     fun canRetry(device: DeviceState): Boolean = device.lastSelection != null && idle(device) && (!device.repeat || device.selected)
 
-    fun label(id: Int): String = devices.firstOrNull { it.id == id }?.label ?: "设备 $id"
+    fun shortId(device: DeviceState): String =
+        if (devices.any { it.id != device.id && it.displayId == device.displayId }) "${device.displayId}（${device.id}）"
+        else device.displayId
+
+    fun label(id: Int): String = devices.firstOrNull { it.id == id }?.let {
+        "设备 ${shortId(it)} · ${it.channel.label}" + if (it.browser) " · 网页" else ""
+    } ?: "设备 $id"
 
     fun disconnected(id: Int, timedOut: Boolean): WorkspaceState {
         val updated = devices.map {
@@ -185,6 +199,7 @@ internal data class WorkspaceState(
             PairingState(replacement = updated.singleOrNull(DeviceState::needsRecovery)?.id)
         } else pairing
         return copy(devices = updated, pairing = entry, incoming = incoming?.takeUnless { it.id == id },
+            viewedRequest = viewedRequest?.takeUnless { it.id == id },
             expiredRequest = if (timedOut) id else expiredRequest)
     }
 }

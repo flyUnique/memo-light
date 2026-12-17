@@ -21,6 +21,7 @@ fi
 guide="$project/entry/src/main/resources/rawfile/UserGuide"
 entry_media="$project/entry/src/main/resources/base/media"
 mkdir -p "$guide" "$entry_media"
+cp "$repo/Apps/Assets.xcassets/MemolightLandscape.imageset/hero.jpg" "$entry_media/pairing_hero.jpg"
 cp "$project/AppScope/resources/base/media/app_icon.png" "$entry_media/app_icon.png"
 cp "$repo/docs/user-guide.html" "$repo/docs/user-guide.css" "$guide/"
 cp -R "$repo/docs/guide-images" "$repo/docs/previews" "$guide/"

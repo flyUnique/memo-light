@@ -1,6 +1,7 @@
 package com.memolight.desktop
 
 import com.memolight.desktop.storage.DesktopLibrary
+import com.memolight.desktop.storage.DesktopSettings
 import com.memolight.protocol.BatchProgress
 import com.memolight.protocol.PairingChannel
 import com.memolight.protocol.PhotoException
@@ -16,6 +17,29 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
 class WorkspaceStateTest {
+    @Test
+    fun duplicateIdsKeepTheirOrdinalWhenOneDeviceIsUnchecked() {
+        val devices = (1..8).map { DeviceState(it, PairingChannel.LAN, displayId = if (it < 3) "AB12CD" else "DE000$it") }
+        val state = WorkspaceState(devices = devices)
+        assertEquals(8, state.selected.map(state::shortId).distinct().size)
+        assertEquals("设备 AB12CD（1） · 局域网", state.label(1))
+        val updated = state.copy(devices = devices.map { it.copy(selected = it.id != 1) })
+        assertEquals("AB12CD（2）", updated.shortId(updated.selected.first()))
+        assertEquals("DE0003", updated.shortId(devices[2]))
+    }
+
+    @Test
+    fun channelFieldValidationMatchesTheLocalStore() {
+        assertEquals(null, DesktopSettings.tailnetHost("192.168.1.1"))
+        assertEquals("computer.ts.net", DesktopSettings.tailnetHost("Computer.ts.net"))
+        assertEquals(null, DesktopSettings.relayHost("https://example.org"))
+        assertEquals("example.org", DesktopSettings.relayHost("EXAMPLE.ORG."))
+        for (invalid in listOf("0", "65536", "655359", "4a3", "+1")) assertEquals(null, DesktopSettings.relayPort(invalid))
+        assertEquals(65535, DesktopSettings.relayPort("65535"))
+        assertTrue(DesktopSettings.RELAY_KEY.matches("a".repeat(64)))
+        assertFalse(DesktopSettings.RELAY_KEY.matches("A".repeat(65)))
+    }
+
     @get:Rule
     val temporary = TemporaryFolder()
 

@@ -165,7 +165,7 @@ async function exercise(mode, root) {
                             break;
                         case 'review':
                             reviews++;
-                            link.send({ type: 'decide', accepted: message.total === 1 });
+                            link.send({ type: 'decide', requestId: message.requestId, accepted: message.total === 1 });
                             break;
                         case 'complete':
                             if (!message.summary) {

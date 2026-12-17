@@ -55,10 +55,29 @@ class IncomingRequestTest {
             assertEquals(1, incoming.count)
             withContext(Dispatchers.Main) { workspace.decide(Incoming(device.id, 1), false) }
             assertEquals(incoming, workspace.state.value.incoming)
-            withContext(Dispatchers.Main) { workspace.navigate(Page.WORKBENCH) }
-            assertEquals(visible.incoming, workspace.state.value.incoming)
+            withContext(Dispatchers.Main) {
+                workspace.viewIncoming(Incoming(device.id, 1))
+                workspace.decide(incoming, false)
+            }
+            assertEquals(Page.SETTINGS, workspace.state.value.page)
+            assertEquals(incoming, workspace.state.value.incoming)
+            withContext(Dispatchers.Main) { workspace.viewIncoming(incoming) }
+            assertEquals(Page.WORKBENCH, workspace.state.value.page)
+            assertEquals(incoming, workspace.state.value.viewedRequest)
             withContext(Dispatchers.Main) { workspace.decide(incoming, false) }
             assertEquals(SendResult.Declined, offered.await())
+            val repeated = async { sender.send(1, { _, _ -> error("Declined originals must not be prepared") }, {}) }
+            val next = assertNotNull(workspace.state.first { it.incoming != null }.incoming)
+            withContext(Dispatchers.Main) {
+                workspace.viewIncoming(incoming)
+                assertEquals(null, workspace.state.value.viewedRequest)
+                workspace.viewIncoming(next)
+                workspace.decide(incoming, false)
+                assertEquals(next, workspace.state.value.incoming)
+                workspace.decide(next, false)
+            }
+            assertEquals(SendResult.Declined, repeated.await())
+            assertTrue(workspace.state.value.devices.single().connected)
         }
     }
 
@@ -156,7 +175,11 @@ class IncomingRequestTest {
                 val sending = async { receiver.send(1, { _, check -> remote.prepare(original, check) }) {} }
                 val incoming = workspace.state.first { it.incoming != null }
                 assertFalse(incoming.canSend)
-                withContext(Dispatchers.Main) { workspace.decide(assertNotNull(incoming.incoming), accept) }
+                withContext(Dispatchers.Main) {
+                    val request = assertNotNull(incoming.incoming)
+                    workspace.viewIncoming(request)
+                    workspace.decide(request, accept)
+                }
                 val result = sending.await()
                 if (accept) assertTrue(result is SendResult.Completed) else assertEquals(SendResult.Declined, result)
                 return workspace.state.first { !it.devices.single().receiving }.devices.single()

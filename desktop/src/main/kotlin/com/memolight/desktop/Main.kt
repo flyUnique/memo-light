@@ -30,7 +30,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,10 +81,6 @@ fun main() = application {
         val state by workspace.state.collectAsState()
         val frame = window
         var closing by remember { mutableStateOf(false) }
-        var code by remember { mutableStateOf("") }
-        LaunchedEffect(state.pairing == null) {
-            if (state.pairing == null) code = ""
-        }
         val settings = state.settings
         val tailnet = remember(settings.tailnetAddress) { TailnetDraft(settings.tailnetAddress) }
         val relay = remember(settings.relayHost, settings.relayPort, settings.relayKey) {
@@ -129,7 +124,7 @@ fun main() = application {
         val density = LocalDensity.current
         val fontScale = appearance.fontScale ?: density.fontScale
         val pageContent: @Composable () -> Unit = {
-            DesktopPage(state, workspace, code, { code = it }, tailnet, relay, thumbnails, selectFolder, {
+            DesktopPage(state, workspace, tailnet, relay, thumbnails, selectFolder, {
                 scope.launch {
                     try {
                         workspace.setSelection(choosePhotos(frame))
@@ -200,8 +195,6 @@ private fun NavItem(page: Page, state: WorkspaceState, workspace: DesktopWorkspa
 internal fun DesktopPage(
     state: WorkspaceState,
     workspace: DesktopWorkspace,
-    code: String,
-    editCode: (String) -> Unit,
     tailnet: TailnetDraft,
     relay: RelayDraft,
     thumbnails: LibraryThumbnails,
@@ -211,12 +204,10 @@ internal fun DesktopPage(
 ) {
     Column(Modifier.fillMaxSize()) {
         val incoming = state.incoming
-        var openRequest by remember(incoming) { mutableStateOf(false) }
         var revealDevice by remember { mutableStateOf<Int?>(null) }
-        if (state.page != Page.WORKBENCH && incoming != null) {
+        if (incoming != null && (state.page != Page.WORKBENCH || state.viewedRequest !== incoming)) {
             IncomingRequestBanner(incoming, state.label(incoming.id)) {
-                openRequest = true
-                workspace.navigate(Page.WORKBENCH)
+                workspace.viewIncoming(incoming)
             }
         } else if (incoming == null && state.expiredRequest != null) {
             val id = state.expiredRequest
@@ -227,8 +218,8 @@ internal fun DesktopPage(
         }
         Box(Modifier.weight(1f)) {
             when (state.page) {
-                Page.WORKBENCH -> WorkbenchPage(state, workspace, code, editCode, chooseFolder, choosePhotos,
-                    thumbnails = thumbnails, openRequest = openRequest, revealDevice = revealDevice, opened = { openRequest = false; revealDevice = null })
+                Page.WORKBENCH -> WorkbenchPage(state, workspace, chooseFolder, choosePhotos,
+                    thumbnails = thumbnails, revealDevice = revealDevice, opened = { revealDevice = null })
                 Page.LIBRARY -> LibraryPage(state, workspace, thumbnails)
                 Page.SETTINGS -> SettingsPage(state, workspace, tailnet, relay, chooseFolder, settingsScroll)
                 Page.GUIDE -> GuidePage()

@@ -196,7 +196,10 @@ class WebTransferTest {
                     suspend fun offer(accept: Boolean) {
                         web.send("offerBatch", """"id":"${UUID.randomUUID()}","total":1""")
                         val request = checkNotNull(desktop.state.first { it.incoming != null }.incoming)
-                        withContext(Dispatchers.Main) { desktop.decide(request, accept) }
+                        withContext(Dispatchers.Main) {
+                            desktop.viewIncoming(request)
+                            desktop.decide(request, accept)
+                        }
                         assertEquals("$accept", web.take("batchDecision")["accepted"].toString())
                     }
                     offer(false)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
@@ -61,8 +63,6 @@ internal fun PairingCard(
     pairing: PairingState,
     state: WorkspaceState,
     workspace: DesktopWorkspace,
-    code: String,
-    editCode: (String) -> Unit,
     copyInvitation: (String) -> Boolean = ::copyCode,
 ) {
     CardBlock {
@@ -70,17 +70,20 @@ internal fun PairingCard(
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val sideBySide = maxWidth >= maxOf(520.dp, 500.dp * fontScale)
             val minimum = when {
-                sideBySide -> 240.dp + 184.dp * (fontScale - 1f)
+                sideBySide -> 284.dp + 210.dp * (fontScale - 1f)
                 state.selectedChannel == PairingChannel.LAN -> 390.dp + 300.dp * (fontScale - 1f)
                 else -> 322.dp + 190.dp * (fontScale - 1f)
             }
             Column(Modifier.fillMaxWidth().heightIn(min = minimum), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (pairing.phase) {
-                    PairingPhase.ENTRY -> PairingEntry(pairing, state, workspace, code, editCode)
+                    PairingPhase.ENTRY -> PairingEntry(pairing, state, workspace)
                     PairingPhase.STARTING -> {
-                        TaskTitle("正在建立连接")
-                        Body("本次接入渠道  ${pairing.channel.label}")
-                        OutlinedButton({ workspace.cancelPairing() }) { Text("取消配对") }
+                        TaskTitle(if (pairing.joining) "正在连接设备" else "正在创建配对邀请")
+                        Body("本次接入渠道 · ${pairing.channel.label}")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        OutlinedButton({ workspace.cancelPairing() }) {
+                            Text(if (pairing.joining) "取消连接" else "取消配对")
+                        }
                     }
                     PairingPhase.WAITING -> WaitingPairing(pairing, sideBySide, minimum, workspace, copyInvitation)
                     PairingPhase.DISCOVERING -> {
@@ -144,8 +147,6 @@ private fun PairingEntry(
     pairing: PairingState,
     state: WorkspaceState,
     workspace: DesktopWorkspace,
-    code: String,
-    editCode: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val previous = state.devices.firstOrNull { it.id == pairing.replacement }
@@ -160,16 +161,17 @@ private fun PairingEntry(
                 TaskTitle("连接其他设备")
                 Body("如需恢复上次任务，请在原设备行点「重新配对」。")
             }
-            else -> TaskTitle("连接设备")
+            else -> Unit
         }
+        TaskTitle("邀请对方")
         val channel = state.selectedChannel
         val needsSettings = channel.requiresSettings(state.settings)
         Body(when {
             needsSettings -> "请先在「设置」保存 ${channel.label} 参数。仍可粘贴对方的配对码。"
-            channel == PairingChannel.BLUETOOTH -> "仅支持 Windows 与 Ubuntu 电脑蓝牙直传。请在另一端查找附近设备。"
+            channel == PairingChannel.BLUETOOTH -> "仅支持 Windows 与 Ubuntu 电脑蓝牙直传。请在另一台设备点「查找附近设备」。"
             channel == PairingChannel.LAN && state.nearbyAvailable -> "生成配对码后，可以用客户端或微信小程序扫码。附近配对通过蓝牙发现设备。"
             channel == PairingChannel.LAN -> "附近配对不可用。可生成配对码供客户端或微信小程序扫码，也可开启网页传输。"
-            else -> "为本次连接生成配对码，也可以粘贴对方设备生成的配对码。"
+            else -> "生成配对码后，让另一台设备扫码或粘贴配对码。"
         })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val canHost = !needsSettings && (channel != PairingChannel.BLUETOOTH || state.nearbyAvailable)
@@ -182,20 +184,25 @@ private fun PairingEntry(
             if (channel == PairingChannel.LAN && state.nearbyAvailable) {
                 OutlinedButton({ workspace.createInvitation(throughNearby = true) }, enabled = state.canStartPairing) { Text("开启附近配对") }
             }
+        }
+        TaskTitle("加入对方")
+        val code = pairing.input?.text.orEmpty()
+        OutlinedTextField(code, { workspace.editCode(it.take(1024)) }, Modifier.fillMaxWidth(),
+            label = { Text("粘贴配对码") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedButton({ workspace.join(code) }, enabled = code.isNotBlank() && state.canStartPairing) {
+                Text(if (pairing.input?.retry == true) "重试连接" else "连接设备")
+            }
             OutlinedButton(workspace::findNearby, enabled = state.nearbyAvailable && state.canStartPairing) { Text("查找附近设备") }
-            if (state.nfcAvailable) OutlinedButton({ workspace.useNfc(false) }, enabled = !state.nfcBusy && state.canStartPairing) {
+            if (state.nfcAvailable) TextButton({ workspace.useNfc(false) }, enabled = !state.nfcBusy && state.canStartPairing) {
                 Text("读取 NFC 标签")
             }
-        }
-        if (!state.nearbyAvailable && channel != PairingChannel.LAN) Body("附近配对当前不可用。可使用局域网、Tailscale 或公网中继。")
-        OutlinedTextField(code, { editCode(it.take(4096)) }, Modifier.fillMaxWidth(),
-            label = { Text("粘贴配对码") }, singleLine = true)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ workspace.join(code) }, enabled = code.isNotBlank() && state.canStartPairing) { Text("连接设备") }
             if (state.devices.any { it.connected } || pairing.replacement != null) {
                 TextButton({ workspace.cancelPairing() }) { Text("取消配对") }
             }
         }
+        NfcFeedback(state, workspace, write = false)
+        if (!state.nearbyAvailable && channel != PairingChannel.LAN) Body("附近配对当前不可用。请粘贴对方设备生成的配对码。")
     }
 }
 
@@ -245,7 +252,7 @@ private fun WaitingDetails(pairing: PairingState, miniProgram: Boolean, select: 
     } else {
         TaskTitle(if (pairing.code == null) "等待附近设备" else "等待另一台设备连接")
         Body(when {
-            pairing.code == null -> "在另一台设备上查找附近设备，再核对两端的校验码。"
+            pairing.code == null -> "请在另一台设备点「查找附近设备」，选择设备 ${pairing.displayId}，再核对两端的校验码。"
             miniProgram -> "在微信小程序「光影拾记」中扫描配对码。"
             else -> "用另一台设备扫码，或粘贴完整配对码。"
         })

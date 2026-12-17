@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -53,6 +56,7 @@ private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LibraryPage(
     photos: List<LibraryPhoto>,
@@ -80,7 +84,7 @@ internal fun LibraryPage(
         )
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(144.dp),
+        columns = GridCells.Adaptive(156.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -120,8 +124,10 @@ internal fun LibraryPage(
                     if (feedback?.photo == photo && feedback.failed) {
                         Text(feedback.message, color = MaterialTheme.colorScheme.error)
                     }
-                    TextButton(onClick = { share(photo) }) { Text("分享照片") }
-                    TextButton(onClick = { export(photo) }) { Text("导出照片") }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { share(photo) }) { Text("分享照片") }
+                        TextButton(onClick = { export(photo) }) { Text("导出照片") }
+                    }
                 }
             }
         }
@@ -144,14 +150,14 @@ private fun Thumbnail(photo: LibraryPhoto, onClick: () -> Unit) {
     }
     Box(
         Modifier.fillMaxWidth().aspectRatio(1.25f).background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClickLabel = "查看照片", role = Role.Button, onClick = onClick),
+            .clickable(onClickLabel = "预览照片", role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap
         if (image == null) {
             Icon(painterResource(R.drawable.photos), contentDescription = photo.name)
         } else {
-            Image(image.asImageBitmap(), contentDescription = photo.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Image(image.asImageBitmap(), contentDescription = photo.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
     }
 }

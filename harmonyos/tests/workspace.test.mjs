@@ -109,6 +109,7 @@ test('a new peer can pair while sending and receiving without joining either bat
   workspace.sendSelected(undefined, state().submissionId);
   const offer = workspace.reviewIncoming(2, receiver.connection, 1);
   assert.equal(state().canAdd, false);
+  workspace.openIncoming(state().requestId);
   workspace.decideIncoming(true, state().requestId);
   assert.equal(await offer, 'accept');
   workspace.beginPairing();
@@ -231,6 +232,7 @@ test('one pending confirmation coexists with active transfers and completed resp
   const firstOffer = workspace.reviewIncoming(1, first.connection, 3);
   assert.equal(state().incomingDevice, 1);
   assert.equal(await workspace.reviewIncoming(2, second.connection, 1), 'busy');
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(true, workspace.view.requestId);
   assert.equal(await firstOffer, 'accept');
   assert.equal(state().incomingCount, undefined);
@@ -238,6 +240,7 @@ test('one pending confirmation coexists with active transfers and completed resp
 
   const secondOffer = workspace.reviewIncoming(2, second.connection, 2);
   assert.equal(state().incomingDevice, 2);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(true, workspace.view.requestId);
   assert.equal(await secondOffer, 'accept');
   assert.equal(workspace.activeBatches(), 2);
@@ -248,6 +251,7 @@ test('one pending confirmation coexists with active transfers and completed resp
   workspace.receiveProgress(1, first.connection, complete, true);
   const laterOffer = workspace.reviewIncoming(3, third.connection, 1);
   assert.equal(state().incomingDevice, 3);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(false, workspace.view.requestId);
   assert.equal(await laterOffer, 'decline');
   assert.equal(first.view.receiveStatus, '3 张均已备份');
@@ -283,6 +287,7 @@ test('retry uses the failed device’s own selection while another device receiv
 
   workspace.view.draft = new PhotoSelection(['new-selection']);
   const offer = workspace.reviewIncoming(1, receiver.connection, 1);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(true, workspace.view.requestId);
   assert.equal(await offer, 'accept');
   assert.equal(workspace.sendSelected(2, failed.view.batchId), 'review');
@@ -315,6 +320,7 @@ test('retry queues an idle Bluetooth device while both slots are occupied', asyn
 
   for (const device of [bluetooth, lan]) {
     const offer = workspace.reviewIncoming(device.view.id, device.connection, 1);
+    workspace.openIncoming(workspace.view.requestId);
     workspace.decideIncoming(true, workspace.view.requestId);
     assert.equal(await offer, 'accept');
   }
@@ -343,6 +349,7 @@ test('ordinary send keeps the full target list until the busy device is explicit
   workspace.sendSelected(undefined, workspace.view.submissionId);
   assert.match(state().notice, /取消勾选/);
   assert.equal(sent, 0);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(true, workspace.view.requestId);
   assert.equal(await offer, 'accept');
   workspace.setRecipientSelected(1, false);
@@ -389,6 +396,7 @@ test('decline keeps the previous receipt separate and review timeout only discon
   const first = add(1, '公网中继');
   const other = add(2, '局域网');
   const offer = workspace.reviewIncoming(1, first.connection, 2);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(true, workspace.view.requestId);
   await offer;
   const result = new BatchProgress(2);
@@ -396,6 +404,7 @@ test('decline keeps the previous receipt separate and review timeout only discon
   workspace.receiveProgress(1, first.connection, result, true);
   assert.equal(first.view.receiveStatus, '本批照片备份失败');
   const decline = workspace.reviewIncoming(1, first.connection, 1);
+  workspace.openIncoming(workspace.view.requestId);
   workspace.decideIncoming(false, workspace.view.requestId);
   assert.equal(await decline, 'decline');
   assert.equal(first.view.receiveStatus, '已拒绝本批');
@@ -419,10 +428,12 @@ test('a delayed confirmation from the previous offer cannot authorize another de
   workspace.ended(1, first.connection);
   assert.equal(await oldOffer, 'decline');
   const current = workspace.reviewIncoming(2, next.connection, 1);
+  assert.equal(workspace.openIncoming(oldId), false);
   workspace.decideIncoming(true, oldId);
   workspace.decideIncoming(false, oldId);
   assert.equal(state().incomingDevice, 2);
   assert.equal(next.view.receiving, false);
+  workspace.openIncoming(state().requestId);
   workspace.decideIncoming(false, state().requestId);
   assert.equal(await current, 'decline');
 });
@@ -466,4 +477,40 @@ test('losing a checked peer before the click is handled never sends an unnoticed
   workspace.sendSelected(undefined, state().submissionId);
   await setImmediate();
   assert.equal(requests, 1);
+});
+
+test('only a viewed, unexpired request may be accepted or declined, even between batches on the same peer', async () => {
+  const { workspace, add, state } = fixture();
+  const device = add(1, '局域网');
+  const first = workspace.reviewIncoming(1, device.connection, 4);
+  const id = state().requestId;
+  const deadline = state().incomingDeadline;
+  assert.equal(state().reviewOpened, false);
+  workspace.decideIncoming(true, id);
+  workspace.decideIncoming(false, id);
+  assert.equal(state().incomingCount, 4);
+  assert.equal(workspace.openIncoming(id), true);
+  assert.equal(state().incomingDeadline, deadline);
+  workspace.decideIncoming(false, id);
+  assert.equal(await first, 'decline');
+  assert.equal(device.view.connected, true);
+  const next = workspace.reviewIncoming(1, device.connection, 2);
+  const nextId = state().requestId;
+  assert.equal(workspace.openIncoming(id), false);
+  assert.equal(state().reviewOpened, false);
+  state().incomingDeadline = Date.now() - 1;
+  assert.equal(workspace.openIncoming(nextId), false);
+  workspace.ended(1, device.connection);
+  assert.equal(await next, 'decline');
+});
+
+test('compact send targets distinguish matching IDs even when only one of the two is selected', () => {
+  const { workspace } = fixture();
+  const view = workspace.view;
+  view.devices = [new RecipientView(1, '局域网', 1, 'AB1234'), new RecipientView(2, '蓝牙', 2, 'AB1234'),
+    new RecipientView(3, '局域网', 3, 'B6E2F8')];
+  view.devices[1].selected = false;
+  assert.equal(view.targetSummary, '发给 2 台设备 · 设备 1（AB1234）、B6E2F8');
+  view.devices[1].connected = false;
+  assert.equal(view.targetSummary, '发给 2 台设备 · AB1234、B6E2F8');
 });

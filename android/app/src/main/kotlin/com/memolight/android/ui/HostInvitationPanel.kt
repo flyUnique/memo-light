@@ -77,7 +77,7 @@ internal fun HostChannelPicker(
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("创建配对邀请", style = MaterialTheme.typography.titleLarge)
+            Text("邀请对方", style = MaterialTheme.typography.titleLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PairingChannel.entries.forEach { option ->
                     FilterChip(
@@ -117,7 +117,7 @@ internal fun HostInvitationContent(invitation: PublishedInvitation, channel: Pai
     val code = invitation.code
     if (code == null) {
         Text("设备 ${invitation.displayId} · ${channel?.title.orEmpty()}")
-        Text("在另一台设备上查找附近设备，然后在两端核对校验码。")
+        Text("请在另一台设备点「查找附近设备」，选择设备 ${invitation.displayId}，再核对两端的校验码。")
         return
     }
     val context = LocalContext.current

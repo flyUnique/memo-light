@@ -38,6 +38,7 @@ export class RecipientView {
   readonly route: string;
   readonly connectionKey: number;
   readonly label: string;
+  readonly displayId: string;
   selection: PhotoSelection = new PhotoSelection([]);
   batchId: number = 0;
   replayable: boolean = false;
@@ -60,6 +61,7 @@ export class RecipientView {
   }
 
   constructor(id: number, route: string, connectionKey: number, displayId: string = '') {
+    this.displayId = displayId;
     this.label = '设备 ' + id + (displayId.length > 0 ? ' · ' + displayId : '') + ' · ' + route;
     this.id = id;
     this.route = route;
@@ -74,6 +76,8 @@ export class WorkspaceView {
   devices: RecipientView[] = [];
   pairing: boolean = true;
   connecting: boolean = false;
+  connectionStatus: string = '';
+  retryUntil: number = 0;
   confirming: boolean = false;
   invitation?: HostedDetails;
   verification: string = '';
@@ -89,6 +93,7 @@ export class WorkspaceView {
   incomingLabel: string = '';
   incomingDeadline: number = 0;
   requestId: number = 0;
+  reviewOpened: boolean = false;
   expiredRequest: string = '';
   libraryLoading: boolean = true;
   libraryRevision: number = 0;
@@ -125,6 +130,18 @@ export class WorkspaceView {
 
   get targets(): RecipientView[] {
     return this.devices.filter((device: RecipientView) => device.connected && device.selected);
+  }
+
+  get targetSummary(): string {
+    const targets = this.targets;
+    if (targets.length === 0) return '请先勾选接收设备。';
+    const labels = targets.map((device: RecipientView): string => {
+      if (!device.displayId) return '设备 ' + device.id;
+      const ambiguous = this.devices.some((other: RecipientView) =>
+        other.connected && other.id !== device.id && other.displayId === device.displayId);
+      return ambiguous ? '设备 ' + device.id + '（' + device.displayId + '）' : device.displayId;
+    });
+    return '发给 ' + targets.length + ' 台设备 · ' + labels.join('、');
   }
 
   get busyHint(): string {
@@ -231,6 +248,7 @@ export class BackupWorkspace {
     if (this.disposed || !this.view.canPair) {
       return;
     }
+    this.view.retryUntil = 0;
     let invitation: Invitation;
     try {
       invitation = Invitation.parse(code);
@@ -243,6 +261,7 @@ export class BackupWorkspace {
     const transport = new LanTransport(this.context);
     this.transport = transport;
     this.view.connecting = true;
+    this.view.connectionStatus = '正在通过' + routeName(invitation.channel) + '连接设备…';
     this.showNotice('');
     try {
       let verified: VerifiedPeer;
@@ -274,6 +293,7 @@ export class BackupWorkspace {
         this.candidate?.close();
         this.candidate = undefined;
         this.closeExternal();
+        this.view.retryUntil = error instanceof JoinError && error.retryable ? invitation.expiresAt * 1000 : 0;
         this.view.notice = this.pairingMessage(error as Error, routeName(invitation.channel));
       }
     } finally {
@@ -323,6 +343,8 @@ export class BackupWorkspace {
     this.stopNearby();
     const attempt = ++this.generation;
     this.view.connecting = true;
+    this.view.retryUntil = 0;
+    this.view.connectionStatus = '正在创建' + routeName(route) + '邀请…';
     this.showNotice('');
     const host = new ChannelHost(this.context, (connection: PairingConnection) => {
       if (this.generation !== attempt) {
@@ -369,6 +391,7 @@ export class BackupWorkspace {
     if (this.disposed || !this.view.canPair || !this.view.canDiscover) return;
     this.stopNearby();
     const attempt = ++this.generation;
+    this.view.retryUntil = 0;
     this.view.finding = true;
     this.showNotice('');
     try {
@@ -409,6 +432,7 @@ export class BackupWorkspace {
     if (this.disposed || !this.view.canPair || discovery === undefined) return;
     const attempt = ++this.generation;
     discovery.stop();
+    this.view.connectionStatus = '正在连接附近设备…';
     this.view.finding = false;
     this.view.connecting = true;
     this.showNotice('');
@@ -568,6 +592,8 @@ export class BackupWorkspace {
     this.view.confirming = false;
     this.view.verification = '';
     this.view.invitation = undefined;
+    this.view.retryUntil = 0;
+    this.view.connectionStatus = '';
     this.view.pairing = keepEntry || this.view.devices.length === 0;
     if (!keepEntry) this.view.replacing = undefined;
     this.showNotice('');
@@ -764,6 +790,7 @@ export class BackupWorkspace {
     }
     this.view.expiredRequest = '';
     sender.view.reviewing = true;
+    this.view.reviewOpened = false;
     this.view.requestId++;
     this.view.incomingDeadline = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + OFFER_DECISION_MS;
     this.view.incomingLabel = sender.view.label;
@@ -775,7 +802,20 @@ export class BackupWorkspace {
     });
   }
 
+  openIncoming(requestId: number): boolean {
+    if (this.consent === undefined || requestId !== this.view.requestId ||
+      systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) >= this.view.incomingDeadline) return false;
+    this.view.reviewOpened = true;
+    this.publish();
+    return true;
+  }
+
   decideIncoming(accept: boolean, requestId: number): void {
+    if (!this.view.reviewOpened) return;
+    this.finishIncoming(accept, requestId);
+  }
+
+  private finishIncoming(accept: boolean, requestId: number): void {
     if (this.view.requestId !== requestId) return;
     const decision = this.consent;
     const id = this.view.incomingDevice;
@@ -785,6 +825,7 @@ export class BackupWorkspace {
     if (sender !== undefined && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) >= this.view.incomingDeadline) return;
     if (sender !== undefined) sender.view.reviewing = false;
     this.consent = undefined;
+    this.view.reviewOpened = false;
     this.view.incomingDeadline = 0;
     this.view.incomingLabel = '';
     this.view.incomingDevice = undefined;
@@ -857,7 +898,7 @@ export class BackupWorkspace {
     this.recipientConnections.delete(id);
     this.recipients.delete(id);
     if (this.view.incomingDevice === id) {
-      this.decideIncoming(false, this.view.requestId);
+      this.finishIncoming(false, this.view.requestId);
     }
     if (this.receiving.delete(id)) {
       recipient.view.receiving = false;

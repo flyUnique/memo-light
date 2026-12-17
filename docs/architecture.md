@@ -63,7 +63,7 @@ Compose 按应用可用宽度调整导航与图库列数。备份任务卡依序
 | 共享 Kotlin/JVM | `LanInvitation.displayId`、`LanConnection.displayId`、`BATCH_REVIEW_TIMEOUT_MS`、`BackupSession` 的 `onReviewTimeout` 回调 | `BatchProgress.failedIndices` |
 | 鸿蒙 | `PairingConnection.displayId`、`OFFER_DECISION_MS`、`BackupSession.reviewExpired` | `BatchProgress.failedIndices`、`failures` |
 
-接收端等待用户决定的上限为 90 秒，发送端等待对端决定的上限为 100 秒。计时由会话控制，界面显示剩余时间，切页和选择目录不重置时限。仅接收端能确认本地决定超时的原因。已过期的请求不可再次同意，处理新批次须恢复连接并再次确认。
+接收端等待用户决定的上限为 90 秒，发送端等待对端决定的上限为 100 秒。每批先显示「查看接收请求」，用户查看后才能确认或拒绝。两步都校验当前请求，已查看的状态只对本次请求生效。计时由会话控制，查看、切页和选择目录均不重置时限。仅接收端能确认本地决定超时的原因。已过期的请求不可再次同意，处理新批次须恢复连接并再次确认。
 
 界面按选片、等待接收确认、正在发送、完成和中断管理发送状态。较早一次原件读取的进度或结束回调只属于发起它的会话。每张的结果都计入批次，`BackupProgress.failureMessages` 单独维护界面要展示的错误原因。打开库、进入图库、收到新原件或接收中途断开时刷新清单。Apple 端同一实际目录的仓储共享进程内发布版本和清单读取器。`inventoryRevision` 只在新原件原子发布成功后变化。普通切页按版本复用 `list(reusing:)` 的展示结果，批次结束后通知同库窗口。显式 `list()` 仍重新核对磁盘。换库或有新原件提交时，旧任务的结果不能覆盖新清单。
 

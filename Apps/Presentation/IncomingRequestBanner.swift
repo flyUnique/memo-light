@@ -46,10 +46,16 @@ struct IncomingRequestBanner: View {
     }
 
     @ViewBuilder private var button: some View {
-        if model.incomingCount != nil {
-            Button("查看接收请求", action: action).backupPrimaryAction()
+        if let request = model.pendingRequestID {
+            Button("查看接收请求") {
+                if model.reviewIncoming(request) { action() }
+            }
+            .backupPrimaryAction()
         } else {
-            Button("查看设备", action: action).buttonStyle(.bordered)
+            Button("查看设备") {
+                if model.pendingRequestID == nil { action() }
+            }
+            .buttonStyle(.bordered)
         }
     }
 }

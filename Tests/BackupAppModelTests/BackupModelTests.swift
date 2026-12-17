@@ -9,12 +9,80 @@ import Foundation
 import Network
 import Testing
 
+private extension BackupModel {
+    func decideIncoming(_ accepted: Bool) {
+        guard let id = pendingRequestID, reviewIncoming(id) else { return }
+        respond(to: id, accepted: accepted)
+    }
+}
+
 @MainActor
 struct BackupModelTests {
     private let settings: TestSettings
 
     init() throws {
         settings = try TestSettings()
+    }
+
+    @Test
+    func relayIssuesAreIndependentAndChangingTheEndpointRequiresANewKey() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        await model.load()
+        model.settingsDraft.tailscaleHost = "invalid"
+        model.settingsDraft.relayHost = "relay.example.com"
+        model.settingsDraft.relayPort = "65535"
+        model.settingsDraft.relayAccessKey = String(repeating: "2b", count: 32)
+        #expect(model.settingsValidationMessage(for: .relay) == nil)
+        await model.saveSettings(for: .relay)
+        #expect(model.settingsFeedback(for: .relay) == "已保存。")
+        model.settingsDraft.relayHost = "https://relay.example.com"
+        for invalid in ["0", "65536", "+443"] {
+            model.settingsDraft.relayPort = invalid
+            #expect(model.relayIssues.host?.contains("主机名") == true)
+            #expect(model.relayIssues.port?.contains("65535") == true)
+            #expect(model.relayIssues.key?.contains("重新输入") == true)
+        }
+        model.settingsDraft.relayHost = "new.example.com"
+        model.settingsDraft.relayPort = "1"
+        #expect(model.relayIssues.host == nil && model.relayIssues.port == nil)
+        #expect(model.settingsValidationMessage(for: .relay)?.contains("重新输入") == true)
+        await model.discardSettings(for: .relay)
+        #expect(model.settingsDraft.relayPort == "65535")
+        #expect(model.settingsDraft.tailscaleHost == "invalid")
+    }
+
+    @Test
+    func compactPeerLabelsDistinguishAllConnectedRowsEvenWhenOneIsUnchecked() {
+        let peers = (1...8).map {
+            BackupModel.Peer(id: UUID(), name: "设备 \($0)", channel: .localNetwork,
+                             displayID: $0 < 3 ? "ABCD12" : "00000\($0)", isSelected: $0 != 2)
+        }
+        #expect(peers[0].shortLabel(in: peers) == "ABCD12（设备 1）")
+        #expect(peers[1].shortLabel(in: peers) == "ABCD12（设备 2）")
+        #expect(peers[2].shortLabel(in: peers) == "000003")
+    }
+
+    @Test
+    func joinOnlyRetainsAValidCodeForRecoverableErrors() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let invitation = try LANInvitation.make(fingerprint: Data(repeating: 0, count: 32))
+        model.join(invitation.qrPayload) { _ in throw LANError.networkUnavailable }
+        #expect(model.joiningChannel == .localNetwork)
+        try await waitUntil { !model.isBusy }
+        #expect(model.joinIssue?.recovery == .retry && model.pairingCode == invitation.qrPayload)
+        for failure in [LANError.authenticationFailed, .invitationUsed, .invitationExpired] {
+            model.join(invitation.qrPayload) { _ in throw failure }
+            try await waitUntil { !model.isBusy }
+            #expect(model.joinIssue?.recovery == .replaceCode && model.pairingCode.isEmpty)
+        }
+        model.join(invitation.qrPayload) { _ in
+            try await Task.sleep(for: .seconds(1))
+            throw LANError.networkUnavailable
+        }
+        model.cancelPairing()
+        #expect(model.joinIssue == nil && model.pairingCode.isEmpty && !model.isBusy)
     }
 
     @Test
@@ -793,15 +861,25 @@ struct BackupModelTests {
         await #expect(throws: LANError.sessionBusy) { try await second.beginBatch(count: 2) }
         #expect(receiver.incomingCount == 1 && receiver.incomingPeerName == "设备 1")
         let staleRequest = try #require(receiver.pendingRequestID)
-        receiver.decideIncoming(false)
+        let deadline = receiver.incomingDeadline
+        receiver.respond(to: staleRequest, accepted: true)
+        #expect(receiver.reviewedRequestID == nil && receiver.incomingCount == 1)
+        #expect(receiver.reviewIncoming(staleRequest))
+        #expect(receiver.incomingDeadline == deadline)
+        receiver.respond(to: staleRequest, accepted: false)
+        #expect(receiver.reviewedRequestID == nil && receiver.peers[0].isConnected)
         #expect(try await offer == false)
 
         async let retry = second.beginBatch(count: 2)
         try await waitUntil { receiver.incomingCount == 2 && receiver.incomingPeerName == "设备 2" }
+        #expect(!receiver.reviewIncoming(staleRequest))
+        #expect(receiver.isAwaitingReview(from: receiver.peers[1].id))
+        let next = try #require(receiver.pendingRequestID)
+        #expect(receiver.reviewIncoming(next))
         receiver.respond(to: staleRequest, accepted: true)
         receiver.respond(to: staleRequest, accepted: false)
         #expect(receiver.incomingCount == 2 && !receiver.isReceivingBatch)
-        receiver.decideIncoming(false)
+        receiver.respond(to: next, accepted: false)
         #expect(try await retry == false)
     }
 
@@ -811,7 +889,7 @@ struct BackupModelTests {
         defer { model.closeWindow() }
         model.pairingCode = "无效的配对码"
         model.join(model.pairingCode)
-        #expect(model.pairingCode == "无效的配对码" && model.notice != nil)
+        #expect(model.pairingCode.isEmpty && model.joinIssue?.recovery == .replaceCode)
 
         func joinHost() async throws -> LANSession {
             let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: true)
@@ -1376,6 +1454,9 @@ struct BackupModelTests {
         try await waitUntil { receiver.incomingCount == 1 }
         try #require(receiver.folder == nil)
         let until = try #require(receiver.incomingDeadline)
+        let request = try #require(receiver.pendingRequestID)
+        #expect(receiver.reviewIncoming(request))
+        #expect(receiver.incomingDeadline == until)
         let start = ContinuousClock.now
         #expect(start.duration(to: until) > .seconds(85) && start.duration(to: until) <= .seconds(90))
         while receiver.isReady && ContinuousClock.now - start < .seconds(105) {
@@ -1383,6 +1464,7 @@ struct BackupModelTests {
         }
         try await waitUntil { !sender.isReady && !receiver.isReady }
         #expect(receiver.incomingCount == nil && receiver.incomingDeadline == nil && sender.selectionCount == 1)
+        #expect(receiver.reviewedRequestID == nil && !receiver.reviewIncoming(request))
         #expect(receiver.notice?.contains("规定时间") == true)
         #expect(receiver.expiredReviewPeer?.id == receiver.peers.first?.id)
         receiver.dismissReviewExpiry()

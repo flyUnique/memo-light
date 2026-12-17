@@ -158,14 +158,14 @@ struct BackupLibraryView: View {
                 Rectangle().fill(Color.clear)
                     .aspectRatio(4.0 / 3.0, contentMode: .fit)
                     .overlay {
-                        PhotoThumbnail(file: record.fileURL, expectedRevision: record.fileRevision)
+                        PhotoThumbnail(file: record.fileURL, expectedRevision: record.fileRevision, contentMode: .fit)
                             .id(record.thumbnailID)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("查看 \(record.photo.displayName)")
+            .accessibilityLabel("预览照片 \(record.photo.displayName)")
             HStack(spacing: 4) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: record.photo.displayName)

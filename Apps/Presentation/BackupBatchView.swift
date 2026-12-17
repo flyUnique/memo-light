@@ -81,15 +81,12 @@ struct BackupBatchView: View {
         if let selection = model.selection {
             SelectionPreview(selection: selection).id(selection.id)
         }
-        if targets.count == 1, let peer = targets.first {
-            Text("发送给 \(peer.label)").font(.callout)
-        } else if targets.count > 1 {
-            DisclosureGroup("核对接收设备（\(targets.count) 台）") {
-                ForEach(targets) { peer in
-                    Text(peer.label).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .font(.callout)
+        if !targets.isEmpty {
+            let names = targets.map { $0.shortLabel(in: model.peers) }.joined(separator: "、")
+            Text(count == 0 ? "已选 \(targets.count) 台设备 · \(names)" : "发送给 \(names)")
+                .font(.callout.monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("发送给 " + targets.map(\.label).joined(separator: "、"))
         }
         if let blocker = model.sendingBlocker {
             Text(blocker).font(.callout).foregroundStyle(BackupPalette.warning)
@@ -115,13 +112,13 @@ struct BackupBatchView: View {
     }
 
     @ViewBuilder private var receiving: some View {
-        if let count = model.incomingCount, let deadline = model.incomingDeadline, let request = model.pendingRequestID {
+        if let count = model.incomingCount, let deadline = model.incomingDeadline, let request = model.reviewedRequestID {
             let decline = { model.respond(to: request, accepted: false) }
             BackupStageTitle("确认接收 \(count) 张照片", icon: "tray.and.arrow.down",
                              detail: model.folder == nil ? "先准备本机保存位置，再确认接收来自 \(senderName) 的照片。"
                                  : "这批照片来自 \(senderName)，接收后将保存到本机备份库。")
             ReviewCountdown(deadline: deadline)
-            Text("请在倒计时结束前确认或拒绝，超时后需重新配对。").font(.callout)
+            Text("拒绝本批会保留连接。超时后需重新配对。").font(.callout)
             if model.folder != nil {
                 BatchActions(primary: "确认接收", action: { model.respond(to: request, accepted: true) },
                              secondary: "拒绝本批", alternative: decline)

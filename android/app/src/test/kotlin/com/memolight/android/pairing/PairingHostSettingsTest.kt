@@ -10,6 +10,24 @@ import kotlin.test.assertTrue
 
 class PairingHostSettingsTest {
     @Test
+    fun relayFieldsAndTailnetDraftAreValidatedIndependently() {
+        val saved = PairingHostSettings(relayHost = "relay.example.org", relayPort = 65535, relayKeySaved = true)
+        val draft = RelaySettingsDraft("RELAY.example.org.", "65535")
+        assertTrue(draft.hasSavedKey(saved))
+        assertEquals(65535, draft.portNumber)
+        for (invalid in listOf("0", "65536", "655359", "+1", "4a3")) {
+            assertNull(draft.copy(port = invalid).portNumber)
+            assertFalse(draft.copy(port = invalid).hasSavedKey(saved))
+        }
+        assertFalse(draft.copy(host = "new.example.org").hasSavedKey(saved))
+        assertNull(draft.copy(host = "http://relay.example.org").normalizedHost)
+        assertTrue(draft.copy(accessKey = "A".repeat(64)).keyValid)
+        assertFalse(draft.copy(accessKey = "A".repeat(65)).keyValid)
+        assertTrue(TailnetSettingsDraft("100.64.0.1").valid)
+        assertFalse(TailnetSettingsDraft("192.168.0.1").valid)
+    }
+
+    @Test
     fun `hosting requests use saved parameters and require an endpoint-bound relay key`() {
         val empty = PairingHostSettings()
         assertNotNull(empty.request(PairingChannel.LAN))

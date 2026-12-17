@@ -1,56 +1,66 @@
 <view class="page">
   <view class="heading"><text class="title">备份</text><text class="tag">局域网</text></view>
-  <view class="notice" wx:if="{{note}}" role="alert">{{note}}</view>
 
   <block wx:if="{{phase === 'offline'}}">
     <view class="hero">
       <image class="art" mode="aspectFill" src="/hero.jpg" />
       <view class="shade"></view>
       <view class="hero-body">
-        <view class="hero-title">连接电脑</view>
+        <view class="hero-title">加入对方</view>
         <view class="hero-hint">让手机和电脑连入同一 Wi-Fi</view>
-        <button class="scan" bindtap="scan" disabled="{{!ready}}">扫描配对码</button>
+        <button class="scan" bindtap="scan" disabled="{{!ready || scanning}}">扫描配对码</button>
       </view>
     </view>
     <view class="card">
-      <view class="subtitle">在电脑上生成配对码</view>
-      <view class="muted">在光影拾记工作台选择「局域网」，点「生成配对码」，再切换到「微信小程序」。</view>
-      <button class="secondary" bindtap="toggleManual">{{manual ? '取消' : '使用配对码连接'}}</button>
+      <view class="notice" wx:if="{{note}}" role="alert">{{note}}</view>
+      <button wx:if="{{canReconnect}}" class="primary" bindtap="reconnect">重试连接</button>
       <form wx:if="{{manual}}" bindsubmit="submit">
-        <input class="code" name="code" maxlength="256" password placeholder="粘贴小程序配对码" />
-        <button class="primary" form-type="submit" disabled="{{!ready}}">连接电脑</button>
+        <input class="code" name="code" maxlength="256" password focus="{{manual}}" placeholder="粘贴小程序配对码" />
+        <view class="actions">
+          <button class="primary" form-type="submit" disabled="{{!ready}}">连接设备</button>
+          <button class="secondary" bindtap="toggleManual">取消</button>
+        </view>
       </form>
+      <button wx:else class="secondary" bindtap="toggleManual" disabled="{{scanning}}">使用配对码连接</button>
+      <view class="muted setup">在电脑工作台选择「局域网」，点「生成配对码」，再切换到「微信小程序」。</view>
     </view>
   </block>
   <view class="card" wx:elif="{{phase === 'connecting' || phase === 'confirm' || phase === 'waiting'}}">
     <view class="subtitle">{{phase === 'connecting' ? '正在连接电脑' : phase === 'confirm' ? '确认配对' : '等待电脑确认'}}</view>
     <view class="device">设备 {{device}} · 局域网</view>
-    <view class="muted">请核对电脑上的设备标识。两端确认后，都可以选择照片发送。</view>
+    <view class="muted" wx:if="{{phase === 'connecting'}}">请保持两端在同一 Wi-Fi。</view>
+    <view class="muted" wx:elif="{{phase === 'confirm'}}">请核对电脑上的设备标识。不一致时请取消配对并让电脑重新生成配对码。</view>
+    <view class="muted" wx:else>请在电脑上确认配对。双方确认后都可以发送照片。</view>
     <view class="actions">
       <button wx:if="{{phase === 'confirm'}}" class="primary" bindtap="confirm">确认配对</button>
-      <button class="secondary" bindtap="disconnect">取消配对</button>
+      <button class="secondary" bindtap="disconnect">{{phase === 'connecting' ? '取消连接' : '取消配对'}}</button>
     </view>
   </view>
   <block wx:else>
-    <view class="card request" wx:if="{{phase === 'review'}}">
+    <view class="card request {{expanded ? '' : 'pending'}}" wx:if="{{phase === 'review'}}">
       <view class="subtitle">设备 {{device}} 想发送 {{total}} 张照片</view>
-      <view class="muted">局域网 · 剩余 {{seconds}} 秒</view>
-      <button wx:if="{{!expanded}}" class="primary" bindtap="review">查看接收请求</button>
+      <view class="muted">局域网 · 剩余 {{seconds}} 秒，超时将断开这台设备。</view>
+      <button wx:if="{{!expanded}}" class="primary" bindtap="review" data-request="{{requestKey}}">查看接收请求</button>
       <block wx:else>
-        <view class="muted">接收到本机小程序备份库，每张最多 32 MiB。需要保留到相册时，请在备份库中另行保存。</view>
+        <view class="muted">接收到本机小程序备份库，每张最多 32 MiB。拒绝本批后仍保持连接。</view>
         <view class="actions">
-          <button class="primary" bindtap="decide" data-answer="yes">确认接收</button>
-          <button class="secondary" bindtap="decide" data-answer="no">拒绝本批</button>
+          <button class="primary" bindtap="decide" data-request="{{requestKey}}" data-answer="yes">确认接收</button>
+          <button class="secondary" bindtap="decide" data-request="{{requestKey}}" data-answer="no">拒绝本批</button>
         </view>
       </block>
     </view>
     <view class="card">
       <view class="subtitle">已配对设备</view>
       <view class="row">
-        <view class="device">设备 {{device}} · 局域网</view>
-        <button class="secondary small" bindtap="disconnect">{{phase === 'transfer' ? '中止并断开' : '断开连接'}}</button>
+        <view class="device">设备 {{device}} · 局域网<text wx:if="{{phase === 'review'}}"> · 待确认接收</text></view>
+        <button wx:if="{{phase === 'review'}}" class="secondary small" data-request="{{requestKey}}" bindtap="manageConnection">{{managing ? '收起操作' : '管理连接'}}</button>
+        <button wx:else class="secondary small" bindtap="disconnect">{{phase === 'transfer' ? '中止并断开' : phase === 'offering' ? '取消等待并断开' : '断开连接'}}</button>
       </view>
-      <view class="muted">传输时请保持小程序在前台。</view>
+      <block wx:if="{{phase === 'review' && managing}}">
+        <view class="muted">拒绝本批会保留连接。断开后需重新配对。</view>
+        <button class="secondary" data-request="{{requestKey}}" bindtap="endConnection">取消等待并断开</button>
+      </block>
+      <view class="muted" wx:else>传输时请保持小程序在前台。</view>
       <view wx:if="{{phase === 'offering'}}" class="device">等待接收端确认</view>
       <view wx:if="{{progress}}">
         <view class="row"><text>{{progress.label}}</text><text>{{progress.percent}}%</text></view>
@@ -60,11 +70,12 @@
     </view>
     <view class="card">
       <view class="subtitle">本批照片</view>
-      <view wx:if="{{files.length}}" class="muted">已选 {{files.length}} 张 · {{selectionSize}}</view>
+      <view class="notice" wx:if="{{note}}" role="alert">{{note}}</view>
+      <view wx:if="{{files.length}}" class="muted">已选 {{files.length}} 张 · {{selectionSize}} · 发给 {{device}}</view>
       <view wx:else class="muted">支持 JPEG、HEIC 和 PNG 静态照片。</view>
       <view wx:if="{{files.length}}" class="thumbnails">
-        <image wx:for="{{files}}" wx:key="path" class="thumb" src="{{item.path}}" mode="aspectFill"
-               bindtap="preview" data-path="{{item.path}}" aria-label="预览第 {{index + 1}} 张照片" />
+        <image wx:for="{{files}}" wx:key="path" class="thumb" src="{{item.path}}" mode="aspectFit"
+               bindtap="preview" aria-role="button" data-path="{{item.path}}" aria-label="预览第 {{index + 1}} 张照片" />
       </view>
       <view class="actions">
         <button wx:if="{{files.length}}" class="primary" bindtap="sendPhotos" disabled="{{phase !== 'idle' || picking}}">{{retry || '发送照片'}}</button>
@@ -82,12 +93,15 @@
   <view class="card">
     <view class="heading"><text class="subtitle">备份库</text><text class="muted">{{count}} 张</text></view>
     <view wx:if="{{libraryError}}" class="notice">{{libraryError}}</view>
+    <button class="secondary" wx:if="{{libraryError}}" bindtap="refresh">重新读取</button>
     <view class="muted">{{count ? '照片仅保存在本机小程序中。清理微信数据前，请先保存到相册。' : '从电脑接收的照片会显示在这里。'}}</view>
-    <view class="photo" wx:for="{{photos}}" wx:key="path">
-      <image class="thumb" lazy-load mode="aspectFill" src="{{item.path}}" data-path="{{item.path}}"
-             bindtap="preview" aria-label="预览照片 {{item.label}}" />
-      <text class="muted">{{item.label}}</text>
-      <button class="secondary small" loading="{{saving === item.path}}" disabled="{{!!saving}}" data-path="{{item.path}}" bindtap="save">保存到相册</button>
+    <view class="gallery">
+      <view class="photo" wx:for="{{photos}}" wx:key="path">
+        <image class="thumb" lazy-load mode="aspectFit" src="{{item.path}}" data-path="{{item.path}}"
+             bindtap="preview" aria-role="button" aria-label="预览照片 {{item.label}}" />
+        <text class="muted">{{item.label}}</text>
+        <button class="secondary small" loading="{{saving === item.path}}" disabled="{{!!saving}}" data-path="{{item.path}}" bindtap="save">保存到相册</button>
+      </view>
     </view>
     <button class="secondary" wx:if="{{photos.length < count}}" bindtap="more">查看更多</button>
   </view>

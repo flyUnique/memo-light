@@ -72,7 +72,7 @@ async function receiver({ inspect = async () => null, publish = async () => {} }
     await peer('offerBatch', { id: uuid, total: 1 });
     assert.equal(events.at(-1).type, 'review');
     assert.equal(writes.length, 2);
-    action({ type: 'decide', accepted: true });
+    action({ type: 'decide', requestId: events.at(-1).requestId, accepted: true });
     assert.equal(writes.at(-1).batchDecision.accepted, true);
     async function submit(descriptor) {
         await peer('commit', { id: uuid, photo: descriptor });
@@ -142,26 +142,102 @@ test('library never overwrites another copy, nor cleans a new session’s stagin
     assert.ok(deleted);
 });
 
-test('page requires a deliberate review and decision, keeps a declined selection and expires stale offers', async () => {
-    let page;
-    globalThis.Page = definition => { page = definition; };
-    await import('../wechat/miniprogram/pages/backup/index.js');
-    delete globalThis.Page;
-    page.setData = data => Object.assign(page.data, data);
+let definition;
+globalThis.Page = value => { definition = value; };
+await import('../wechat/miniprogram/pages/backup/index.js');
+delete globalThis.Page;
+function newPage() {
+    return { ...definition, data: { ...definition.data, ready: true }, setData(data) { Object.assign(this.data, data); } };
+}
+
+test('page requires explicit review and binds consent to the original request and deadline', t => {
+    const page = newPage();
     const sent = [];
     page.link = { send: data => sent.push(data), close: () => sent.push('closed') };
+    t.after(() => page.onUnload());
     page.setData({ phase: 'idle', files: [{ name: 'lake.jpg' }] });
-    page.handle({ type: 'review', total: 3, until: Date.now() + 90000 });
-    const decline = { currentTarget: { dataset: { answer: 'no' } } };
+    const until = Date.now() + 90000;
+    const event = answer => ({ currentTarget: { dataset: { answer, request: page.data.requestKey } } });
+    page.handle({ type: 'review', requestId: 1, total: 3, until });
+    const decline = event('no');
+    page.disconnect();
+    page.endConnection(decline);
+    page.manageConnection(decline);
+    assert.equal(page.data.managing, true);
     page.decide(decline);
     assert.equal(sent.length, 0);
-    page.review();
+    page.review(decline);
+    assert.equal(page.data.until, until);
     page.decide(decline);
-    assert.deepEqual(sent, [{ type: 'decide', accepted: false }]);
+    assert.deepEqual(sent, [{ type: 'decide', requestId: 1, accepted: false }]);
     page.handle({ type: 'complete', outgoing: false, message: '已拒绝本批' });
     assert.equal(page.data.files.length, 1);
     assert.equal(page.data.phase, 'idle');
+    page.handle({ type: 'review', requestId: 2, total: 3, until });
+    assert.equal(page.data.managing, false);
+    page.manageConnection(decline);
+    assert.equal(page.data.managing, false);
+    page.manageConnection(event());
+    page.endConnection(decline);
+    page.review(decline);
+    assert.equal(page.data.expanded, false);
+    page.review(event());
+    page.decide(decline);
+    assert.equal(sent.length, 1);
+    page.decide(event('yes'));
+    assert.deepEqual(sent.at(-1), { type: 'decide', requestId: 2, accepted: true });
     page.setData({ phase: 'review', until: Date.now() - 1 });
     page.onShow();
     assert.equal(sent.at(-1), 'closed');
+});
+
+test('only pre-connect failures allow an unexpired retry and late callbacks cannot replace a new connection', t => {
+    const page = newPage();
+    page.library = { perform: async () => {} };
+    let scan, socket;
+    globalThis.wx = {
+        scanCode: options => { scan = options; },
+        createWorker: () => ({ onMessage() {}, postMessage() {}, terminate() {} }),
+        getRandomValues: ({ success }) => success({ randomValues: new ArrayBuffer(48) }),
+        base64ToArrayBuffer: () => new ArrayBuffer(32),
+        createTCPSocket: () => socket = {
+            onError(cb) { this.fail = cb; }, onConnect(cb) { this.open = cb; },
+            onClose() {}, onMessage() {}, close() {}, connect() {}
+        }
+    };
+    t.after(() => { page.onUnload(); delete globalThis.wx; });
+    const live = code.replace(String(expiry), String(Math.floor(Date.now() / 1000) + 90));
+    page.scan();
+    scan.fail({ errMsg: 'cancel' });
+    assert.equal(page.data.scanning, false);
+    page.scan();
+    scan.success({ result: live });
+    assert.equal(page.data.scanning, false);
+    assert.equal(page.data.phase, 'connecting');
+    const old = socket;
+    old.fail();
+    assert.equal(page.data.canReconnect, true);
+    assert.ok(!JSON.stringify(page.data).includes(key));
+    page.reconnect();
+    old.open();
+    old.fail();
+    assert.equal(page.data.phase, 'connecting');
+    socket.open();
+    socket.fail();
+    assert.equal(page.data.canReconnect, false);
+    assert.equal(page.ticket, null);
+    page.join(live);
+    socket.fail();
+    page.ticket.expires = Date.now() - 1;
+    page.reconnect();
+    assert.match(page.data.note, /已失效/);
+    assert.equal(page.data.canReconnect, false);
+    page.join(live);
+    page.disconnect();
+    assert.match(page.data.note, /已取消配对/);
+    assert.equal(page.ticket, null);
+    page.scan();
+    page.onUnload();
+    scan.success({ result: live });
+    assert.equal(page.data.phase, 'offline');
 });

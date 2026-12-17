@@ -73,6 +73,11 @@ final class BackupModel {
         var photoProgress: PhotoTransferProgress?
         var message: String?
 
+        func shortLabel(in peers: [Peer]) -> String {
+            let duplicate = peers.contains { $0.id != id && $0.isConnected && $0.displayID == displayID }
+            return duplicate ? "\(displayID)（\(name)）" : displayID
+        }
+
         var outgoingOutcome: String? {
             guard let progress else { return nil }
             return BatchOutcome.title(total: progress.total, skipped: progress.skipped, failed: progress.failed,
@@ -101,6 +106,8 @@ final class BackupModel {
     var reconnectingPeerName: String? { peers.first { $0.id == reconnectingPeerID }?.name }
     var pendingDisplayID: String? { session?.displayID }
     var pendingRequestID: UUID? { incomingDecision?.id }
+    private(set) var reviewedRequestID: UUID?
+    func isAwaitingReview(from peerID: UUID) -> Bool { incomingDecision?.peerID == peerID }
     var incomingDeadline: ContinuousClock.Instant? { incomingDecision?.deadline }
     private(set) var expiredReviewPeerID: UUID?
     var expiredReviewPeer: Peer? { peers.first { $0.id == expiredReviewPeerID } }
@@ -184,7 +191,17 @@ final class BackupModel {
     private var isPreparingLibrary = false
     var isLoadingLibrary: Bool { isPreparingLibrary || libraryRequest != nil || inventoryTask != nil }
     private(set) var notice: String?
-    var pairingCode = ""
+    enum JoinRecovery { case retry, replaceCode, searchNearby }
+    private(set) var joinIssue: (message: String, recovery: JoinRecovery)?
+    var pairingCode = "" {
+        didSet {
+            if pairingCode != oldValue { joinIssue = nil }
+        }
+    }
+    var joiningChannel: PairingChannel? {
+        guard isBusy, !isHostingInvitation, !hasPendingPeer else { return nil }
+        return pairingChannel
+    }
     // Encode once per invitation. Nearby sessions have no shareable QR payload.
     private var ticket: (invitation: LANInvitation, payload: String?)?
     var invitation: LANInvitation? { ticket?.invitation }
@@ -276,8 +293,17 @@ final class BackupModel {
         return !settingsDraft.matches(original, for: profile)
     }
 
+    var relayIssues: PairingChannelForm.RelayIssues {
+        guard hasDraftChanges(for: .relay), let baseline = draftBaselines[.relay] else { return .init() }
+        return settingsDraft.relayIssues(updating: baseline.connectionSettings)
+    }
+
     func settingsValidationMessage(for channel: PairingChannel) -> String? {
         guard let profile = channel.storedProfile, hasDraftChanges(for: profile), let baseline = draftBaselines[profile] else { return nil }
+        if profile == .relay {
+            let issues = relayIssues
+            return issues.host ?? issues.port ?? issues.key
+        }
         do {
             _ = try settingsDraft.settings(for: profile, updating: baseline.connectionSettings)
             return nil
@@ -335,6 +361,12 @@ final class BackupModel {
 
     func showNotice(_ message: String) {
         notice = message
+    }
+
+    func resetJoinForm() {
+        if joinIssue?.recovery == .retry { task?.cancel() }
+        pairingCode = ""
+        joinIssue = nil
     }
 
     private func report(_ error: any Error, fallback: String, nearby: Bool = false) {
@@ -582,6 +614,7 @@ final class BackupModel {
         let channel = selectedChannel
         if channel == .bluetooth && nearby == nil { return }
         let publication = channel.storedProfile == nil ? nearby : nil
+        resetJoinForm()
         pairingChannel = channel
         isBusy = true
         isHostingInvitation = true
@@ -674,51 +707,82 @@ final class BackupModel {
         notice = "邀请已取消。返回后可以重新创建配对邀请。"
     }
 
-    func join(_ code: String) {
+    func join(_ code: String, using connect: @escaping (LANInvitation) async throws -> LANSession = {
+        try await LANSession.connect(invitation: $0)
+    }) {
         guard canStartPairing else { return }
         do {
             let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
             let channel = PairingChannel(invitation.accessRoute)
-            joinConnection(channel: channel, release: nil) {
-                try await (LANSession.connect(invitation: invitation), channel)
+            joinConnection(channel: channel, invitation: invitation, release: nil) {
+                try await (connect(invitation), channel)
             }
         } catch {
-            report(error, fallback: "无法连接设备，请重新获取配对码。")
+            resetJoinForm()
+            notice = nil
+            joinIssue = ((error as? LANError)?.errorDescription ?? "请重新获取配对码。", .replaceCode)
         }
     }
 
-    func joinNearby(release: @escaping () -> Void,
+    func joinNearby(channel: PairingChannel, release: @escaping () -> Void,
                     connect: @escaping () async throws -> (LANSession, PairingChannel)) {
-        joinConnection(channel: nil, release: release, connect: connect)
+        joinConnection(channel: channel, invitation: nil, release: release, connect: connect)
     }
 
-    private func joinConnection(channel: PairingChannel?, release: (() -> Void)?,
+    private func joinConnection(channel: PairingChannel, invitation: LANInvitation?, release: (() -> Void)?,
                                 connect: @escaping () async throws -> (LANSession, PairingChannel)) {
         guard canStartPairing else { return }
+        resetJoinForm()
         isBusy = true
         notice = nil
         pairingChannel = channel
         releaseNearby = release
         let current = UUID()
         operation = current
-        task = Task {
+        task = Task { [self] in
             defer { if operation == current { isBusy = false } }
             guard operation == current, !Task.isCancelled else { return }
             do {
                 let (connected, channel) = try await connect()
                 guard operation == current, !Task.isCancelled else { await connected.disconnect(); return }
                 setSession(connected, channel: channel)
-                pairingCode = ""
             } catch {
                 guard operation == current, !Task.isCancelled else { return }
                 releaseNearby?()
                 releaseNearby = nil
-                let fallback = release == nil ? "无法连接设备，请重新获取配对码。"
-                    : "无法连接附近设备，请检查蓝牙后重试。"
-                report(error, fallback: pairingChannel?.connectionHelp ?? fallback, nearby: release != nil)
+                report(error, fallback: channel.connectionHelp, nearby: release != nil)
+                let message = notice ?? channel.connectionHelp
+                notice = nil
                 pairingChannel = nil
+                guard let invitation else {
+                    joinIssue = (message, .searchNearby)
+                    return
+                }
+                switch error as? LANError {
+                case .networkUnavailable, .timedOut, .relayUnavailable, .tailscaleUnavailable, .sessionBusy:
+                    let remaining = invitation.expiresAt.timeIntervalSinceNow
+                    guard remaining > 0 else {
+                        expireJoinCode()
+                        return
+                    }
+                    pairingCode = invitation.qrPayload
+                    joinIssue = (message, .retry)
+                    // A retry uses the original ticket and never extends the invitation lifetime.
+                    task = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(min(remaining, LANInvitation.lifetime)))
+                        guard let self, !Task.isCancelled, operation == current, joinIssue?.recovery == .retry else { return }
+                        expireJoinCode()
+                    }
+                default:
+                    joinIssue = (message, .replaceCode)
+                }
             }
         }
+    }
+
+    private func expireJoinCode() {
+        pairingCode = ""
+        joinIssue = (LANError.invitationExpired.errorDescription ?? "请重新获取配对码。", .replaceCode)
     }
 
     func setSession(_ connection: LANSession, channel: PairingChannel = .localNetwork) {
@@ -831,16 +895,23 @@ final class BackupModel {
                 notice = nil
             }
         } onCancel: {
-            Task { @MainActor in self.decideIncoming(false, matching: id) }
+            Task { @MainActor in self.resolveIncoming(false, matching: id) }
         }
     }
 
-    func respond(to requestID: UUID, accepted: Bool) {
-        guard incomingDecision?.id == requestID, let deadline = incomingDeadline, .now < deadline else { return }
-        decideIncoming(accepted)
+    func reviewIncoming(_ requestID: UUID) -> Bool {
+        guard let pending = incomingDecision, pending.id == requestID, .now < pending.deadline else { return false }
+        reviewedRequestID = requestID
+        return true
     }
 
-    func decideIncoming(_ accepted: Bool, matching id: UUID? = nil) {
+    func respond(to requestID: UUID, accepted: Bool) {
+        guard reviewedRequestID == requestID, let pending = incomingDecision,
+              pending.id == requestID, .now < pending.deadline else { return }
+        resolveIncoming(accepted)
+    }
+
+    private func resolveIncoming(_ accepted: Bool, matching id: UUID? = nil) {
         guard let incomingDecision, id == nil || id == incomingDecision.id else { return }
         let peerID = incomingDecision.peerID
         if accepted {
@@ -856,6 +927,7 @@ final class BackupModel {
             peers[index].declinedIncoming = !accepted && id == nil
         }
         self.incomingDecision = nil
+        reviewedRequestID = nil
         incomingCount = nil
         incomingDecision.continuation.resume(returning: accepted ? .accept : .decline)
         launchDeliveries()
@@ -1080,7 +1152,7 @@ final class BackupModel {
         let receivingLibrary = clearIncoming(from: previousPeerID)
         batchReceiver?.library = nil
         batchReceiver = nil
-        pairingCode = ""
+        resetJoinForm()
         Task {
             await previousHost?.cancel()
             await previousSession?.disconnect()
@@ -1094,7 +1166,7 @@ final class BackupModel {
         guard let peerID else { return nil }
         let receivingLibrary = activeReceipts.remove(peerID) == nil ? nil : library
         receiptPhotos[peerID] = nil
-        if incomingDecision?.peerID == peerID { decideIncoming(false) }
+        if let pending = incomingDecision, pending.peerID == peerID { resolveIncoming(false, matching: pending.id) }
         return receivingLibrary
     }
 

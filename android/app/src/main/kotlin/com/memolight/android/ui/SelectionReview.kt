@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.memolight.android.backup.PairedDevice
 import com.memolight.android.backup.SelectedPhotos
 import com.memolight.android.backup.SendRequest
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,7 @@ internal fun SelectionReview(
 @Composable
 internal fun ConfirmSelection(
     request: SendRequest,
+    shortId: (PairedDevice) -> String,
     dismiss: () -> Unit,
     confirm: () -> Unit,
     viewIncoming: (() -> Unit)?,
@@ -95,7 +97,7 @@ internal fun ConfirmSelection(
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item { Text("上次有照片未能读取。请确认选片未变，或重新选择照片。") }
-                item { Text("已选 ${photos.count} 张 · " + request.targets.joinToString("、") { "设备 ${it.displayId} · ${it.channel.title}" }) }
+                item { Text("已选 ${photos.count} 张 · " + request.targets.joinToString("、") { "设备 ${shortId(it)} · ${it.channel.title}" }) }
                 if (viewIncoming != null) item {
                     TextButton(onClick = { dismiss(); viewIncoming() }) { Text("查看接收请求") }
                 }

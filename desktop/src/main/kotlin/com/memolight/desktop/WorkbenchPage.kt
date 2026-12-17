@@ -59,17 +59,14 @@ import kotlinx.coroutines.launch
 internal fun WorkbenchPage(
     state: WorkspaceState,
     workspace: DesktopWorkspace,
-    code: String,
-    editCode: (String) -> Unit,
     chooseFolder: () -> Unit,
     choosePhotos: () -> Unit,
     copyInvitation: (String) -> Boolean = ::copyCode,
-    openRequest: Boolean = false,
     revealDevice: Int? = null,
     opened: () -> Unit = {},
     thumbnails: LibraryThumbnails = remember { LibraryThumbnails() },
 ) {
-    val request = state.incoming
+    val request = state.incoming?.takeIf { state.viewedRequest === it }
     val requestView = remember { BringIntoViewRequester() }
     val deviceView = remember { BringIntoViewRequester() }
     var requestPlaced by remember(request) { mutableStateOf(false) }
@@ -88,7 +85,7 @@ internal fun WorkbenchPage(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("上次有照片未能读取。请确认选片未变，或重新选择照片。")
-                    Body("发送给" + review.targets.joinToString("、") { it.label })
+                    Body("发送给" + review.targets.joinToString("、") { state.label(it.id) })
                     if (review.targets.any(DeviceState::browser)) WebTransferHint(review.selection)
                     SelectionPreview(review.selection, thumbnails)
                 }
@@ -122,14 +119,11 @@ internal fun WorkbenchPage(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Body("本机接收位置  ${state.settings.folder ?: "首次接收时选择"}")
-                if (state.folderUnavailable && request == null) state.folderFeedback?.let { Body(it) }
+                if (state.folderUnavailable && state.incoming == null) state.folderFeedback?.let { Body(it) }
             }
             if (request != null) {
-                LaunchedEffect(openRequest, request, requestPlaced) {
-                    if (openRequest && requestPlaced) {
-                        requestView.bringIntoView()
-                        opened()
-                    }
+                LaunchedEffect(request, requestPlaced) {
+                    if (requestPlaced) requestView.bringIntoView()
                 }
                 val visibleHeight = with(LocalDensity.current) { 72.dp.roundToPx() }
                 CardBlock(Modifier.bringIntoViewRequester(requestView).onGloballyPositioned {
@@ -137,7 +131,7 @@ internal fun WorkbenchPage(
                     outOfView = it.boundsInRoot().height < minOf(it.size.height, visibleHeight)
                 }) {
                     TaskTitle("确认接收 ${request.count} 张照片")
-                    Text("来自${state.label(request.id)}，保存到本机备份库。")
+                    Text("来自${state.label(request.id)}，确认后保存到本机备份库。超时将断开连接。")
                     val remaining = ReviewTime(request)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (state.settings.folder == null || state.folderUnavailable) {
@@ -160,7 +154,7 @@ internal fun WorkbenchPage(
             state.notice?.let { message ->
                 CardBlock { Text(message, color = MaterialTheme.colorScheme.onSurface) }
             }
-            state.pairing?.let { PairingCard(it, state, workspace, code, editCode, copyInvitation) }
+            state.pairing?.let { PairingCard(it, state, workspace, copyInvitation) }
             if (state.devices.isNotEmpty()) {
                 CardBlock {
                     FlowRow(
@@ -194,11 +188,9 @@ internal fun WorkbenchPage(
                     if (selection != null) {
                         SelectionPreview(selection, thumbnails)
                         if (targets.isEmpty()) Body("请勾选接收设备。")
-                        else FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            targets.forEach { Body(it.label) }
-                        }
+                        else Body(targets.joinToString("、", transform = state::shortId))
                         if (state.blocked.isNotEmpty()) {
-                            val targets = state.blocked.joinToString("、") { it.displayId }
+                            val targets = state.blocked.joinToString("、", transform = state::shortId)
                             Body("设备 $targets 正忙。请等设备空闲后再发送，或取消勾选该设备。")
                         }
                     }
@@ -237,45 +229,59 @@ private fun DeviceRow(
     val reconnect = remember { FocusRequester() }
     var restoringFocus by remember { mutableStateOf(false) }
     val reviewing = state.incoming?.id == device.id
-    val pending = reviewing || device.waiting
+    var managing by remember(device.id, state.incoming) { mutableStateOf(false) }
+    val label = state.label(device.id)
+    val pending = device.waiting
     val active = pending || device.sending || device.receiving
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(
-            header.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            header.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
                     device.selected, { workspace.toggleDevice(device.id) },
-                    modifier = Modifier.semantics { contentDescription = "选择${device.label}接收照片" },
+                    modifier = Modifier.semantics { contentDescription = "选择${label}接收照片" },
                     enabled = device.connected,
                 )
                 Column {
-                    Text(device.label, fontWeight = FontWeight.SemiBold)
-                    Body(if (reviewing) "等待本机确认接收" else device.phase.title)
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                    Body(if (reviewing) "待确认接收" else device.phase.title)
                 }
             }
             if (device.connected) {
                 val action = when {
+                    reviewing -> if (managing) "收起操作" else "管理连接"
                     pending -> "取消等待并断开"
                     active -> "中止并断开"
                     else -> "断开连接"
                 }
                 OutlinedButton({
-                    restoringFocus = true
-                    workspace.disconnect(device.id)
-                }, Modifier.semantics { contentDescription = "$action · ${device.label}" }) { Text(action) }
+                    if (reviewing) managing = !managing else {
+                        restoringFocus = true
+                        workspace.disconnect(device.id)
+                    }
+                }, Modifier.semantics { contentDescription = "$action · $label" }) { Text(action) }
             } else FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val enabled = state.canReconnect
                 OutlinedButton({ workspace.beginPairing(device.id) }, Modifier.focusRequester(reconnect)
-                    .semantics { contentDescription = "重新配对 · ${device.label}" }, enabled = enabled) { Text("重新配对") }
-                TextButton({ workspace.remove(device.id) }, Modifier.semantics { contentDescription = "移除${device.label}" },
+                    .semantics { contentDescription = "重新配对 · $label" }, enabled = enabled) { Text("重新配对") }
+                TextButton({ workspace.remove(device.id) }, Modifier.semantics { contentDescription = "移除$label" },
                     enabled = state.pairing?.replacement != device.id) { Text("移除设备") }
                 LaunchedEffect(Unit) {
                     if (restoringFocus && enabled) reconnect.requestFocus()
                     restoringFocus = false
                 }
             }
+        }
+        if (reviewing && managing) {
+            Body("拒绝本批会保留连接。断开后需重新配对。")
+            OutlinedButton({
+                if (workspace.state.value.incoming === state.incoming) {
+                    restoringFocus = true
+                    workspace.disconnect(device.id)
+                }
+            }) { Text("取消等待并断开") }
         }
         if (active) Body(if (device.sending && device.sentToBrowser)
             "断开后仍可在浏览器下载已接收的照片。继续发送需重新配对。"
@@ -290,7 +296,7 @@ private fun DeviceRow(
             if (device.connected && !device.sending && device.lastSelection != null) {
                 val action = if (device.repeat) "重发同一批" else "重试这一批"
                 if (device.browser && !device.sentToBrowser) WebTransferHint(device.lastSelection)
-                OutlinedButton({ workspace.retry(device) }, Modifier.semantics { contentDescription = "$action · ${device.label}" },
+                OutlinedButton({ workspace.retry(device) }, Modifier.semantics { contentDescription = "$action · $label" },
                     enabled = state.canRetry(device)) { Text(action) }
                 if (device.repeat && !device.selected) Body("请先勾选该设备，再重发同一批。")
             }

@@ -170,8 +170,23 @@ test('wrong fingerprint closes the TLS socket before any application write', asy
   const wrongPin = createHash('sha256').update('another signing key').digest('base64');
   const joining = transport.join(expectedName, wrongPin, expiresSoon());
   found(expectedName);
-  await assert.rejects(joining, /无法确认对方设备身份/);
+  await assert.rejects(joining, { message: /无法确认对方设备身份/, retryable: false });
   assert.equal(observed.closes, 1);
+  assert.deepEqual(observed.writes, []);
+});
+
+test('an unreachable peer allows retry before submitting the pairing credential', async () => {
+  const { observed, facade, found } = mockNetwork();
+  const construct = facade.construct;
+  facade.construct = () => {
+    const tls = construct();
+    tls.connect = async () => { throw new Error('unreachable'); };
+    return tls;
+  };
+  const transport = new LanTransport({});
+  const joining = transport.join(expectedName, correctPin, expiresSoon());
+  found(expectedName);
+  await assert.rejects(joining, { retryable: true });
   assert.deepEqual(observed.writes, []);
 });
 

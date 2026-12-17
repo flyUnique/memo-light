@@ -9,8 +9,9 @@ function bytes(value) {
 }
 
 const initial = {
-    phase: 'offline', manual: false, note: '', device: '', expanded: false, progress: null,
-    sending: '', receiving: '', files: [], picking: false, retry: '', until: 0
+    phase: 'offline', manual: false, note: '', device: '', managing: false, expanded: false, progress: null,
+    sending: '', receiving: '', files: [], picking: false, retry: '', until: 0,
+    scanning: false, canReconnect: false, requestKey: ''
 };
 
 Page({
@@ -30,20 +31,30 @@ Page({
     onUnload() {
         this.unloaded = true;
         clearTimeout(this.refreshTimer);
+        this.forgetTicket();
         clearInterval(this.clock);
         this.link?.close();
     },
 
     onShow() {
         if (this.data.phase === 'review') this.tick();
+        if (this.ticket && Date.now() >= this.ticket.expires) this.expireTicket();
     },
 
     scan() {
-        if (this.data.phase !== 'offline') return;
+        if (this.unloaded || this.data.phase !== 'offline' || this.data.scanning || !this.data.ready) return;
+        this.forgetTicket();
+        this.setData({ scanning: true, note: '', manual: false, canReconnect: false });
         wx.scanCode({
             onlyFromCamera: true, scanType: ['qrCode'],
-            success: ({ result }) => this.join(result),
+            success: ({ result }) => {
+                if (this.unloaded) return;
+                this.setData({ scanning: false });
+                this.join(result);
+            },
             fail: error => {
+                if (this.unloaded) return;
+                this.setData({ scanning: false });
                 if (!/cancel/i.test(error.errMsg)) {
                     this.setData({ note: '无法扫码，请检查微信相机权限，或粘贴电脑上的小程序配对码。' });
                 }
@@ -52,16 +63,43 @@ Page({
     },
 
     toggleManual() {
-        this.setData({ manual: !this.data.manual, note: '' });
+        if (this.data.phase !== 'offline' || this.data.scanning) return;
+        this.forgetTicket();
+        this.setData({ manual: !this.data.manual, note: '', canReconnect: false });
     },
 
     submit(event) { this.join(event.detail.value.code); },
 
     join(raw) {
-        if (this.data.phase !== 'offline' || !this.data.ready) return;
+        if (this.unloaded || this.data.phase !== 'offline' || this.data.scanning || !this.data.ready) return;
         let ticket;
         try { ticket = invitation(raw); }
         catch (error) { this.setData({ note: error.message }); return; }
+        this.connect(ticket);
+    },
+
+    forgetTicket() {
+        clearTimeout(this.expiryTimer);
+        this.ticket = null;
+    },
+
+    expireTicket() {
+        this.forgetTicket();
+        if (this.data.canReconnect) {
+            this.setData({ canReconnect: false, note: '配对码已失效，请在电脑重新生成后扫码或粘贴。' });
+        }
+    },
+
+    reconnect() {
+        if (this.unloaded || this.data.phase !== 'offline' || !this.data.canReconnect) return;
+        if (!this.ticket || Date.now() >= this.ticket.expires) return this.expireTicket();
+        this.connect(this.ticket);
+    },
+
+    connect(ticket) {
+        this.forgetTicket();
+        this.ticket = ticket;
+        this.expiryTimer = setTimeout(() => this.expireTicket(), ticket.expires - Date.now());
         this.setData({ ...initial, phase: 'connecting', device: ticket.device });
         const link = this.link = new Connection(wx, this.library, message => {
             if (this.link === link && !this.unloaded) this.handle(message);
@@ -75,8 +113,22 @@ Page({
         this.link.send({ type: 'confirm' });
     },
 
+    manageConnection(event) {
+        if (this.isCurrentRequest(event)) this.setData({ managing: !this.data.managing });
+    },
+
+    endConnection(event) {
+        if (this.data.managing && this.isCurrentRequest(event)) {
+            this.link?.close('已断开连接。已完成的备份仍然保留。');
+        }
+    },
+
     disconnect() {
+        if (this.data.phase === 'review') return;
         const link = this.link;
+        if (['connecting', 'confirm', 'waiting'].includes(this.data.phase)) {
+            return link?.close('已取消配对。请使用新的配对码。');
+        }
         const close = () => link?.close('已断开连接。已完成的备份仍然保留。');
         if (!['offering', 'transfer'].includes(this.data.phase)) return close();
         wx.showModal({
@@ -87,11 +139,18 @@ Page({
 
     handle(message) {
         switch (message.type) {
-            case 'confirm': this.setData({ phase: 'confirm' }); break;
+            case 'confirm':
+                this.forgetTicket();
+                this.setData({ phase: 'confirm' });
+                break;
             case 'paired': this.setData({ phase: 'idle' }); break;
             case 'offered': this.setData({ phase: 'offering', sending: '', retry: '' }); break;
             case 'review':
-                this.setData({ phase: 'review', total: message.total, until: message.until, expanded: false });
+                clearInterval(this.clock);
+                this.reviewSequence = (this.reviewSequence || 0) + 1;
+                this.requestId = message.requestId;
+                this.setData({ phase: 'review', total: message.total, until: message.until, expanded: false, managing: false,
+                    requestKey: 'request-' + this.reviewSequence });
                 this.clock = setInterval(() => this.tick(), 1000);
                 this.tick();
                 break;
@@ -128,7 +187,10 @@ Page({
                 const progress = this.data.progress;
                 const unfinished = progress ? ' 本批已中断。' + progress.detail + '。' : '';
                 this.link = null;
-                this.setData({ ...initial, note: message.reason + unfinished,
+                const canReconnect = Boolean(message.retryable && this.ticket && this.ticket.expires > Date.now());
+                if (!canReconnect) this.forgetTicket();
+                const note = canReconnect ? '无法连接电脑。请检查两端 Wi-Fi 和微信本地网络权限，然后重试。' : message.reason + unfinished;
+                this.setData({ ...initial, note, canReconnect,
                     sending: this.data.sending, receiving: this.data.receiving });
                 clearTimeout(this.refreshTimer);
                 this.refreshTimer = setTimeout(() => this.refresh(), 300);
@@ -143,14 +205,25 @@ Page({
         else this.setData({ seconds });
     },
 
-    review() { this.setData({ expanded: true }); },
+    isCurrentRequest(event) {
+        if (this.data.phase !== 'review' || !this.data.requestKey ||
+            event.currentTarget.dataset.request !== this.data.requestKey) return false;
+        if (Date.now() < this.data.until) return true;
+        this.tick();
+        return false;
+    },
+
+    review(event) {
+        if (this.isCurrentRequest(event)) this.setData({ expanded: true });
+    },
 
     decide(event) {
-        if (this.data.phase !== 'review' || !this.data.expanded) return;
-        if (Date.now() >= this.data.until) return this.tick();
+        if (!this.data.expanded || !this.isCurrentRequest(event)) return;
+        const answer = event.currentTarget.dataset.answer;
+        if (!['yes', 'no'].includes(answer)) return;
         clearInterval(this.clock);
-        this.setData({ phase: 'transfer', expanded: false });
-        this.link.send({ type: 'decide', accepted: event.currentTarget.dataset.answer === 'yes' });
+        this.setData({ phase: 'transfer', expanded: false, requestKey: '' });
+        this.link.send({ type: 'decide', requestId: this.requestId, accepted: answer === 'yes' });
     },
 
     choose() {

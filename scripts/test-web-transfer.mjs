@@ -223,7 +223,17 @@ await withChrome(async ({command, read, waitFor, profile}) => {
     await capture('web-interrupted', '#closedResult');
     // A completed download must still work after the host has gone away.
   } else {
+    await waitFor(visible('#review'));
+    assert.ok(!await read(visible('#accept')));
+    assert.ok(!await read(visible('#decline')));
+    assert.match(await read('document.querySelector("#route").innerText'), /待确认接收/);
+    assert.ok(!await read(visible('#disconnect')));
+    assert.ok(!await read(visible('#endConnection')));
+    await click('#manageConnection');
+    assert.ok(await read(visible('#endConnection')));
+    await read('window.oldDisconnect = document.querySelector("#endConnection"), true');
     await click('#review');
+    await read('window.oldAccept = document.querySelector("#accept"), true');
     await click('#decline');
     if (exercise) {
       await phone();
@@ -232,6 +242,10 @@ await withChrome(async ({command, read, waitFor, profile}) => {
       await narrow();
     }
     await click('#review');
+    assert.ok(!await read(visible('#endConnection')));
+    await read('window.oldDisconnect.click()');
+    await read('window.oldAccept.click()');
+    assert.ok(await read(visible('#accept')), 'Delayed consent must not accept a new request');
     if (exercise) {
       assert.equal(await read('document.activeElement.id'), 'accept');
       await reachable('#decline');

@@ -147,6 +147,7 @@ struct BackupCounters: View {
 struct PhotoThumbnail: View {
     let file: URL
     var expectedRevision: BackupFileRevision? = nil
+    var contentMode: ContentMode = .fill
     @State private var thumbnail: CGImage?
 
     var body: some View {
@@ -156,7 +157,7 @@ struct PhotoThumbnail: View {
                 if let thumbnail {
                     Image(decorative: thumbnail, scale: 1)
                         .resizable()
-                        .scaledToFill()
+                        .aspectRatio(contentMode: contentMode)
                 } else {
                     Image(systemName: "photo")
                         .foregroundStyle(.secondary)

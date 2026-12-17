@@ -80,21 +80,26 @@ struct WorkspaceSettingsView: View {
     }
 
     private var relaySettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let issues = model.relayIssues
+        return VStack(alignment: .leading, spacing: 12) {
             Text("公网中继").font(.headline).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 9) {
                 settingsField("中继服务器") {
                     TextField("relay.example.com", text: $model.settingsDraft.relayHost)
                 }
+                fieldWarning(issues.host)
                 settingsField("TLS 端口") {
                     TextField("443", text: $model.settingsDraft.relayPort)
                         .frame(maxWidth: 100)
                 }
+                fieldWarning(issues.port)
                 settingsField("中继访问密钥") {
                     SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
                 }
             }
-            if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
+            if let warning = issues.key {
+                fieldWarning(warning)
+            } else if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
                 Text("无法读取已保存的中继访问密钥，请重新输入。")
                     .font(.caption).foregroundStyle(BackupPalette.warning)
             } else {
@@ -119,7 +124,7 @@ struct WorkspaceSettingsView: View {
     private func profileActions(for channel: PairingChannel) -> some View {
         let changed = model.hasSettingsChanges(for: channel)
         let validation = model.settingsValidationMessage(for: channel)
-        let feedback = validation ?? model.settingsFeedback(for: channel)
+        let feedback = channel == .relay ? model.settingsFeedback(for: channel) : validation ?? model.settingsFeedback(for: channel)
         let identifier = channel.rawValue.capitalized
         return HStack(spacing: 12) {
             Button(channel == .tailscale ? "保存 Tailscale" : "保存公网中继") { Task { await model.saveSettings(for: channel) } }
@@ -199,18 +204,23 @@ private struct MobileConnectionSettings: View {
                     .accessibilityLabel("此设备的 Tailscale 地址")
                     .keyboardType(.URL)
             } else {
+                let issues = model.relayIssues
                 Text("中继服务器")
                 TextField("relay.example.com", text: $model.settingsDraft.relayHost)
                     .accessibilityLabel("中继服务器")
                     .keyboardType(.URL)
+                fieldWarning(issues.host)
                 Text("TLS 端口")
                 TextField("443", text: $model.settingsDraft.relayPort)
                     .accessibilityLabel("TLS 端口")
                     .keyboardType(.numberPad)
+                fieldWarning(issues.port)
                 Text("中继访问密钥")
                 SecureField("管理员提供的访问密钥", text: $model.settingsDraft.relayAccessKey)
                     .accessibilityLabel("中继访问密钥")
-                if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
+                if let warning = issues.key {
+                    fieldWarning(warning)
+                } else if model.relayKeyUnavailable && model.settingsDraft.relayAccessKey.isEmpty {
                     Text("无法读取已保存的中继访问密钥，请重新输入。")
                         .foregroundStyle(BackupPalette.warning)
                 }
@@ -220,7 +230,7 @@ private struct MobileConnectionSettings: View {
                 HStack(spacing: 8) { actions(changed: changed, valid: validation == nil) }
                 VStack(alignment: .leading, spacing: 8) { actions(changed: changed, valid: validation == nil) }
             }
-            if let message = validation ?? model.settingsFeedback(for: channel) {
+            if let message = (channel == .relay ? nil : validation) ?? model.settingsFeedback(for: channel) {
                 Text(message).foregroundStyle(validation == nil ? BackupPalette.ink : BackupPalette.warning)
             }
         }
@@ -241,3 +251,10 @@ private struct MobileConnectionSettings: View {
     }
 }
 #endif
+
+@ViewBuilder private func fieldWarning(_ message: String?) -> some View {
+    if let message {
+        Text(message).font(.callout).foregroundStyle(BackupPalette.warning)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

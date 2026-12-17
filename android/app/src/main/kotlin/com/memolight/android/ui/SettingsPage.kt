@@ -39,8 +39,11 @@ internal fun SettingsPage(model: BackupViewModel) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Tailscale", style = MaterialTheme.typography.titleLarge)
+                val changed = tailnet.address != saved.tailnetAddress && !tailnet.saving
+                val invalid = changed && !tailnet.valid
                 OutlinedTextField(
                     value = tailnet.address,
+                    isError = invalid,
                     onValueChange = model::editTailnet,
                     label = { Text("本机 Tailscale 地址") },
                     enabled = !tailnet.saving,
@@ -48,16 +51,23 @@ internal fun SettingsPage(model: BackupViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val changed = tailnet.address != saved.tailnetAddress && !tailnet.saving
-                BatchActions("保存 Tailscale", model::saveTailnet, "放弃修改", model::discardTailnet, changed, changed)
+                if (invalid) FieldError("请输入本机的 Tailscale IPv4 或 IPv6 地址。")
+                BatchActions("保存 Tailscale", model::saveTailnet, "放弃修改", model::discardTailnet, changed && !invalid, changed)
                 tailnet.message?.let { Text(it) }
             }
         }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("公网中继", style = MaterialTheme.typography.titleLarge)
+                val changed = !relay.saving &&
+                    (relay.host != saved.relayHost || relay.port != saved.relayPort.toString() || relay.accessKey.isNotEmpty())
+                val invalidHost = changed && relay.normalizedHost == null
+                val invalidPort = changed && relay.portNumber == null
+                val savedKey = relay.hasSavedKey(saved)
+                val invalidKey = changed && !(relay.accessKey.isEmpty() && savedKey) && !relay.keyValid
                 OutlinedTextField(
                     value = relay.host,
+                    isError = invalidHost,
                     onValueChange = { model.editRelay(host = it) },
                     label = { Text("中继服务器") },
                     enabled = !relay.saving,
@@ -65,8 +75,10 @@ internal fun SettingsPage(model: BackupViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (invalidHost) FieldError("请输入中继服务器的域名或 IP 地址。")
                 OutlinedTextField(
                     value = relay.port,
+                    isError = invalidPort,
                     onValueChange = { model.editRelay(port = it) },
                     label = { Text("TLS 端口") },
                     enabled = !relay.saving,
@@ -74,13 +86,16 @@ internal fun SettingsPage(model: BackupViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val savedKey = saved.hasRelayKey(relay.host, relay.portNumber)
+                if (invalidPort) FieldError("请输入 1 到 65535 之间的 TLS 端口。")
                 OutlinedTextField(
                     value = relay.accessKey,
+                    isError = invalidKey,
                     onValueChange = { model.editRelay(key = it) },
                     label = { Text("中继访问密钥") },
                     supportingText = {
                         Text(when {
+                            relay.accessKey.isNotEmpty() && !relay.keyValid -> "请输入 64 位十六进制密钥。"
+                            relay.accessKey.isNotEmpty() -> "保存后将使用新密钥。"
                             savedKey -> "此服务器已保存访问密钥。"
                             saved.relayKeySaved -> "已更改服务器或端口，请重新输入中继访问密钥。"
                             else -> "请输入 64 位十六进制密钥。"
@@ -92,11 +107,15 @@ internal fun SettingsPage(model: BackupViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val changed = !relay.saving &&
-                    (relay.host != saved.relayHost || relay.port != saved.relayPort.toString() || relay.accessKey.isNotEmpty())
-                BatchActions("保存公网中继", model::saveRelay, "放弃修改", model::discardRelay, changed, changed)
+                BatchActions("保存公网中继", model::saveRelay, "放弃修改", model::discardRelay,
+                    changed && !invalidHost && !invalidPort && !invalidKey, changed)
                 relay.message?.let { Text(it) }
             }
         }
     }
+}
+
+@Composable
+private fun FieldError(message: String) {
+    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 }

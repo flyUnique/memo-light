@@ -5,6 +5,7 @@ struct BackupDevicesView: View {
     let model: BackupModel
     let showsPairing: Bool
     let openLibrary: () -> Void
+    @State private var managedRequestID: UUID?
     @FocusState private var recoveryFocus: UUID?
     @AccessibilityFocusState private var recoveryAccessibilityFocus: UUID?
 
@@ -56,15 +57,23 @@ struct BackupDevicesView: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 8) { connectionActions(for: peer) }.fixedSize()
                 }
+                .frame(maxWidth: 740, alignment: .leading)
                 VStack(alignment: .leading, spacing: 8) {
                     deviceSummary(for: peer)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { connectionActions(for: peer) }
+                            .fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 8) { connectionActions(for: peer) }
                     }
                 }
             }
-            if peer.isConnected && (isTransferring(peer) || isWaiting(peer)) {
+            if model.isAwaitingReview(from: peer.id) {
+                if let requestID = model.pendingRequestID, managedRequestID == requestID {
+                    Text("若只想拒绝本批，请查看接收请求。断开后需重新配对。")
+                        .font(.callout).foregroundStyle(BackupPalette.muted)
+                    disconnectButton("取消等待并断开", peer: peer, requestID: requestID)
+                }
+            } else if peer.isConnected && (isTransferring(peer) || isWaiting(peer)) {
                 Text(peer.isWeb ? "断开后仍可在当前网页下载照片。继续传输需重新配对。" : "断开后已保存的照片会保留，继续时需重新配对。")
                     .font(.callout).foregroundStyle(BackupPalette.muted)
             }
@@ -177,15 +186,17 @@ struct BackupDevicesView: View {
     }
 
     @ViewBuilder private func connectionActions(for peer: BackupModel.Peer) -> some View {
-        if peer.isConnected {
-            let label = isWaiting(peer) ? "取消等待并断开" : (isTransferring(peer) ? "中止并断开" : "断开连接")
+        if model.isAwaitingReview(from: peer.id), let requestID = model.pendingRequestID {
+            let label = managedRequestID == requestID ? "收起操作" : "管理连接"
             Button(label) {
-                model.disconnectPeer(peer.id)
-                recoveryFocus = peer.id
-                recoveryAccessibilityFocus = peer.id
+                guard model.pendingRequestID == requestID else { return }
+                managedRequestID = managedRequestID == requestID ? nil : requestID
             }
             .buttonStyle(.bordered)
             .accessibilityLabel("\(label) · \(peer.label)")
+        } else if peer.isConnected {
+            let label = isWaiting(peer) ? "取消等待并断开" : (isTransferring(peer) ? "中止并断开" : "断开连接")
+            disconnectButton(label, peer: peer)
         } else {
             Group {
                 if !model.isReady && model.peers.count == 1 {
@@ -213,12 +224,24 @@ struct BackupDevicesView: View {
         peer.phase == .sending || model.isReceiving(from: peer.id)
     }
 
+    private func disconnectButton(_ label: String, peer: BackupModel.Peer, requestID: UUID? = nil) -> some View {
+        Button(label) {
+            if let requestID, requestID != model.pendingRequestID { return }
+            model.disconnectPeer(peer.id)
+            recoveryFocus = peer.id
+            recoveryAccessibilityFocus = peer.id
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("\(label) · \(peer.label)")
+    }
+
     private func isWaiting(_ peer: BackupModel.Peer) -> Bool {
         peer.phase == .queued || peer.phase == .awaitingAcceptance
-            || (model.incomingCount != nil && model.shownIncomingPeerID == peer.id)
     }
 
     private func status(for peer: BackupModel.Peer) -> String {
+        if model.isAwaitingReview(from: peer.id) { return "待确认接收" }
+        if model.isReceiving(from: peer.id) { return "正在接收照片" }
         let finished = peer.outgoingOutcome.map { "上次发送 · " + $0 } ?? "本批未完成"
         if !peer.isConnected {
             switch peer.phase {
