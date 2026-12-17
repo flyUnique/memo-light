@@ -278,7 +278,11 @@ test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeou
     const fingerprint = createHash('sha256').update(localSocket.getPeerCertificate().raw).digest('base64');
     const expected = createHash('sha256').update(new X509Certificate(cert).raw).digest('base64');
     assert.equal(fingerprint, expected);
-    const code = Invitation.local(invitation.id, invitation.token, expected, Math.floor(Date.now() / 1000) + 120);
+    const local = Invitation.local('123abc00-0000-8d01-8000-c0a81404cb20', invitation.token, expected,
+      Math.floor(Date.now() / 1000) + 120);
+    const code = Invitation.parse(local.encoded());
+    assert.equal(code.id, local.id);
+    assert.equal(code.token, invitation.token);
     const [client, host] = await pair([socketChannel(localSocket), socketChannel(remoteSocket)], code, fingerprint);
     const clientLibrary = library();
     const hostLibrary = library();

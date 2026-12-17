@@ -8,13 +8,21 @@
 
 | 能力 | HarmonyOS 5（最低 API 12） | HarmonyOS 6.0（API 20）及更新版本 |
 | --- | --- | --- |
-| 局域网 | 扫码、粘贴或 BLE 发现后加入。通过 mDNS 匹配本次服务，建立证书固定的 TLS 1.3 会话。 | 可创建和加入。创建端临时发布 mDNS，可选择用 BLE 广播附近局域网邀请。 |
+| 局域网 | 扫码或粘贴后可在同网段直连，或通过 mDNS 查找本次服务。BLE 发现的局域网邀请只用 mDNS。均校验 TLS 1.3 证书指纹。 | 可创建和加入。创建端临时发布 mDNS，可选择用 BLE 广播附近局域网邀请。 |
 | Tailscale | 加入 v2 邀请，按其中的 Tailnet IPv4 或 IPv6 地址直接连接。 | 可创建和加入。创建端监听保存的本机虚拟地址。完整的 `.ts.net` 名称先解析并核对为 Tailnet 地址。两端均需已有可互访的路由。 |
 | 公网中继 | 可创建和加入。创建端在「设置」保存服务器、TLS 端口和中继访问密钥。 | 沿用相同方式。 |
 | 蓝牙传输 | BLE 用于发现附近局域网邀请。 | 两端支持 LE L2CAP 时可创建和加入蓝牙邀请。 |
 | 扫码与 NFC | 支持扫码的手机和平板通过华为 Scan Kit 扫描二维码。所有设备都可粘贴完整配对码。具有 NFC 能力的设备可在应用前台读取标签进入附近发现，并向空白可写 NDEF 标签写入固定标记。 | 沿用相同入口。 |
 
 创建局域网和 Tailscale 邀请需要 API 20 的 TLS 服务端关闭接口，以便取消、过期或成功接入后释放临时监听。蓝牙传输检查 API 20 的 LE L2CAP 和 PSM 能力。系统或硬件不具备所选能力时，在当前配对卡提示可用方式。 [Network Kit API 变更](https://developer.huawei.com/consumer/en/doc/harmonyos-releases/js-apidiff-networkkit-6003/) · [蓝牙 Socket](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-bluetooth-socket/) · [Scan Kit 系统扫码](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/scan-scanbarcode-api/) · [NFC 前台读写](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/nfc-tag-access-guide/)
+
+### 配对与连接
+
+扫码和粘贴使用同一个加入流程。鸿蒙 1.0.0（4）起，两端均支持[带地址的局域网 v1 会话标识](architecture.md#接入渠道)时，加入端可跳过组播发现。创建端仍然发布 mDNS 服务。仅普通配对码可携带地址，创建和加入都要求默认网络是非 VPN 的 Wi-Fi 或以太网。目标须为同网段的其他私网 IPv4 主机，排除网络地址、广播地址和 32768 以下端口。地址只用于尝试连接，发送凭证前须核对证书指纹。地址不可达时回退到本次服务的 mDNS 查找，身份不符时立即结束。
+
+旧配对码、缺少网络信息或不满足直连条件时，加入端浏览 `_memolight._tcp`，同时准备按完整服务名解析。350 毫秒内未收到匹配通知时主动解析。第一次解析失败后等 500 毫秒重试，仍保留接收迟到广播的机会。只允许一个在途解析。连接总时限为 15 秒或邀请剩余时间中的较短者。API 22 及以上单独设置 TLS 建连超时，地址提示为 3.5 秒，其余为 10 秒。取消、过期和成功都停止浏览并清除计时器。
+
+附近发现限前台 15 秒，选中设备后停止扫描。读取 GATT 邀请并校验设备提示后，局域网邀请立即释放 GATT。蓝牙传输限定本次设备和 PSM，只能接入一次。打开 LE L2CAP 时保持 GATT 连接，数据通道关闭时一并释放。取消、读取失败或连接失败也会释放，迟到的套接字立即关闭。权限、蓝牙开关、能力不足和邀请失效分别提示，未知平台异常不直接展示。
 
 ## 窗口与输入
 
@@ -88,6 +96,7 @@ scripts/package-harmonyos.sh signed /path/to/signing-directory memolight-release
 
 ### 验证记录
 
+- 2026-12-17，针对 1.0.0（3）审核反馈构建 1.0.0（4）。DevEco Node 加载本机 TLS 扩展后 85 项通过，需运行对端的用例另用 Swift 和 Kotlin/JVM 各通过一次。两端原有解析器均能识别携带地址的 v1 会话标识。模拟网络及蓝牙事件覆盖组播缺失、迟到发现、错误指纹、地址回退、重复接入、权限错误和取消后回调。API 12 公开 SDK 检查排除 Scan Kit，完整 SDK 构建包含扫码。发布 APP 和 HAP 通过签名与 Profile 核对，检查两个 ABI、许可及指南。尚未在 Mate 80 Pro 上复测，也未完成鸿蒙双机联调。
 - 2026-12-16，使用 DevEco Studio 完整 SDK 分别构建开发包与正式包，核对两个包名和调试标记。正式版 1.0.0（3）的 APP 及独立 HAP 均通过 SDK 验签。比对证书链、发布 Profile、设备类型、ARM64 与 x86_64 原生库、OpenSSL 许可和离线指南。开发包被正式签名流程拒绝，修改后的 HAP 副本未通过验签。Node 加载本机 OpenSSL 3.5.10 扩展后通过 75 项，单独运行的 Swift 及 Kotlin/JVM 互通均通过。未连接鸿蒙真机，未提交应用市场。
 - 2026-12-12，DevEco Node 运行协议、存储和工作台测试，加载本机 N-API 库。共享设备动作表覆盖空闲、传输中、接收待确认、正在配对和满额。验证同一 URI 的同长度替换、重新配对后重试、明确重新选择和迟到的确认。公开 API 12 SDK 的类型检查排除 Scan Kit。使用 DevEco Studio 完整 SDK 生成未签名调试 HAP，核对两个原生库架构、ArkTS 字节码和离线指南。
 - 在本机真实 TLS 回环中，Node 鸿蒙协议客户端分别与 Swift 和 Kotlin/JVM 主机完成拒绝、双向收发、重发去重。另用独立测试程序发送四张内容不同、每张 54,825 字节的 JPEG。鸿蒙接收时暂扣回执，收到第四份正文后再发出首份回执。两条链路均通过双向字节核对及四张重发去重。

@@ -1,16 +1,28 @@
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { mdns, socket } from '@kit.NetworkKit';
 import type { VerifiedPeer } from '../protocol/Pairing';
 import { BufferedByteChannel } from './BufferedByteChannel';
+import { hasLanEndpoint, localDestination } from './LanEndpoint';
 
 const SERVICE_TYPE = '_memolight._tcp';
 const SERVICE_NAME = /^Memolight-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CERTIFICATE_PIN = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 const JOIN_TIMEOUT_MS = 15_000;
-const TLS_SOCKET_TIMEOUT_SECONDS = 10;
+const LEGACY_TLS_TIMEOUT_SECONDS = 10;
+const LOOKUP_FAILED = '未找到发出邀请的设备。请让对方保持在配对页，检查 Wi-Fi 是否允许设备互访后重试。';
+
+interface ConnectionDeadline {
+  timeout?: number;
+}
+
+function matches(service: mdns.LocalServiceInfo, name: string): boolean {
+  const type = service.serviceType.toLowerCase().replace(/(?:\.local)?\.?$/, '');
+  return service.serviceName.toLowerCase() === name.toLowerCase() && type === SERVICE_TYPE;
+}
 
 export class JoinError extends Error {}
 
@@ -65,10 +77,26 @@ export class LanTransport {
   }
 
   /** Finds the exact invitation service and hands off the socket only after checking its leaf pin. */
-  async join(serviceName: string, expectedFingerprint: string, expiresAt: number): Promise<VerifiedPeer> {
+  async join(serviceName: string, expectedFingerprint: string, expiresAt: number,
+    fromCode: boolean = true): Promise<VerifiedPeer> {
     if (!SERVICE_NAME.test(serviceName)) throw new JoinError('配对码无效，请重新获取配对码。');
     return await this.joinUsing(expectedFingerprint, expiresAt, false, async (attempt: JoinAttempt) => {
+      const uuid = serviceName.slice('Memolight-'.length);
+      if (fromCode && hasLanEndpoint(uuid)) {
+        const local = await localDestination(uuid);
+        attempt.check();
+        if (local) {
+          try {
+            return await this.connect(local, expectedFingerprint, attempt, 3500);
+          } catch (error) {
+            // A stale address can be rediscovered. A failed identity check is terminal.
+            if (error instanceof JoinError) throw error;
+            attempt.check();
+          }
+        }
+      }
       const address = await this.discover(serviceName, attempt);
+      attempt.check();
       return await this.connect(address, expectedFingerprint, attempt);
     });
   }
@@ -91,7 +119,7 @@ export class LanTransport {
     if (!Number.isFinite(remaining) || remaining <= 0) throw new JoinError('配对码已失效，请重新获取配对码。');
     const attempt = new JoinAttempt(Math.min(remaining, JOIN_TIMEOUT_MS), tailscale
       ? '连接设备超时，请检查两台设备能否通过 Tailscale 互访。'
-      : '查找或连接设备超时，请检查局域网后重试。');
+      : '连接超时。请让对方保持在配对页，确认 Wi-Fi 允许设备互访后重试。');
     this.pending = attempt;
     try {
       const peer = await Promise.race([run(attempt), attempt.failure]);
@@ -101,7 +129,7 @@ export class LanTransport {
     } catch (error) {
       if (error instanceof JoinError) throw error;
       throw new JoinError(tailscale ? '无法通过 Tailscale 连接设备，请检查两端网络和访问权限。'
-        : '无法连接设备，请确认两台设备在同一局域网。');
+        : '无法与对方建立安全连接。请检查 Wi-Fi 是否允许设备互访，或改用蓝牙配对。');
     } finally {
       attempt.finish();
       if (this.pending === attempt) this.pending = undefined;
@@ -115,30 +143,62 @@ export class LanTransport {
   }
 
   private async discover(serviceName: string, attempt: JoinAttempt): Promise<socket.NetAddress> {
-    const discovery = mdns.createDiscoveryService(this.context, SERVICE_TYPE);
+    // Browsing can miss a service that was already advertised. Resolve the exact
+    // name in the code independently, with at most one native lookup in flight.
+    const target: mdns.LocalServiceInfo = { serviceName, serviceType: SERVICE_TYPE };
+    let discovery: mdns.DiscoveryService | undefined;
+    let timer: number | undefined;
+    let active = true;
     let resolving = false;
+    let waitingForAnnouncement = true;
+    let requests = 0;
     try {
       const found = new Promise<socket.NetAddress>((resolve, reject) => {
-        discovery.on('discoveryStart', (event: mdns.DiscoveryEventInfo) => {
-          if (event.errorCode !== undefined) reject(new JoinError('无法查找局域网设备，请重试。'));
-        });
-        discovery.on('serviceFound', (service: mdns.LocalServiceInfo) => {
-          if (resolving || service.serviceName !== serviceName || service.serviceType !== SERVICE_TYPE) return;
+        const lookup = (): void => {
+          if (!active || resolving) return;
           resolving = true;
-          this.resolve(serviceName, service).then(resolve, reject);
-        });
-        discovery.startSearchingMDNS();
+          if (timer !== undefined) clearTimeout(timer);
+          requests++;
+          const speculative = waitingForAnnouncement;
+          this.resolve(serviceName, target).then(resolve, () => {
+            if (!active) return;
+            resolving = false;
+            if (requests < 2) {
+              timer = setTimeout(lookup, 500);
+            } else if (!waitingForAnnouncement) {
+              // A match may arrive while the last speculative lookup is in flight.
+              if (speculative) lookup();
+              else reject(new JoinError(LOOKUP_FAILED));
+            }
+          });
+        };
+        const finishBrowsing = (): void => {
+          if (!waitingForAnnouncement) return;
+          waitingForAnnouncement = false;
+          lookup();
+        };
+        try {
+          const browser = mdns.createDiscoveryService(this.context, SERVICE_TYPE);
+          discovery = browser;
+          browser.on('discoveryStart', (event: mdns.DiscoveryEventInfo) => {
+            if (event.errorCode !== undefined) finishBrowsing();
+          });
+          browser.on('serviceFound', (service: mdns.LocalServiceInfo) => {
+            if (matches(service, serviceName)) finishBrowsing();
+          });
+          timer = setTimeout(lookup, 350);
+          browser.startSearchingMDNS();
+        } catch (_) {
+          finishBrowsing();
+        }
       });
       return await Promise.race([found, attempt.failure]);
     } finally {
-      try {
-        discovery.off('discoveryStart');
-        discovery.off('serviceFound');
-      } catch (_) {
-        // A failed registration may leave no listener to remove.
-      } finally {
-        try { discovery.stopSearchingMDNS(); } catch (_) { /* Discovery already ended. */ }
-      }
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+      try { discovery?.off('discoveryStart'); } catch (_) { /* Not registered. */ }
+      try { discovery?.off('serviceFound'); } catch (_) { /* Not registered. */ }
+      try { discovery?.stopSearchingMDNS(); } catch (_) { /* Already stopped. */ }
     }
   }
 
@@ -146,7 +206,7 @@ export class LanTransport {
     const resolved = await mdns.resolveLocalService(this.context, service);
     const host = resolved.host;
     const port = resolved.port ?? host?.port;
-    if (resolved.serviceName !== serviceName || resolved.serviceType !== SERVICE_TYPE || !host?.address ||
+    if (!matches(resolved, serviceName) || !host?.address ||
       port === undefined || !Number.isInteger(port) || port < 1 || port > 65535) {
       throw new JoinError('未找到此配对码对应的局域网地址。');
     }
@@ -154,7 +214,8 @@ export class LanTransport {
     return { address: host.address, family, port };
   }
 
-  private async connect(address: socket.NetAddress, expectedFingerprint: string, attempt: JoinAttempt): Promise<VerifiedPeer> {
+  private async connect(address: socket.NetAddress, expectedFingerprint: string, attempt: JoinAttempt,
+    timeoutMs: number = 10_000): Promise<VerifiedPeer> {
     attempt.check();
     const tls: socket.TLSSocket = socket.constructTLSSocketInstance();
     let handshaking = true;
@@ -179,8 +240,10 @@ export class LanTransport {
       const family: number = address.family ?? 1;
       await tls.bind({ address: family === 2 ? '::' : '0.0.0.0', family, port: 0 });
       attempt.check();
-      // The API 12 native TLS socket applies this option directly to the socket timeval.
-      await tls.setExtraOptions({ socketTimeout: TLS_SOCKET_TIMEOUT_SECONDS });
+      // API 22 added a connect-only deadline in milliseconds. Avoid applying
+      // the API 12 timeval (seconds) to modern sockets or to subsequent reads.
+      const timedConnect = deviceInfo.sdkApiVersion >= 22;
+      if (!timedConnect) await tls.setExtraOptions({ socketTimeout: LEGACY_TLS_TIMEOUT_SECONDS });
       attempt.check();
       tls.on('message', (message: socket.SocketMessageInfo) => channel.push(message.message));
       tls.on('close', () => channel.end());
@@ -192,6 +255,7 @@ export class LanTransport {
         // These sockets use the invitation leaf pin as their only trust anchor.
         skipRemoteValidation: true,
       };
+      if (timedConnect) (options as Object as ConnectionDeadline).timeout = timeoutMs;
       await tls.connect(options);
       attempt.check();
       const leaf: socket.X509CertRawData = await tls.getRemoteCertificate();
@@ -203,7 +267,7 @@ export class LanTransport {
       const fingerprint = new util.Base64Helper().encodeToStringSync((await digest.digest()).data);
       attempt.check();
       if (fingerprint !== expectedFingerprint) throw new JoinError('无法确认对方设备身份，请重新获取配对码。');
-      await tls.setExtraOptions({ socketTimeout: 0 });
+      if (!timedConnect) await tls.setExtraOptions({ socketTimeout: 0 });
       attempt.check();
       if (!channel.isOpen) throw new JoinError('连接已结束，请重新配对。');
       const peer: VerifiedPeer = { channel, fingerprint };

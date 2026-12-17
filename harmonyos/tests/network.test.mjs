@@ -7,6 +7,7 @@ import { BufferedByteChannel } from '../entry/src/main/ets/network/BufferedByteC
 
 const fixtureKey = Symbol.for('memolight.test.network');
 const nativeModules = new Map([
+  ['@kit.BasicServicesKit', "export const deviceInfo = { get sdkApiVersion() { return globalThis[Symbol.for('memolight.test.network')].api ?? 12; } };"],
   ['@kit.AbilityKit', 'export const common = {};'],
   ['@kit.ArkTS', `export const util = { Base64Helper: class { encodeToStringSync(data) {
     return Buffer.from(data).toString('base64');
@@ -18,6 +19,12 @@ const nativeModules = new Map([
       return { async update(blob) { hash.update(blob.data); }, async digest() { return { data: hash.digest() }; } };
     } };`],
   ['@kit.NetworkKit', `const fixture = () => globalThis[Symbol.for('memolight.test.network')];
+    export const connection = {
+      NetBearType: { BEARER_WIFI: 1, BEARER_ETHERNET: 3, BEARER_VPN: 4 },
+      getDefaultNet: async () => ({}),
+      getNetCapabilities: async () => ({bearerTypes: fixture().bearers ?? [1]}),
+      getConnectionProperties: async () => ({linkAddresses:[{address:{address:fixture().localIp},prefixLength:24}]})
+    };
     export const mdns = {
       createDiscoveryService: (...args) => fixture().discover(...args),
       resolveLocalService: (...args) => fixture().resolve(...args),
@@ -32,17 +39,19 @@ registerHooks({
   resolve(specifier, context, next) {
     const source = nativeModules.get(specifier);
     if (source) return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+    if (specifier === './LanEndpoint') return next(specifier + '.ets', context);
     if (specifier === './BufferedByteChannel') return next(`${specifier}.ts`, context);
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (!url.endsWith('/LanTransport.ets')) return next(url, context);
+    if (!url.endsWith('/LanTransport.ets') && !url.endsWith('/LanEndpoint.ets')) return next(url, context);
     const source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'));
     return { source, format: 'module', shortCircuit: true };
   },
 });
 
 const { LanTransport } = await import('../entry/src/main/ets/network/LanTransport.ets');
+const { lanServiceId, localDestination } = await import('../entry/src/main/ets/network/LanEndpoint.ets');
 const expectedName = 'Memolight-00000000-0000-4000-8000-000000000001';
 const otherName = 'Memolight-00000000-0000-4000-8000-000000000002';
 const serviceType = '_memolight._tcp';
@@ -247,4 +256,143 @@ test('a Tailscale destination with the wrong leaf pin closes without application
   assert.equal(observed.closes, 1);
   assert.deepEqual(observed.writes, []);
   assert.equal(observed.starts, 0);
+});
+
+test('a legacy QR or pasted code resolves by its exact DNS name even when browsing returns nothing', async () => {
+  const { observed } = mockNetwork();
+  const transport = new LanTransport({});
+  try {
+    const peer = await Promise.race([transport.join(expectedName, correctPin, expiresSoon()),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('stuck waiting for serviceFound')), 1300).unref())]);
+    assert.equal(observed.resolutions.length, 1);
+    assert.equal(observed.resolutions[0].serviceName, expectedName);
+    assert.equal(observed.stops, 1);
+    peer.channel.close();
+  } finally { transport.close(); }
+});
+
+test('a discovery arriving after both early lookups can still resolve the exact invitation', async () => {
+  const { facade, observed, found } = mockNetwork();
+  const resolve = facade.resolve;
+  let lookups = 0;
+  facade.resolve = async (...args) => {
+    if (++lookups === 2) setImmediate(() => found(expectedName));
+    if (lookups <= 2) throw new Error('not yet advertised');
+    return resolve(...args);
+  };
+  const transport = new LanTransport({});
+  const task = transport.join(expectedName, correctPin, expiresSoon());
+  try {
+    const peer = await task;
+    assert.equal(lookups, 3);
+    assert.equal(observed.stops, 1);
+    peer.channel.close();
+  } finally {
+    transport.close();
+  }
+});
+
+test('a transient resolve failure can recover without changing the invitation or accepting another service', async () => {
+  const { facade, observed, found } = mockNetwork();
+  const resolve = facade.resolve;
+  let calls = 0;
+  facade.resolve = async (...args) => {
+    if (++calls === 1) throw Object.assign(new Error('timeout'), {code: 2204006});
+    return resolve(...args);
+  };
+  const transport = new LanTransport({});
+  const joining = transport.join(expectedName, correctPin, expiresSoon());
+  found(expectedName);
+  found(otherName);
+  const peer = await joining;
+  assert.equal(calls, 2);
+  assert.equal(observed.sockets, 1);
+  assert.equal(observed.stops, 1);
+  peer.channel.close();
+});
+
+test('a matching fully qualified DNS-SD service is usable while wrong names remain excluded', async () => {
+  const { found, observed } = mockNetwork();
+  const transport = new LanTransport({});
+  const task = transport.join(expectedName, correctPin, expiresSoon());
+  found(otherName, '_memolight._tcp.local.');
+  found(expectedName.toLowerCase(), '_memolight._tcp.local.');
+  await new Promise(resolve => setImmediate(resolve));
+  const count = observed.sockets;
+  transport.close();
+  const peer = await task.catch(() => null);
+  peer?.channel.close();
+  assert.equal(count, 1);
+  assert.equal(observed.resolutions[0].serviceName.toLowerCase(), expectedName.toLowerCase());
+});
+
+test('an invitation with a validated local endpoint works without multicast and fails closed on a wrong pin', async () => {
+  const { observed, facade } = mockNetwork();
+  facade.localIp = '192.168.20.4';
+  const id = await lanServiceId(expectedName.slice(10), 52000);
+  facade.localIp = '192.168.20.7';
+  facade.api = 26;
+  assert.match(id, /^00000000-0000-8[0-9a-f]{3}-8000-[a-f0-9]{12}$/);
+  const transport = new LanTransport({});
+  facade.discover = () => { throw new Error('multicast blocked'); };
+  const peer = await transport.join('Memolight-' + id, correctPin, expiresSoon());
+  assert.equal(observed.connects[0].timeout, 3500);
+  assert.deepEqual(observed.connects[0].address, { address: '192.168.20.4', port: 52000, family: 1 });
+  peer.channel.close();
+  await assert.rejects(transport.join('Memolight-' + id,
+    createHash('sha256').update('wrong pin').digest('base64'), expiresSoon()), /无法确认对方设备身份/);
+  assert.equal(observed.writes.length, 0);
+  assert.equal(observed.resolutions.length, 0);
+  assert.equal(observed.closes, 2);
+});
+
+test('LAN endpoint hints never target self, nonlocal interfaces, public addresses or reserved ports', async () => {
+  const { facade } = mockNetwork();
+  const uuid = expectedName.slice(10);
+  facade.localIp = '192.168.20.4';
+  const id = await lanServiceId(uuid, 52000);
+  assert.equal(id, '00000000-0000-8d01-8000-c0a81404cb20');
+  assert.equal(await localDestination(id), undefined);
+  assert.equal(await lanServiceId(uuid, 443), uuid);
+  facade.localIp = '192.168.21.4';
+  assert.equal(await localDestination(id), undefined);
+  facade.localIp = '192.168.20.5';
+  for (const tail of ['c0a81400cb20', 'c0a814ffcb20', 'c0a8140401bb', 'c0a81404cb20xx', '08080808cb20']) {
+    assert.equal(await localDestination(id.slice(0, 24) + tail), undefined, tail);
+  }
+  for (const bearers of [[0], [4, 1]]) {
+    facade.bearers = bearers;
+    assert.equal(await localDestination(id), undefined);
+    assert.equal(await lanServiceId(uuid, 52000), uuid);
+  }
+  facade.bearers = [3];
+  facade.localIp = '203.0.113.3';
+  assert.equal(await lanServiceId(uuid, 52000), uuid);
+});
+
+test('a stale address falls back to the same service and a public BLE offer always uses discovery', async () => {
+  for (const fromCode of [true, false]) {
+    const { facade, observed, found } = mockNetwork();
+    facade.localIp = '192.168.20.8';
+    const name = 'Memolight-' + await lanServiceId(expectedName.slice(10), 52000);
+    facade.localIp = '192.168.20.7';
+    const construct = facade.construct;
+    facade.construct = () => {
+      const tls = construct();
+      const connect = tls.connect;
+      tls.connect = async options => {
+        await connect(options);
+        if (options.address.port === 52000) throw new Error('stale address');
+      };
+      return tls;
+    };
+    const joining = new LanTransport({}).join(name, correctPin, expiresSoon(), fromCode);
+    await new Promise(resolve => setImmediate(resolve));
+    found(name);
+    const peer = await joining;
+    assert.deepEqual(observed.connects.map(c => c.address.port), fromCode ? [52000, 6321] : [6321]);
+    assert.deepEqual(observed.resolutions.map(r => r.serviceName), [name]);
+    peer.channel.close();
+    assert.equal(observed.closes, observed.sockets);
+  }
 });

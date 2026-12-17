@@ -6,8 +6,9 @@ import type { HostIdentity } from '../network/HostIdentity';
 import { loadHostIdentity, randomBytes } from '../network/HostIdentity';
 import { acceptLink } from '../network/LinkTransport';
 import { registerRelay } from '../network/RelayTransport';
+import { lanServiceId } from '../network/LanEndpoint';
 import { publishLanInvitation, startTlsHost } from '../network/TlsHost';
-import { NearbyPublication, startBluetoothOffer, startLanOffer } from '../nearby/NearbyBluetooth';
+import { NearbyError, NearbyPublication, startBluetoothOffer, startLanOffer } from '../nearby/NearbyBluetooth';
 import { Invitation, tailnetAddress } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
 import { HostInvitation, PairingConnection } from '../protocol/Pairing';
@@ -72,7 +73,7 @@ export class ChannelHost {
     const identity = await loadHostIdentity(this.context);
     this.check();
     const expires = Math.floor(Date.now() / 1000) + 120;
-    const uuid = util.generateRandomUUID(false).toLowerCase();
+    let uuid = util.generateRandomUUID(false).toLowerCase();
     const token = new util.Base64Helper().encodeToStringSync(await randomBytes(32));
     let port = 0;
     const address = route === 'tailscale' ? await this.resolveTailnet(settings.tailnet) : '0.0.0.0';
@@ -82,6 +83,11 @@ export class ChannelHost {
         (channel: ByteChannel) => { this.consider(channel).catch(() => channel.close()); });
       this.keep(() => listener.close());
       port = listener.port;
+    }
+    // Nearby offers are public over BLE and must not expose the LAN address.
+    if (route === 'lan' && !nearby) {
+      uuid = await lanServiceId(uuid, port);
+      this.check();
     }
     const details = new HostedDetails();
     details.expiresAt = expires;
@@ -110,7 +116,7 @@ export class ChannelHost {
         this.gate.allowNearby(offer, sha256, false);
         details.label = '设备 ' + offer.displayId + ' · 局域网';
         const publication = await startLanOffer(offer.encoded(),
-          (_error: Error) => this.fail('附近配对已停止，请检查蓝牙后重试。'));
+          (error: NearbyError) => this.fail(error.message));
         this.keepPublication(publication);
       }
     } else if (route === 'relay') {
@@ -134,7 +140,7 @@ export class ChannelHost {
         return offer.encoded();
       }, (channel: ByteChannel) => {
         this.attach(channel, identity, expires, false).catch(() => {});
-      }, (_error: Error) => this.fail('蓝牙配对已停止，请检查蓝牙后重试。'), () => this.stopped);
+      }, (error: NearbyError) => this.fail(error.message), () => this.stopped);
       this.keepPublication(publication);
     }
     this.check();

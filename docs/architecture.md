@@ -75,11 +75,13 @@ Compose 按应用可用宽度调整导航与图库列数。备份任务卡依序
 
 Windows 和 Ubuntu 共用 `desktop/` 中的 Compose Desktop 工作台、配对编排、存储接口和离线指南，与 Android 共用 `android/protocol/` 中的 Kotlin/JVM 线上协议、共享快照和并发预算。密钥保护、系统目录选择和附近蓝牙各自接入平台。PC/SC 读写、设备 TLS 和照片内容查重流程共用。 [Windows 客户端架构](windows-client.md) · [Ubuntu 客户端架构](ubuntu-client.md)
 
+鸿蒙 1.0.0（4）起，普通局域网配对码可在 v1 的会话标识中携带同网段连接地址。标识采用 UUIDv8，格式为 `xxxxxxxx-xxxx-8d01-yxxx-iiiiiiiipppp`。其中 `x` 是随机十六进制位，`y` 保留 UUID 变体位，末尾依次为网络字节序的私网 IPv4 和临时端口。旧客户端仍将整个标识作为服务名的一部分，通过 mDNS 查找。该标识公开可见，独立生成的单次凭证和证书指纹仍须校验。附近邀请不生成或使用这种地址提示。详见[鸿蒙端的配对与连接](harmonyos-client.md#配对与连接)。
+
 ### 接入渠道
 
 | 渠道 | 定位与建连 | 所需条件 |
 | --- | --- | --- |
-| 局域网 | 创建端发布临时 Bonjour／NSD／mDNS 服务 `_memolight._tcp`，加入端根据会话标识连接 | 同一局域网内可发现服务。Apple 设备可在附近使用点对点 Wi-Fi，Android 可开启本地热点 |
+| 局域网 | 创建端发布临时 Bonjour／NSD／mDNS 服务 `_memolight._tcp`，加入端根据会话标识连接 | 两端网络需允许设备互访。鸿蒙新配对码支持同网段直连，Apple 设备可在附近使用点对点 Wi-Fi，Android 可开启本地热点 |
 | Tailscale | 创建端验证 Tailscale 地址，监听端口随地址写入邀请。iOS 支持 VPN 用户态转发到应用回环监听 | 双端 Tailscale 可互访，访问策略允许加入端连接本次 TCP 端口 |
 | 公网中继 | 双端各通过验证服务证书的 TLS 连接访问同一中继。中继转发设备间的 TLS 1.3 密文，原有指纹校验和配对协议在隧道中运行 | 已部署中继、创建端持有中继访问密钥、两端均在线 |
 | 蓝牙 | 创建端发布 BLE 服务及动态 LE L2CAP PSM，设备 TLS 会话在 L2CAP 字节流中传输 | 两台设备在蓝牙范围内，系统和硬件支持 BLE 发现及 LE L2CAP 连接 |

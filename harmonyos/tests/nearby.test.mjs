@@ -38,7 +38,7 @@ test('detects the fixed NDEF text marker and classifies data-bearing tags as occ
 const { registerHooks, stripTypeScriptTypes } = await import('node:module');
 const { readFileSync } = await import('node:fs');
 const fixtureKey = Symbol.for('memolight.test.nearby');
-const platform = { access: {}, ble: {}, constant: {}, socket: {}, nfcController: {}, tag: {} };
+const platform = { access: {}, ble: { ScanDuty: {SCAN_MODE_LOW_LATENCY: 2} }, constant: {}, socket: {}, nfcController: {}, tag: {} };
 globalThis[fixtureKey] = platform;
 const nativeSource = `export const { access, ble, constant, socket, nfcController, tag } =
   globalThis[Symbol.for('memolight.test.nearby')];`;
@@ -201,7 +201,7 @@ test('NFC writes only an empty NDEF tag and cancellation ignores a pending read 
   assert.deepEqual(sessions.map(session => session.resets), [1, 1, 1]);
 });
 
-test('nearby discovery stops its scan before GATT, requires the same hint, and closes the read connection', async () => {
+function discoverOffer() {
   const callbacks = new Map();
   const devices = [];
   let scan;
@@ -209,11 +209,19 @@ test('nearby discovery stops its scan before GATT, requires the same hint, and c
   let stopped = 0;
   let disconnected = 0;
   let closed = 0;
+  const clients = [];
+  Object.assign(platform.access, { BluetoothState: { STATE_ON: 2 }, getState: () => 2, on() {}, off() {} });
+  Object.assign(platform.socket, {
+    SppType: { SPP_L2CAP_BLE: 2 }, getL2capPsm: () => 129,
+    sppReadAsync: () => new Promise(() => {}), async sppWriteAsync() {},
+    sppCloseClientSocket(id) { clients.push(id); },
+  });
   platform.constant.ProfileConnectionState = { STATE_CONNECTED: 2, STATE_DISCONNECTED: 0 };
   Object.assign(platform.ble, {
     on(type, callback) { assert.equal(type, 'BLEDeviceFind'); scan = callback; },
     off() {},
-    startBLEScan(filters) {
+    startBLEScan(filters, options) {
+      assert.equal(options.dutyMode, 2);
       assert.equal(filters[0].serviceUuid, '7ab491df-a2d9-46ed-8ba5-0b6929c57064');
     },
     stopBLEScan() { stopped++; },
@@ -229,7 +237,10 @@ test('nearby discovery stops its scan before GATT, requires the same hint, and c
             characteristics: [{ characteristicUuid: '7ab491df-a2d9-46ed-8ba5-0b6929c57065' }],
           }];
         },
-        async readCharacteristicValue() { return { characteristicValue: result }; },
+        async readCharacteristicValue() {
+          if (result instanceof Error) throw result;
+          return { characteristicValue: result };
+        },
         disconnect() { disconnected++; },
         close() { closed++; },
       };
@@ -238,14 +249,51 @@ test('nearby discovery stops its scan before GATT, requires the same hint, and c
   const session = bluetooth.discover(device => devices.push(device), assert.fail);
   scan([{ connectable: true, deviceId: 'target', deviceName: 'ML123ABCB', data: new ArrayBuffer(0) }]);
   assert.deepEqual(devices, [{ id: 'target', hint: 'ML123ABCB' }]);
-  assert.equal(Buffer.from(await session.readOffer(devices[0])).toString(), offer);
-  assert.equal(stopped, 1);
-  assert.equal(disconnected, 1);
-  assert.equal(closed, 1);
+  return { session, device: devices[0], clients, setResult: value => { result = value; },
+    counts: () => [stopped, disconnected, closed] };
+}
 
-  result = bytes(offer.replace('123abc00', '123abd00'));
-  await assert.rejects(() => session.readOffer(devices[0]), /已失效或无法读取/);
-  assert.equal(disconnected, 2);
-  assert.equal(closed, 2);
+test('nearby discovery holds GATT until the verified LE channel closes', async () => {
+  const { session, device, counts, clients } = discoverOffer();
+  assert.equal(Buffer.from(await session.readOffer(device)).toString(), offer);
+  assert.deepEqual(counts(), [1, 0, 0]);
+  await assert.rejects(session.connectBluetooth(device, 130), /重新查找/);
+  platform.socket.sppConnect = (device, options, callback) => {
+    assert.equal(device, 'target');
+    assert.deepEqual(counts(), [1, 0, 0]);
+    assert.equal(options.psm, 129);
+    callback(undefined, 18);
+  };
+  const channel = await session.connectBluetooth(device, 129);
   session.close();
+  assert.deepEqual(counts(), [1, 0, 0]);
+  channel.close();
+  channel.close();
+  assert.deepEqual(counts(), [1, 1, 1]);
+  assert.deepEqual(clients, [18]);
+});
+
+test('a cancelled LE open closes late sockets without handing off GATT twice', async () => {
+  const { session, device, counts, clients } = discoverOffer();
+  await session.readOffer(device);
+  const pending = [];
+  platform.socket.sppConnect = (_, options, callback) => { pending.push(callback); };
+  const opening = session.connectBluetooth(device, 129);
+  const second = session.connectBluetooth(device, 129);
+  session.close();
+  pending.forEach(callback => callback(undefined, 24));
+  await Promise.all([assert.rejects(second, /重新查找/), assert.rejects(opening, /已取消/)]);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  assert.deepEqual(clients, [24]);
+});
+
+test('GATT read errors release the device and distinguish missing permission from stale offers', async () => {
+  const { session, device, counts, setResult } = discoverOffer();
+  setResult(bytes(offer.replace('123abc00', '123abd00')));
+  await assert.rejects(session.readOffer(device), /已失效或无法读取/);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  setResult(Object.assign(new Error('native details'), { code: 201 }));
+  await assert.rejects(session.readOffer(device), /请在系统设置中允许/);
+  session.close();
+  assert.deepEqual(counts(), [1, 2, 2]);
 });

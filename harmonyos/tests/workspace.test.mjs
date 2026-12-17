@@ -9,16 +9,16 @@ const stubs = new Map([
   ['@kit.ArkTS', 'export const util = {};'],
   ['@kit.BasicServicesKit', 'export const deviceInfo = { sdkApiVersion: 20 }, systemDateTime = { getUptime: Date.now, TimeType: { STARTUP: 0 } };'],
   ['../network/HostIdentity', 'export const randomBytes = undefined;'],
-  ['../network/LanTransport', 'export const JoinError = Error, LanTransport = undefined;'],
+  ['../network/LanTransport', 'export class JoinError extends Error {} export const LanTransport = undefined;'],
   ['../network/LinkTransport', 'export const joinLink = undefined;'],
   ['../network/RelayTransport', 'export const openRelayJoin = undefined;'],
   ['../network/TlsHost', 'export const canHostTls = () => true;'],
   ['../nearby/NearbyBluetooth', `export const bluetoothTransportAvailable = () => true, nearbyBluetoothAvailable = () => true;
-    export const NearbyDiscovery = undefined, NearbyDevice = undefined, connectBluetooth = undefined, discover = undefined;`],
+    export const NearbyDiscovery = undefined, NearbyDevice = undefined, NearbyError = class extends Error {}, discover = undefined;`],
   ['../storage/PhotoStorage', `export class HarmonyPhotoLibrary { async list() { return []; } }
     export const LibraryPhoto = undefined, selectPhotos = async context => context.selection.slice();`],
   ['./ChannelSettings', 'export class SettingsStore {} export const ChannelSettings = undefined;'],
-  ['./ChannelHost', `export const ChannelError = Error, ChannelHost = undefined, HostedDetails = undefined,
+  ['./ChannelHost', `export class ChannelError extends Error {} export const ChannelHost = undefined, HostedDetails = undefined,
     HostRoute = undefined, routeName = undefined, sha256 = undefined;`],
 ]);
 const hooks = registerHooks({
@@ -35,6 +35,7 @@ const hooks = registerHooks({
   },
 });
 const { BackupWorkspace, RecipientView } = await import('../entry/src/main/ets/backup/BackupWorkspace.ets');
+const { NearbyError } = await import('../nearby/NearbyBluetooth');
 const { PhotoSelection } = await import('../entry/src/main/ets/backup/BatchSnapshots.ts');
 const { BatchProgress, SendResult } = await import('../entry/src/main/ets/protocol/Session.ts');
 hooks.deregister();
@@ -58,6 +59,15 @@ function fixture() {
   };
   return { workspace, add, choose, state: () => state };
 }
+
+test('the workspace shows specific Bluetooth guidance and never exposes a native error as a permission problem', () => {
+  const { workspace } = fixture();
+  const message = '请打开蓝牙后重试。';
+  assert.equal(workspace.pairingMessage(new NearbyError(message), '蓝牙'), message);
+  const notice = workspace.pairingMessage(new Error('internal service exception'), '蓝牙');
+  assert.match(notice, /重新查找/);
+  assert.doesNotMatch(notice, /权限|internal/);
+});
 
 test('the add and reconnect controls and execution use the cross-platform action matrix', () => {
   const table = readFileSync(new URL('../../Tests/Fixtures/device-actions.csv', import.meta.url), 'utf8');

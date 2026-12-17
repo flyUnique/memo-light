@@ -6,7 +6,7 @@ import { JoinError, LanTransport } from '../network/LanTransport';
 import { joinLink } from '../network/LinkTransport';
 import { openRelayJoin } from '../network/RelayTransport';
 import { canHostTls } from '../network/TlsHost';
-import { NearbyDiscovery, NearbyDevice, bluetoothTransportAvailable, connectBluetooth, discover,
+import { NearbyDiscovery, NearbyDevice, bluetoothTransportAvailable, NearbyError, discover,
   nearbyBluetoothAvailable } from '../nearby/NearbyBluetooth';
 import { Invitation } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
@@ -355,7 +355,7 @@ export class BackupWorkspace {
         this.hosting = undefined;
         this.hostedRoute = undefined;
         host.close();
-        this.view.notice = error instanceof ChannelError ? error.message : '无法创建邀请，请检查当前渠道后重试。';
+        this.view.notice = (error instanceof ChannelError || error instanceof NearbyError) ? error.message : '无法创建邀请，请检查当前渠道后重试。';
       }
     } finally {
       if (this.generation === attempt) {
@@ -384,8 +384,10 @@ export class BackupWorkspace {
         }
         this.view.nearby = this.view.nearby.slice();
         this.publish();
-      }, (_error: Error) => {
-        if (this.generation === attempt) this.showNotice('附近发现已停止，请确认蓝牙已开启后重试。');
+      }, (error: NearbyError) => {
+        if (this.generation !== attempt) return;
+        this.stopNearby();
+        this.showNotice(error.message);
       });
       this.scanTimer = setTimeout(() => {
         if (this.generation !== attempt) return;
@@ -397,7 +399,7 @@ export class BackupWorkspace {
     } catch (error) {
       if (this.generation === attempt) {
         this.view.finding = false;
-        this.showNotice(error instanceof ChannelError ? error.message : '无法查找附近设备，请确认已开启蓝牙。');
+        this.showNotice((error instanceof ChannelError || error instanceof NearbyError) ? error.message : '无法查找附近设备，请确认已开启蓝牙。');
       }
     }
   }
@@ -423,10 +425,10 @@ export class BackupWorkspace {
       }
       let verified: VerifiedPeer;
       if (offer.psm === 0) {
-        verified = await transport.join(offer.serviceName, offer.fingerprint, offer.expiresAt);
+        verified = await transport.join(offer.serviceName, offer.fingerprint, offer.expiresAt, false);
       } else {
         if (!this.view.canBluetooth) throw new ChannelError('蓝牙传输需要 HarmonyOS 6.0 或更新版本。');
-        const link = await connectBluetooth(device, offer.psm, () => this.generation !== attempt);
+        const link = await discovery.connectBluetooth(device, offer.psm, () => this.generation !== attempt);
         verified = await this.joinExternal(link, offer.fingerprint, offer.expiresAt, attempt);
       }
       if (this.generation !== attempt) {
@@ -572,7 +574,7 @@ export class BackupWorkspace {
   }
 
   private pairingMessage(error: Error, channel: string = ''): string {
-    if (error instanceof ChannelError || error instanceof JoinError) return error.message;
+    if (error instanceof ChannelError || error instanceof JoinError || error instanceof NearbyError) return error.message;
     if (error instanceof ProtocolError) {
       switch (error.code) {
         case 'invalidInvitation': return '无法识别配对码，请重新获取配对码。';
@@ -583,7 +585,7 @@ export class BackupWorkspace {
     }
     if (channel === '公网中继') return '无法连接公网中继，请核对服务器和网络后重新配对。';
     if (channel === 'Tailscale') return '无法连接设备，请检查两端的 Tailscale 网络和访问权限。';
-    if (channel === '蓝牙' || channel === '附近设备') return '请检查蓝牙权限，让两台设备靠近后重新查找。';
+    if (channel === '蓝牙' || channel === '附近设备') return '蓝牙连接已中断。请让对方保持在「等待附近设备」页面，重新查找。';
     if (channel === '局域网') return '无法连接设备，请检查两端的局域网连接和本地网络权限。';
     return '无法连接设备，请核对渠道和配对码后重试。';
   }
