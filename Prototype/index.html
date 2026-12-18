@@ -24,7 +24,11 @@
     body { margin: 0; background: var(--canvas); color: var(--ink); font-size: 15px; line-height: 1.55; }
     button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
     button:disabled { cursor: default; }
-    html { scroll-padding-block: calc(var(--notice-height, 0px) + 10px) calc(var(--nav-height, 0px) + 10px); }
+    html {
+      overscroll-behavior-y: contain;
+      scroll-padding-block: calc(var(--notice-height, 0px) + 10px) calc(var(--nav-height, 0px) + 10px);
+    }
+    html:has(#modal[open]) { overflow: hidden; }
     :where(button, input, dialog, [tabindex]):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
     :is(.photo-hero, .sidebar) button:focus-visible { outline-color: #fff; box-shadow: 0 0 0 7px #332765; }
     :where(button, input, [tabindex]) { scroll-margin-block: 6px; }

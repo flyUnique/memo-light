@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,8 +15,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -77,8 +76,7 @@ internal fun SettingsPage(
 ) {
     val saved = state.settings
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    PageColumn(scroll = scroll) {
         PageTitle("设置")
         CardBlock {
             TaskTitle("Tailscale")
@@ -170,53 +168,59 @@ internal fun NfcFeedback(state: WorkspaceState, workspace: DesktopWorkspace, wri
 @Composable
 internal fun LibraryPage(state: WorkspaceState, workspace: DesktopWorkspace, thumbnails: LibraryThumbnails) {
     val scope = rememberCoroutineScope()
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(184.dp), modifier = Modifier.fillMaxSize().padding(22.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) { PageTitle("备份库") }
-        if (state.photos.isEmpty() || state.libraryFeedback != null) item(span = { GridItemSpan(maxLineSpan) }) {
-            CardBlock {
-                Body(when {
-                    state.libraryFeedback != null -> state.libraryFeedback
-                    state.libraryLoading || (!state.settingsLoaded && state.notice == null) -> "正在读取备份库…"
-                    !state.settingsLoaded && state.settings.folder == null -> "无法读取接收位置。请在「设置」重新选择文件夹。"
-                    state.settings.folder == null -> "首次接收照片时，可以选择保存位置。"
-                    else -> "完成备份后，收到的照片会显示在这里。"
-                })
-                if (state.libraryFeedback != null) OutlinedButton(workspace::refreshLibrary) { Text("重新读取") }
-            }
-        }
-        items(state.photos, key = { it.file.toString() }) { photo ->
-            CardBlock {
-                val thumbnail by produceState<ImageBitmap?>(null, photo.file, photo.byteCount) {
-                    value = runInterruptible(thumbnailDispatcher) { thumbnails.read(photo.file) }
+    val grid = rememberLazyGridState()
+    val showStatus = state.photos.isEmpty() || state.libraryFeedback != null
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            state = grid,
+            columns = GridCells.Adaptive(184.dp), modifier = Modifier.fillMaxSize().padding(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) { PageTitle("备份库") }
+            if (showStatus) item(span = { GridItemSpan(maxLineSpan) }) {
+                CardBlock {
+                    Body(when {
+                        state.libraryFeedback != null -> state.libraryFeedback
+                        state.libraryLoading || (!state.settingsLoaded && state.notice == null) -> "正在读取备份库…"
+                        !state.settingsLoaded && state.settings.folder == null -> "无法读取接收位置。请在「设置」重新选择文件夹。"
+                        state.settings.folder == null -> "首次接收照片时，可以选择保存位置。"
+                        else -> "完成备份后，收到的照片会显示在这里。"
+                    })
+                    if (state.libraryFeedback != null) OutlinedButton(workspace::refreshLibrary) { Text("重新读取") }
                 }
-                var failed by remember(photo.file) { mutableStateOf(false) }
-                var opening by remember(photo.file) { mutableStateOf(false) }
-                val preview: () -> Unit = {
-                    opening = true
-                    scope.launch {
-                        failed = !openPath(photo.file)
-                        opening = false
+            }
+            items(state.photos, key = { it.file.toString() }) { photo ->
+                CardBlock {
+                    val thumbnail by produceState<ImageBitmap?>(null, photo.file, photo.byteCount) {
+                        value = runInterruptible(thumbnailDispatcher) { thumbnails.read(photo.file) }
                     }
+                    var failed by remember(photo.file) { mutableStateOf(false) }
+                    var opening by remember(photo.file) { mutableStateOf(false) }
+                    val preview: () -> Unit = {
+                        opening = true
+                        scope.launch {
+                            failed = !openPath(photo.file)
+                            opening = false
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().aspectRatio(1.25f).clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .clickable(enabled = !opening, role = Role.Button, onClickLabel = "预览照片", onClick = preview),
+                        contentAlignment = Alignment.Center) {
+                        val image = thumbnail
+                        if (image != null) Image(image, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        else Body(photo.file.toString().substringAfterLast('.').uppercase())
+                    }
+                    Text(photo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                    Body("${(photo.byteCount + 1023) / 1024} KB")
+                    OutlinedButton(onClick = preview, enabled = !opening) {
+                        Text(if (failed) "重试打开" else "预览照片")
+                    }
+                    if (failed) Text("无法打开这张照片。请检查文件和默认查看应用。",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
-                Box(Modifier.fillMaxWidth().aspectRatio(1.25f).clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .clickable(enabled = !opening, role = Role.Button, onClickLabel = "预览照片", onClick = preview),
-                    contentAlignment = Alignment.Center) {
-                    val image = thumbnail
-                    if (image != null) Image(image, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    else Body(photo.file.toString().substringAfterLast('.').uppercase())
-                }
-                Text(photo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2)
-                Body("${(photo.byteCount + 1023) / 1024} KB")
-                OutlinedButton(onClick = preview, enabled = !opening) {
-                    Text(if (failed) "重试打开" else "预览照片")
-                }
-                if (failed) Text("无法打开这张照片。请检查文件和默认查看应用。",
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
+        PageScrollbar(remember(grid, showStatus) { LibraryScrollbar(grid, if (showStatus) 2 else 1) })
     }
 }

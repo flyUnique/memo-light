@@ -8,6 +8,8 @@
 <style>
 :root {
     color-scheme: light dark;
+    /* Keep the session and pending downloads when pulling past the first item. */
+    overscroll-behavior-y: contain;
     --base: #f4f5fa; --card: #fff; --text: #1e2033; --muted: #595c72; --line: #e3e4ef;
     --accent: #5749c5; --tint: #efecfe; --wash: #f8f8fd; --stroke: #c8c5e5;
     --good: #197457; --online: #e5f6ee; --warn: #a44425;
@@ -141,7 +143,7 @@ progress::-webkit-progress-value { background: #7868df; border-radius: 1rem }
 #selection.compact #count { font-size: 1.05rem }
 #more, #moreOriginals { font-size: .88rem; margin-top: .5rem; width: 100%; background: var(--wash) }
 fieldset { margin: 0; padding: 0; border: none; min-width: 0 }
-ul { padding: 0; list-style: none; margin: .9rem 0 0; max-height: min(19rem,42vh); overflow-y: auto; overscroll-behavior: contain }
+ul { padding: 0; list-style: none; margin: .9rem 0 0; max-height: min(19rem,42vh); overflow-y: auto }
 li { border-top: 1px solid var(--line); padding-block: .7rem; font-size: .93rem; min-width: 0 }
 li :focus-visible { outline-offset: -3px }
 .file { gap: .8rem }
@@ -150,6 +152,7 @@ li :focus-visible { outline-offset: -3px }
 .preview img:not([src]) { display: none }
 button.preview { min-height: 44px; min-width: 44px; padding: 0; cursor: zoom-in }
 #viewer { background: var(--card); color: var(--text); border: 0; padding: .75rem; border-radius: 1.25rem; width: min(92vw, 45rem); max-height: 94vh; max-height: 94dvh }
+html:has(#viewer[open]) { overflow: hidden }
 #viewer::backdrop { background: #08091ccc }
 #viewer .line { flex-wrap: nowrap; margin: 0 0 .65rem .5rem }
 #viewer h2 { font-size: 1rem; unicode-bidi: isolate }

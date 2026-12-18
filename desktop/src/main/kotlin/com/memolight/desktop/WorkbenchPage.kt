@@ -101,10 +101,7 @@ internal fun WorkbenchPage(
                 scope.launch { requestView.bringIntoView() }
             }
         }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        PageColumn(Modifier.weight(1f)) {
             PageTitle("工作台")
             CardBlock {
                 Body(if (state.devices.any { it.connected }) "下次配对渠道" else "接入渠道")

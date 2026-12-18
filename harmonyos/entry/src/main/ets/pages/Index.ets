@@ -22,6 +22,14 @@ function workbenchField() {
   .constraintSize({ minHeight: 44 })
 }
 
+@Extend(Scroll)
+function pageScroll() {
+  .width('100%')
+  .height('100%')
+  .align(Alignment.Top)
+  .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+}
+
 @Entry
 @Component
 struct Index {
@@ -698,7 +706,7 @@ struct Index {
           this.selection();
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start);
-    }.width('100%').height('100%').align(Alignment.Top);
+    }.pageScroll();
   }
 
   private showPhoto(photo: LibraryPhoto): void {
@@ -755,7 +763,7 @@ struct Index {
           }
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start);
-    }.width('100%').height('100%').align(Alignment.Top);
+    }.pageScroll();
   }
 
   @Builder
@@ -849,7 +857,7 @@ struct Index {
         }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
           .backgroundColor($r('app.color.panel')).borderRadius(16);
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start);
-    }.width('100%').height('100%').align(Alignment.Top);
+    }.pageScroll();
   }
 
   private navigationTab(label: string): SubTabBarStyle {

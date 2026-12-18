@@ -21,14 +21,12 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -333,7 +331,7 @@ private fun BackupPage(
         ConfirmSelection(review, state::shortId, model::dismissReview, { model.confirmReview(review) }, viewIncoming)
     }
     Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.pageScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         state.incoming?.takeIf { state.viewedOffer === it }?.let { offer ->

@@ -283,6 +283,7 @@ struct BackupView: View {
                 .padding(.vertical, 16)
                 #endif
             }
+            .scrollBounceBehavior(.always, axes: .vertical)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if destination != .work || visibleRequestID != model.pendingRequestID || model.pendingRequestID == nil {
                     IncomingRequestBanner(model: model, action: openIncomingRequest)

@@ -1,4 +1,4 @@
 {
-  "light": { "nav": "#f5f5fa", "ink": "black" },
-  "dark": { "nav": "#151520", "ink": "white" }
+  "light": { "nav": "#f5f5fa", "canvas": "#f4f5f9", "ink": "black" },
+  "dark": { "nav": "#151520", "canvas": "#151622", "ink": "white" }
 }
