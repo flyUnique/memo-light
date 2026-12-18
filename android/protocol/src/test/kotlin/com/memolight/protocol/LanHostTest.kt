@@ -3,6 +3,8 @@ package com.memolight.protocol
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.time.Clock
+import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.ExecutionException
@@ -56,18 +58,57 @@ class LanHostTest {
     }
 
     @Test
+    fun clockCheckDoesNotConsumeOrAlterASingleUseInvitation() = withTestIdentity { context, fingerprint ->
+        val fast = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(5))
+        LanHost(context, fingerprint, HostRoute.Lan(loopback)).use { host ->
+            host.start()
+            val endpoint = InetSocketAddress(loopback, host.localPort)
+            val code = requireNotNull(host.invitationCode)
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                val accepting = worker.submit<HostedPairing> { host.accept() }
+                for (field in listOf(2, 3, 5)) {
+                    val changed = code.split(':').toMutableList()
+                    changed[field] = when (field) {
+                        2 -> java.util.UUID.randomUUID().toString()
+                        3 -> Base64.getEncoder().encodeToString(ByteArray(32))
+                        else -> (host.expiresAt.epochSecond - 1).toString()
+                    }
+                    val failure = assertFailsWith<PairingException> {
+                        val wrong = LanInvitation.parseForJoin(changed.joinToString(":"), fast.instant())
+                        LanConnection(null, null, clock = fast).use { it.join(wrong, endpoint) }
+                    }
+                    assertEquals(if (field == 3) PairingFailure.INVALID_CODE else PairingFailure.EXPIRED, failure.failure)
+                    assertFalse(accepting.isDone)
+                }
+                val invitation = LanInvitation.parseForJoin(code, fast.instant())
+                LanConnection(null, null, clock = fast).use { client ->
+                    client.join(invitation, endpoint)
+                    accepting.get(5, TimeUnit.SECONDS).connection.use {
+                        assertEquals(host.displayId, client.displayId)
+                        assertFailsWith<PairingException> { LanConnection().use { it.join(invitation, endpoint) } }
+                    }
+                }
+            } finally {
+                worker.shutdownNow()
+            }
+        }
+    }
+
+    @Test
     fun nearbyInvitationsUseTheSameVerificationCodeInBothRoutes() = withTestIdentity { context, fingerprint ->
         for ((route, psm) in listOf(HostRoute.Lan(loopback) to 0, HostRoute.Bluetooth to 129)) {
+            val fast = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(5))
             LanHost(context, fingerprint, route, nearby = true).use { host ->
                 host.start()
                 assertNull(host.invitationCode)
-                val offer = NearbyOffer.parse(host.nearbyPayload(psm))
+                val offer = NearbyOffer.parseForJoin(host.nearbyPayload(psm), fast.instant())
                 assertEquals(host.displayId, offer.displayId)
                 assertEquals(psm, offer.psm)
                 val workers = Executors.newSingleThreadExecutor()
                 try {
                     val accepting = workers.submit<HostedPairing> { host.accept() }
-                    LanConnection().use { client ->
+                    LanConnection(null, null, clock = fast).use { client ->
                         val endpoint = InetSocketAddress(loopback, host.localPort)
                         val code = client.joinNearby(offer, endpoint) {
                             nearbyStream(host::openBluetoothBridge)

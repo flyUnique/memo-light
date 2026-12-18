@@ -97,6 +97,22 @@ Mac 通过 SwiftPM 资源，Windows 和 Ubuntu 通过 JVM 资源打包 `Sources/
 
 运行 `MEMOLIGHT_TEST_BONJOUR=1 MEMOLIGHT_TEST_REVIEW_TIMEOUT=1 swift test` 可额外覆盖本机发现和自然等待 90 秒的来件超时。原生各端的构建、回环与设备验收范围见[交互优化与跨端复验](audits/2026-12-12-interaction-fixes.md)。
 
+### 跨端配对与慢写验证
+
+使用同一张大于 256 KiB 的合成 PNG，将绝对路径赋给 `PHOTO`。以下测试在加入端进程内模拟时间偏差，不改系统时钟。鸿蒙端使用正式协议代码、TLS 回环和 256 KiB 推送队列，模拟首次落盘等待 50 毫秒。小程序使用本地已构建的 WASM 和桌面主机。默认小图互通仍可不带参数运行。
+
+```sh
+MEMOLIGHT_INTEROP_FAST_CLOCK=1 MEMOLIGHT_ANDROID_INTEROP_HOST=swift scripts/test-android-interop.sh "$PHOTO"
+MEMOLIGHT_INTEROP_FAST_CLOCK=1 MEMOLIGHT_ANDROID_INTEROP_HOST=android MEMOLIGHT_ANDROID_INTEROP_CHANNEL=nearby scripts/test-android-interop.sh "$PHOTO"
+MEMOLIGHT_HARMONY_STRESS=1 harmonyos/tests/interop.sh swift "$PHOTO"
+MEMOLIGHT_HARMONY_STRESS=1 harmonyos/tests/interop.sh android "$PHOTO"
+node scripts/test-wechat-interop.mjs --self-test
+MEMOLIGHT_WECHAT_PHOTO="$PHOTO" MEMOLIGHT_WECHAT_SKEW_MS=300000 node scripts/test-wechat-interop.mjs swift
+MEMOLIGHT_WECHAT_PHOTO="$PHOTO" MEMOLIGHT_WECHAT_SKEW_MS=-300000 node scripts/test-wechat-interop.mjs desktop
+```
+
+[跨端配对、回执、文件验证与测量记录](audits/2026-12-18-cross-platform-pairing.md)
+
 ### 性能验证
 
 先记录受影响的用户操作和瓶颈，再选取对应指标。用同一设备或运行时、构建模式、样本与测量方法比较改动前后。网络测试同时记录接入方式，图库测试区分首次读取和重复打开。重复测量时写明次数并报告中位数。样本和工具应可复现。

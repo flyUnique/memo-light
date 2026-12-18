@@ -347,7 +347,7 @@ private fun Counts(progress: BatchProgress, receiving: Boolean, active: Boolean,
                     PhotoFailure.CHANGED -> "原件已变化，请重新选择照片。"
                     PhotoFailure.STAGING -> "请检查本机可用空间和临时文件夹权限后重试。"
                     PhotoFailure.INTEGRITY -> "照片校验失败，请重新发送。"
-                    PhotoFailure.UNSUPPORTED -> "照片格式不可用，请选择 JPEG、HEIC 或 PNG 静态照片。"
+                    PhotoFailure.UNSUPPORTED -> "照片格式不支持或文件异常，请重新选择完整的 JPEG、HEIC 或 PNG 静态照片。"
                     PhotoFailure.CORRUPT -> "接收端已有副本异常，已保留原文件。请检查备份库。"
                     PhotoFailure.STORAGE -> if (browser) "网页暂存空间不足。请先下载照片并清空暂存，再重试这一批。批次过大时，请分批发送或改用客户端。"
                         else "请检查接收端的可用空间和文件夹权限。"

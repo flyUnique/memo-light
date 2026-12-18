@@ -46,6 +46,18 @@ public struct NearbyOffer: Sendable, Equatable {
     }
 
     public init(encoded: String) throws {
+        try self.init(decoding: encoded)
+        try checkExpiry()
+    }
+
+    /// Decodes a GATT offer for a pinned connection that can check the host's clock.
+    public static func forJoin(_ encoded: String) throws -> Self {
+        let offer = try Self(decoding: encoded)
+        try LANInvitation.checkLocalCandidate(offer.expiresAt)
+        return offer
+    }
+
+    private init(decoding encoded: String) throws {
         guard encoded.utf8.count <= 256, encoded.hasPrefix(Self.prefix) else { throw LANError.invalidInvitation }
         let fields = encoded.dropFirst(Self.prefix.count).split(separator: "|", omittingEmptySubsequences: false)
         guard fields.count == 4, let id = UUID(uuidString: String(fields[0])),
@@ -60,7 +72,6 @@ public struct NearbyOffer: Sendable, Equatable {
         fingerprint = pin
         expiresAt = Date(timeIntervalSince1970: Double(expiry))
         self.psm = psm
-        try checkExpiry()
     }
 
     public var encoded: String {

@@ -39,6 +39,28 @@ public struct LANInvitation: Equatable, Sendable {
     }
 
     public init(qrPayload: String) throws {
+        try self.init(decoding: qrPayload)
+        try checkExpiry()
+    }
+
+    /// Decodes an invitation for a pinned connection. Only a local host may resolve clock skew.
+    public static func forJoin(_ qrPayload: String) throws -> Self {
+        let invitation = try Self(decoding: qrPayload)
+        try invitation.checkJoinExpiry()
+        return invitation
+    }
+
+    func checkJoinExpiry() throws {
+        if destination == .bonjour { try Self.checkLocalCandidate(expiresAt) }
+        else { try checkExpiry() }
+    }
+
+    // This only bounds candidates for a clock check. The host enforces the original deadline.
+    static func checkLocalCandidate(_ expiry: Date, now: Date = Date()) throws {
+        guard expiry.timeIntervalSince(now) > -24 * 60 * 60 else { throw LANError.invitationExpired }
+    }
+
+    private init(decoding qrPayload: String) throws {
         let fields: [Substring]
         let destination: Destination
         if qrPayload.hasPrefix(Self.localPrefix), qrPayload.utf8.count <= 256 {
@@ -73,7 +95,6 @@ public struct LANInvitation: Equatable, Sendable {
         }
         self.init(id: id, token: token, fingerprint: fingerprint,
                   expiresAt: Date(timeIntervalSince1970: Double(expiry)), destination: destination)
-        try checkExpiry()
     }
 
     public var qrPayload: String {

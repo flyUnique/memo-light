@@ -64,6 +64,32 @@ struct BackupModelTests {
     }
 
     @Test
+    func fastClockAllowsCheckingOnlyLocalCodesWithTheHost() async throws {
+        let model = settings.makeModel()
+        defer { model.closeWindow() }
+        let invitation = LANInvitation(token: Data(repeating: 1, count: 32), fingerprint: Data(repeating: 2, count: 32),
+                                       expiresAt: Date().addingTimeInterval(-180))
+        model.join(invitation.qrPayload) { candidate in
+            #expect(candidate == invitation)
+            throw LANError.clockMismatch
+        }
+        #expect(model.joiningChannel == .localNetwork)
+        try await waitUntil { !model.isBusy }
+        #expect(model.joinIssue?.recovery == .replaceCode && model.pairingCode.isEmpty)
+        #expect(model.joinIssue?.message.contains("时间") == true)
+        model.join(invitation.qrPayload) { _ in throw LANError.networkUnavailable }
+        try await waitUntil { !model.isBusy }
+        #expect(model.joinIssue?.message.contains("时间和网络") == true)
+        #expect(model.joinIssue?.recovery == .replaceCode && model.pairingCode.isEmpty)
+        let remote = invitation.addressed(to: .tailscale(host: "100.64.0.1", port: 443))
+        model.join(remote.qrPayload) { _ in
+            Issue.record("An expired remote invitation must not connect")
+            throw LANError.authenticationFailed
+        }
+        #expect(!model.isBusy && model.joinIssue?.recovery == .replaceCode)
+    }
+
+    @Test
     func joinOnlyRetainsAValidCodeForRecoverableErrors() async throws {
         let model = settings.makeModel()
         defer { model.closeWindow() }
@@ -332,8 +358,9 @@ struct BackupModelTests {
 
     @Test
     func nearbyBroadcastLossWithdrawsOnlyItsOwnInvitationAndAllowsRetry() async throws {
-        let model = settings.makeModel { _, _ in
-            try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
+        let model = settings.makeModel { _, _, nearby in
+            #expect(nearby)
+            return try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         }
         defer { model.closeWindow() }
         var broadcastLost: (@MainActor (String) -> Void)?
@@ -377,7 +404,7 @@ struct BackupModelTests {
 
     @Test
     func backgroundingKeepsOnlyAnAlreadyPublishedRemoteInvitation() async throws {
-        let model = settings.makeModel { route, _ in
+        let model = settings.makeModel { route, _, _ in
             let identity = try TLSIdentity.generate()
             if route == .localNetwork { return try await LANHost.start(identity: identity, advertise: false) }
             return try await LANHost.start(identity: identity, route: route, tailscaleLoopbackTest: true)
@@ -409,7 +436,7 @@ struct BackupModelTests {
 
     @Test
     func nearbyExpirationUsesTheNearbyRecoveryAction() async throws {
-        let model = settings.makeModel { _, _ in throw LANError.invitationExpired }
+        let model = settings.makeModel { _, _, _ in throw LANError.invitationExpired }
         defer { model.closeWindow() }
         model.startPairing(nearby: .init(start: { _, _, _ in }, accepted: {}, cancel: {}))
         try await waitUntil { !model.isBusy }
@@ -419,7 +446,7 @@ struct BackupModelTests {
     @Test
     func leavingTheForegroundWithdrawsOnlyAnUnacceptedHostedInvitation() async throws {
         var localHost: LANHost?
-        let model = settings.makeModel { _, _ in
+        let model = settings.makeModel { _, _, _ in
             try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         }
         defer { model.closeWindow() }
@@ -448,7 +475,7 @@ struct BackupModelTests {
 
     @Test
     func selectingAnotherChannelWithdrawsTheInvitationAndCreatesOneForTheNewRoute() async throws {
-        let model = settings.makeModel { route, key in
+        let model = settings.makeModel { route, key, _ in
             let identity = try TLSIdentity.generate()
             #expect(key.isEmpty)
             if route == .localNetwork { return try await LANHost.start(identity: identity, advertise: false) }
@@ -479,7 +506,7 @@ struct BackupModelTests {
     func switchingWhileGeneratingDiscardsALateListenerWithoutOverwritingTheNewInvitation() async throws {
         let staleHost = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         let gate = HostStartGate()
-        let model = settings.makeModel { route, _ in
+        let model = settings.makeModel { route, _, _ in
             if route == .localNetwork {
                 await gate.pause()
                 return staleHost
@@ -511,7 +538,7 @@ struct BackupModelTests {
         let key = try #require(environment["MEMOLIGHT_RELAY_ACCESS_KEY"])
         let anchorURL = URL(fileURLWithPath: try #require(environment["MEMOLIGHT_TEST_RELAY_CA"]))
         let anchor = try Data(contentsOf: anchorURL)
-        let model = settings.makeModel { route, key in
+        let model = settings.makeModel { route, key, _ in
             try await LANHost.start(identity: TLSIdentity.generate(), route: route, relayAccessKey: key, relayTrustAnchor: anchor)
         }
         defer { model.closeWindow() }
@@ -538,7 +565,7 @@ struct BackupModelTests {
 
     @Test
     func editingParametersDuringAPendingInvitationAppliesThemToTheNextInvitation() async throws {
-        let model = settings.makeModel { route, _ in
+        let model = settings.makeModel { route, _, _ in
             try await LANHost.start(identity: TLSIdentity.generate(), route: route, tailscaleLoopbackTest: true)
         }
         defer { model.closeWindow() }
@@ -734,7 +761,7 @@ struct BackupModelTests {
         try await waitUntil { mac.canSend && phone.canSend }
         defer { mac.closeWindow(); phone.closeWindow() }
 
-        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
         let photo = settings.directory.appendingPathComponent("sample.png")
         try bytes.write(to: photo)
         let source = FilePhotoSource(files: [photo])
@@ -1100,7 +1127,7 @@ struct BackupModelTests {
             photo = URL(fileURLWithPath: path)
         } else {
             photo = settings.directory.appendingPathComponent("sample.png")
-            let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
+            let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="))
             try bytes.write(to: photo)
         }
         let source = FilePhotoSource(files: [photo])
@@ -1176,7 +1203,7 @@ struct BackupModelTests {
         sender.setSession(try await host.accept())
         sender.approve()
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(true, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else { throw LANError.invalidMessage }
+        guard case .ready(true, _, _, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else { throw LANError.invalidMessage }
         try await waitUntil { sender.canSend }
         let sample = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -1597,7 +1624,7 @@ private final class TestSettings {
     }
 
     @MainActor
-    func makeModel(startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) -> BackupModel {
+    func makeModel(startHost: @escaping @Sendable (BackupAccessRoute, String, Bool) async throws -> LANHost = LANHost.start) -> BackupModel {
         BackupModel(configurationStore: LocalConfigurationStore(databaseURL: databaseURL), legacyPreferences: preferences,
                     startHost: startHost)
     }

@@ -2,13 +2,16 @@ import BackupCore
 import Foundation
 
 enum LANMessage: Codable, Sendable {
+    case checkInvitation(version: Int, id: String, expiresAt: Int64)
+    case invitationCurrent(id: String, expiresAt: Int64)
     case hello(version: Int, token: Data)
     case nearbyHello(version: Int, nonce: Data)
     case accepted(version: Int)
     case incompatibleVersion
     case rejectedInvitation
     case expiredInvitation
-    case ready(requiresBatch: Bool, commitWindow: Int? = nil)
+    case ready(requiresBatch: Bool, commitWindow: ReadyOption<Int>? = nil,
+               bodyWindow: ReadyOption<Int>? = nil, bodyStream: ReadyOption<Bool>? = nil)
     case offerBatch(id: UUID, total: Int)
     case batchBusy(id: UUID)
     case batchDecision(id: UUID, accepted: Bool)
@@ -17,10 +20,31 @@ enum LANMessage: Codable, Sendable {
     case probe(id: UUID, photo: PhotoDescriptor)
     case presence(id: UUID, result: PhotoPresence)
     case commit(id: UUID, photo: PhotoDescriptor)
+    case bodyReceived(id: UUID, offset: Int64)
     case endBody(id: UUID)
     case abortBody(id: UUID)
     case committed(id: UUID, result: PhotoCommit)
     case itemError(id: UUID, failure: LANItemFailure)
+}
+
+/// A malformed optional capability must not invalidate the required fields in a v3 ready frame.
+struct ReadyOption<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
+    let value: Value?
+
+    init(_ value: Value) { self.value = value }
+
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(Value.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
+extension ReadyOption: ExpressibleByIntegerLiteral where Value == Int {
+    init(integerLiteral value: Int) { self.init(value) }
 }
 
 struct LANItemFailure: Codable, Sendable {

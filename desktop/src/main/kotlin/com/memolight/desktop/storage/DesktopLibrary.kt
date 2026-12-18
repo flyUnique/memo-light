@@ -5,6 +5,7 @@ import com.memolight.protocol.BackupPhoto
 import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
+import com.memolight.protocol.PngValidator
 import com.memolight.protocol.PreparedPhoto
 import com.sun.jna.Platform
 import com.sun.jna.platform.win32.Kernel32
@@ -77,15 +78,18 @@ internal class DesktopLibrary(root: Path, cache: Path, private val expectedIdent
                 storage(PhotoFailure.STAGING) {
                     DigestOutputStream(Files.newOutputStream(snapshot), digest).use { target ->
                         val buffer = ByteArray(PHOTO_CHUNK_SIZE)
+                        val png = PngValidator()
                         var count = 0L
                         while (true) {
                             checkActive()
                             val read = storage(PhotoFailure.SOURCE) { input.read(buffer) }
                             if (read < 0) break
                             if (read == 0) throw PhotoException(PhotoFailure.SOURCE)
+                            png.update(buffer, read)
                             target.write(buffer, 0, read)
                             count += read
                         }
+                        png.finish()
                         count
                     }
                 }

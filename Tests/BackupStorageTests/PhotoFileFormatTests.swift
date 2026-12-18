@@ -4,6 +4,18 @@ import Foundation
 import Testing
 
 struct PhotoFileFormatTests {
+    @Test
+    func endMarkerInsideAnAncillaryChunkDoesNotEndThePNG() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let png = RepositoryTests.png
+        // Private raNd chunk with the full 12-byte IEND marker as data and its own CRC.
+        let chunk = Data([0, 0, 0, 12]) + Data("raNd".utf8) + png.suffix(12) + Data([0x0b, 0xf1, 0xf9, 0x23])
+        let original = png.prefix(33) + chunk + png.dropFirst(33)
+        try original.write(to: file)
+        #expect(try PhotoFileFormat.identify(file) == .png)
+    }
+
     @Test(arguments: [1, 2, 3, 4])
     func jpegSegmentHeaderAtReadBoundary(bytesBeforeBoundary: Int) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

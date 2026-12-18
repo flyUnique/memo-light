@@ -113,7 +113,7 @@ internal class AndroidInvitationHost(
     private fun bluetoothInterrupted() = onBluetoothFailure(this)
 
     private fun route(): HostRoute = when (request.channel) {
-        PairingChannel.LAN -> HostRoute.Lan()
+        PairingChannel.LAN -> HostRoute.Lan(link = if (request.nearby) null else context.currentLanLink())
         PairingChannel.TAILSCALE -> HostRoute.Tailnet(request.tailnetAddress.trim())
         PairingChannel.RELAY -> {
             val host = request.relayHost.trim()

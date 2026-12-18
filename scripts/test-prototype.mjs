@@ -120,7 +120,13 @@ await withChrome(async ({ command, read, waitFor }) => {
     assert.match(await text('#mac-content'), /微信小程序演示/);
     assert.equal(await read('document.querySelector(".pair-slot").offsetHeight'), initialHeight);
     await click('qr-mode', 'native');
-    await click('cancel-code');
+    await read('expireNearby()');
+    await click('mac-join', 'code');
+    await read('document.querySelector("#demo-join-code").value = ' + JSON.stringify(originalCode));
+    await click('mac-connect', 'code');
+    assert.match(await text('#demo-join-feedback'), /配对码已过期.*新的配对码/);
+    assert.equal(await read('document.activeElement.id'), 'demo-join-code');
+    await click('cancel-join');
     await click('make-code', 'web');
     assert.match(await text('#connection-label'), /等待浏览器连接/);
     assert.equal(await read('document.querySelector(".pair-slot").offsetHeight'), initialHeight);

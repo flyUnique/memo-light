@@ -15,6 +15,7 @@ final class LANWire: Sendable {
     static let batchReplyTimeout: Duration = .seconds(100)
     // Leave room for frame headers below the HarmonyOS receive queue's byte limit.
     static let photoFramesPerWrite = 3
+    static let bodyWindow = 192 * 1024
     private static let maxControlSize = 16 * 1024
     private static let queue = DispatchQueue(label: "Memolight.LAN", qos: .userInitiated)
     private let connection: NWConnection

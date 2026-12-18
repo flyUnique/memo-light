@@ -36,6 +36,7 @@ OBJECT_MANAGER = PROTOCOL["OBJECT_MANAGER"]
 L = PROTOCOL["SERVICES"]["L"]
 W = PROTOCOL["SERVICES"]["W"]
 OFFER = PROTOCOL["OFFER"]
+REMOTE_OFFER = b"memolight-nearby:1:123abc00-0000-4000-8000-000000000000|" + b"A" * 43 + b"=|1999999999|255"
 DOWNLINK = PROTOCOL["READ"]
 UPLINK = PROTOCOL["WRITE"]
 ADAPTER_PATH = "/org/bluez/hci0"
@@ -76,7 +77,7 @@ class Objects(dbus.service.Object):
             "RSSI": dbus.Int16(-55),
         }
         self.remote = {
-            SERVICE_PATH + "/offer": (OFFER, b"remote offer"),
+            SERVICE_PATH + "/offer": (OFFER, REMOTE_OFFER),
             SERVICE_PATH + "/read": (DOWNLINK, b"\x01reply"),
             SERVICE_PATH + "/write": (UPLINK, b""),
         }
@@ -191,6 +192,26 @@ class Adapter(dbus.service.Object):
 
 
 class TransferTest(unittest.TestCase):
+    def test_read_offer_retries_transient_failures_once(self):
+        class Characteristic:
+            def __init__(self, frames):
+                self.frames = list(frames)
+
+            def ReadValue(self, *_args, **_kwargs):
+                frame = self.frames.pop(0)
+                if isinstance(frame, Exception):
+                    raise frame
+                return frame
+
+        read = PROTOCOL["read_offer"]
+        for bad in (b"", REMOTE_OFFER[:9], REMOTE_OFFER[:63], REMOTE_OFFER[:-3], TimeoutError()):
+            self.assertEqual(read(Characteristic([bad, REMOTE_OFFER])), base64.b64encode(REMOTE_OFFER).decode())
+        with self.assertRaises(OSError):
+            read(Characteristic([b"", b"", REMOTE_OFFER]))
+        with self.assertRaises(PermissionError):
+            read(Characteristic([PermissionError(), REMOTE_OFFER]))
+
+
     def simulate(self, frames, write_time=0.001, short=False):
         writes, reads = [], []
         pending = iter(frames)
@@ -274,7 +295,7 @@ class NearbyTest(unittest.TestCase):
         with self.mock_bluez(L), self.helper("scan") as process:
             output, _ = process.communicate(timeout=15)
             self.assertEqual(process.returncode, 0)
-            encoded = base64.b64encode(b"remote offer")
+            encoded = base64.b64encode(REMOTE_OFFER)
             self.assertEqual(output, b"L 1 P " + encoded + b"\n")
 
     def test_publish_and_transfer(self):
@@ -299,7 +320,7 @@ class NearbyTest(unittest.TestCase):
 
     def test_connect_rereads_offer_before_opening_stream(self):
         with self.mock_bluez(W), self.helper("connect", "1", "P") as process:
-            self.read(process, b"OFFER " + base64.b64encode(b"remote offer") + b"\n")
+            self.read(process, b"OFFER " + base64.b64encode(REMOTE_OFFER) + b"\n")
             process.stdin.write(b"tls")
             process.stdin.flush()
             self.read(process, b"reply")

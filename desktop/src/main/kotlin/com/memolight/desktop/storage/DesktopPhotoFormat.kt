@@ -3,22 +3,18 @@ package com.memolight.desktop.storage
 import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
+import com.memolight.protocol.PngValidator
 import java.io.EOFException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Path
-import java.util.zip.CRC32
 
 internal enum class DesktopPhotoFormat(val extension: String) {
     JPEG("jpg"), PNG("png"), HEIC("heic");
 
     companion object {
-        private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
         private val HEIC_BRANDS = setOf(0x68656963, 0x68656978, 0x6865696d, 0x68656973)
         private val JPEG_FRAMES = setOf(0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf)
-        private const val IHDR = 0x49484452
-        private const val IDAT = 0x49444154
-        private const val IEND = 0x49454e44
         private const val FTYP = 0x66747970
         private const val META = 0x6d657461
         private const val HDLR = 0x68646c72
@@ -36,7 +32,7 @@ internal enum class DesktopPhotoFormat(val extension: String) {
                 when {
                     signature[0] == 0xff.toByte() && signature[1] == 0xd8.toByte() ->
                         JPEG.also { checkJpeg(input) }
-                    signature.contentEquals(PNG_SIGNATURE) -> PNG.also { checkPng(input) }
+                    PngValidator.hasSignature(signature) -> PNG.also { PngValidator.check(input) }
                     ByteBuffer.wrap(signature).getInt(4) == FTYP -> HEIC.also { checkHeic(input) }
                     else -> unsupported()
                 }
@@ -134,51 +130,6 @@ internal enum class DesktopPhotoFormat(val extension: String) {
                 index = 0
                 return size > 0
             }
-        }
-
-        private fun checkPng(input: RandomAccessFile) {
-            val buffer = ByteArray(PHOTO_CHUNK_SIZE)
-            val crc = CRC32()
-            var offset = 8L
-            val limit = input.length()
-            var imageBytes = 0L
-            input.seek(offset)
-            while (limit - offset >= 12L) {
-                val length = input.readInt().toLong()
-                val type = input.readInt()
-                if (length !in 0L..(limit - offset - 12L)) unsupported()
-                if (offset == 8L && type != IHDR) unsupported()
-                when (type) {
-                    IHDR -> if (offset != 8L || length != 13L) unsupported()
-                    IDAT -> imageBytes += length
-                    IEND -> if (length != 0L || imageBytes == 0L || limit - offset != 12L) unsupported()
-                }
-                crc.reset()
-                for (shift in 24 downTo 0 step 8) crc.update(type ushr shift)
-                var remaining = length
-                while (remaining > 0) {
-                    val count = minOf(remaining, buffer.size.toLong()).toInt()
-                    input.readFully(buffer, 0, count)
-                    if (type == IHDR && !validPngHeader(buffer)) unsupported()
-                    crc.update(buffer, 0, count)
-                    remaining -= count
-                }
-                if (crc.value != (input.readInt().toLong() and 0xffffffffL)) unsupported()
-                if (type == IEND) return
-                offset += length + 12L
-            }
-            unsupported()
-        }
-
-        private fun validPngHeader(bytes: ByteArray): Boolean {
-            val data = ByteBuffer.wrap(bytes)
-            return data.int > 0 && data.int > 0 && bytes[10] == 0.toByte() && bytes[11] == 0.toByte() &&
-                bytes[12].toInt() in 0..1 && when (bytes[9].toInt()) {
-                    0 -> bytes[8] in listOf<Byte>(1, 2, 4, 8, 16)
-                    2, 4, 6 -> bytes[8] in listOf<Byte>(8, 16)
-                    3 -> bytes[8] in listOf<Byte>(1, 2, 4, 8)
-                    else -> false
-                }
         }
 
         private data class Box(val type: Int, val payload: Long, val end: Long)

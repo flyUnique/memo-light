@@ -326,7 +326,7 @@ final class BackupModel {
     private var changingProfiles: Set<SavedConnectionSettings.Profile> = []
     private var host: LANHost?
     private let storeOverride: LocalConfigurationStore?
-    private let startHost: @Sendable (BackupAccessRoute, String) async throws -> LANHost
+    private let startHost: @Sendable (BackupAccessRoute, String, Bool) async throws -> LANHost
     private var configurationStore: LocalConfigurationStore {
         get throws { try storeOverride ?? .applicationStore() }
     }
@@ -337,14 +337,14 @@ final class BackupModel {
     private let legacyPreferences: UserDefaults
 
     init(configurationStore: LocalConfigurationStore? = nil, legacyPreferences: UserDefaults = .standard,
-         startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) {
+         startHost: @escaping @Sendable (BackupAccessRoute, String, Bool) async throws -> LANHost = LANHost.start) {
         storeOverride = configurationStore
         self.legacyPreferences = legacyPreferences
         self.startHost = startHost
     }
     #else
     init(configurationStore: LocalConfigurationStore? = nil,
-         startHost: @escaping @Sendable (BackupAccessRoute, String) async throws -> LANHost = LANHost.start) {
+         startHost: @escaping @Sendable (BackupAccessRoute, String, Bool) async throws -> LANHost = LANHost.start) {
         storeOverride = configurationStore
         self.startHost = startHost
     }
@@ -641,7 +641,7 @@ final class BackupModel {
                 if let webHost {
                     newHost = try await webHost()
                 } else if let route {
-                    newHost = try await startHost(route, accessKey)
+                    newHost = try await startHost(route, accessKey, publication != nil)
                 } else {
                     newHost = try await LANHost.startBluetooth()
                 }
@@ -712,7 +712,7 @@ final class BackupModel {
     }) {
         guard canStartPairing else { return }
         do {
-            let invitation = try LANInvitation(qrPayload: code.trimmingCharacters(in: .whitespacesAndNewlines))
+            let invitation = try LANInvitation.forJoin(code.trimmingCharacters(in: .whitespacesAndNewlines))
             let channel = PairingChannel(invitation.accessRoute)
             joinConnection(channel: channel, invitation: invitation, release: nil) {
                 try await (connect(invitation), channel)
@@ -762,7 +762,11 @@ final class BackupModel {
                 case .networkUnavailable, .timedOut, .relayUnavailable, .tailscaleUnavailable, .sessionBusy:
                     let remaining = invitation.expiresAt.timeIntervalSinceNow
                     guard remaining > 0 else {
-                        expireJoinCode()
+                        if channel == .localNetwork {
+                            joinIssue = ("未能核实邀请，请核对两台设备的系统时间和网络，再让对方生成新码。", .replaceCode)
+                        } else {
+                            expireJoinCode()
+                        }
                         return
                     }
                     pairingCode = invitation.qrPayload

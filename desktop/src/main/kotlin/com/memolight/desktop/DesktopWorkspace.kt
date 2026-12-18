@@ -206,7 +206,7 @@ internal class DesktopWorkspace(
     fun join(code: String) {
         if (attempt != null || state.value.pairing?.phase != PairingPhase.ENTRY) return
         val invitation = try {
-            LanInvitation.parse(code)
+            LanInvitation.parseForJoin(code)
         } catch (error: PairingException) {
             editCode("")
             reportPairing(error.failure.message)
@@ -300,6 +300,8 @@ internal class DesktopWorkspace(
                 throw error
             } catch (error: PairingException) {
                 val message = when {
+                    entry.phase == PairingPhase.DISCOVERING && error.failure in setOf(PairingFailure.EXPIRED, PairingFailure.INVALID_CODE) ->
+                        "附近邀请已过期，请让对方重新开启附近配对。"
                     browser && error.failure == PairingFailure.EXPIRED -> "网页链接已过期，请重新开启网页传输。"
                     browser && error.failure == PairingFailure.NETWORK ->
                         "网页传输不可用。请连接有局域网 IPv4 地址的 Wi-Fi 或有线网络，并检查防火墙设置。"
@@ -710,6 +712,7 @@ private val PairingFailure.message: String
     get() = when (this) {
         PairingFailure.INVALID_CODE -> "配对码无效，请重新复制完整配对码。"
         PairingFailure.EXPIRED -> "配对码已过期，请重新生成。"
+        PairingFailure.CLOCK_MISMATCH -> "无法核实邀请，请将两台设备的时间设为自动，再重新配对。"
         PairingFailure.IDENTITY -> "设备身份校验失败，请在对方设备上重新生成配对码。"
         PairingFailure.VERSION -> "两端应用版本不兼容，请更新后再试。"
         PairingFailure.NETWORK -> "连接失败，请确认两台设备在同一局域网并允许应用通过防火墙。"

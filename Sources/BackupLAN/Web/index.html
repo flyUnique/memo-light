@@ -355,7 +355,7 @@ html:has(#viewer[open]) { overflow: hidden }
 // Shared v3 session. Browsers use WSS and Blobs. The Mini Program injects pinned TLS and a file store.
 function transferWorker(platform) {
     'use strict';
-    const CHUNK = 64 * 1024, CONTROL = 16 * 1024;
+    const CHUNK = 64 * 1024, CONTROL = 16 * 1024, BODY_WINDOW = 3 * CHUNK;
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILES = 500;
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
     const context = platform?.context ?? self;
@@ -448,8 +448,8 @@ function transferWorker(platform) {
             crcTable[slice * 256 + byte] = crc;
         }
     }
-    function pngChecksum(view, start, end) {
-        let crc = 0xffffffff, i = start;
+    function pngChecksum(view, start, end, previous = 0) {
+        let crc = ~previous, i = start;
         for (; i + 8 <= end; i += 8) {
             const first = crc ^ view.getUint32(i, true), second = view.getUint32(i + 4, true);
             crc = crcTable[7 * 256 + (first & 255)] ^ crcTable[6 * 256 + ((first >>> 8) & 255)]
@@ -459,6 +459,69 @@ function transferWorker(platform) {
         }
         for (; i < end; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ view.getUint8(i)) & 255];
         return (~crc) >>> 0;
+    }
+
+    // Use the existing hash pass for uploads. Neither chunk data nor a second image is retained.
+    function isPNG(bytes) {
+        if (bytes.length < 8) return false;
+        const v = new DataView(bytes.buffer, bytes.byteOffset, 8);
+        return v.getUint32(0) === 0x89504e47 && v.getUint32(4) === 0x0d0a1a0a;
+    }
+    class PNGReader {
+        constructor() {
+            this.scratch = new Uint8Array(13);
+            this.view = new DataView(this.scratch.buffer);
+            this.state = 'header';
+            this.used = 0;
+            this.first = true;
+            this.image = false;
+        }
+        validHeader() {
+            const depths = {0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16]};
+            return this.view.getInt32(0) > 0 && this.view.getInt32(4) > 0 &&
+                depths[this.scratch[9]]?.includes(this.scratch[8]) &&
+                this.scratch[10] === 0 && this.scratch[11] === 0 && this.scratch[12] <= 1;
+        }
+        update(bytes, start = 0) {
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+            for (let at = start; at < bytes.length;) {
+                if (this.state === 'done') return false;
+                if (this.state === 'payload') {
+                    const count = Math.min(this.remaining, bytes.length - at);
+                    if (this.first) this.scratch.set(bytes.subarray(at, at + count), 13 - this.remaining);
+                    this.crc = pngChecksum(view, at, at + count, this.crc);
+                    at += count;
+                    this.remaining -= count;
+                    if (!this.remaining) {
+                        if (this.first && !this.validHeader()) return false;
+                        this.state = 'crc';
+                    }
+                    continue;
+                }
+                const size = this.state === 'header' ? 8 : 4;
+                const count = Math.min(size - this.used, bytes.length - at);
+                this.scratch.set(bytes.subarray(at, at + count), this.used);
+                this.used += count;
+                at += count;
+                if (this.used !== size) continue;
+                this.used = 0;
+                if (this.state === 'crc') {
+                    if (this.view.getUint32(0) !== this.crc) return false;
+                    this.first = false;
+                    this.state = this.kind === 'IEND' ? 'done' : 'header';
+                    continue;
+                }
+                this.remaining = this.view.getUint32(0);
+                this.kind = String.fromCharCode(...this.scratch.subarray(4, 8));
+                if (this.first !== (this.kind === 'IHDR') || (this.first && this.remaining !== 13) ||
+                    this.kind === 'acTL' || this.remaining > 0x7fffffff) return false;
+                if (this.kind === 'IDAT' && this.remaining) this.image = true;
+                if (this.kind === 'IEND' && (!this.image || this.remaining)) return false;
+                this.crc = pngChecksum(this.view, 4, 8);
+                this.state = this.remaining ? 'payload' : 'crc';
+            }
+            return true;
+        }
     }
 
     // Validate container boundaries and static image markers, independent of filename and browser codecs.
@@ -488,18 +551,9 @@ function transferWorker(platform) {
                 if (code === 0xda) scan = dimensions && length >= 8;
                 i += length;
             }
-        } else if (view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a) {
-            let image = false;
-            for (let i = 8; i + 12 <= size;) {
-                const length = view.getUint32(i), kind = tag(i + 4);
-                if (i + 12 + length > size || kind === 'acTL') return null;
-                const end = i + 8 + length;
-                if (view.getUint32(end) !== pngChecksum(view, i + 4, end)) return null;
-                if (i === 8 && (kind !== 'IHDR' || length !== 13 || !view.getUint32(i + 8) || !view.getUint32(i + 12))) return null;
-                if (kind === 'IDAT' && length) image = true;
-                if (kind === 'IEND') return image && !length && i + 12 === size ? 'png' : null;
-                i += 12 + length;
-            }
+        } else if (isPNG(bytes)) {
+            const png = new PNGReader();
+            return png.update(bytes, 8) && png.state === 'done' ? 'png' : null;
         } else if (tag(4) === 'ftyp') {
             let heic = false, meta = false, media = false;
             for (let i = 0; i < size;) {
@@ -527,7 +581,9 @@ function transferWorker(platform) {
         }
         return null;
     }
-    let socket, timer, pending, batch, body;
+    let socket, timer, pending, batch, body, verification, credential;
+    let bodyReceipts = false;
+    const clockMessage = '无法核实邀请，请将两台设备的时间设为自动，再重新配对。';
     let reviewSequence = 0;
     let originals = [];
     let phase = 'initial', localReady = false, peerReady = false, lastProgress = -Infinity;
@@ -544,6 +600,8 @@ function transferWorker(platform) {
     }
     function closeSession(reason = '连接已断开。请让电脑重新生成分享链接。') {
         if (phase === 'closed') return;
+        if (verification) reason = clockMessage;
+        credential = verification = null;
         if (platform) reason = reason.replace(/分享链接|链接/g, '配对码');
         const interrupted = summary(true);
         phase = 'closed';
@@ -610,10 +668,14 @@ function transferWorker(platform) {
             n.toString(16).padStart(2, '0')).join('').toUpperCase();
     }
     function request(name, fields, expected, id = requestID()) {
-        check(!pending);
+        const reply = expectReply(id, expected, name === 'offerBatch' ? 100000 : 30000);
         send(name, {...fields, id});
-        timeout(name === 'offerBatch' ? 100000 : 30000, '等待电脑响应超时。请重新配对并重试。');
-        return new Promise(resolve => { pending = {id, expected, resolve}; });
+        return reply;
+    }
+    function expectReply(id, expected, ms, offset) {
+        check(!pending);
+        timeout(ms, '等待电脑响应超时。请重新配对并重试。');
+        return new Promise(resolve => { pending = {id, expected, offset, resolve}; });
     }
     function join() {
         if (!localReady || !peerReady) return;
@@ -621,14 +683,22 @@ function transferWorker(platform) {
         phase = 'idle';
         emit('paired');
     }
-    function connect({host, token}) {
+    function hello() {
+        send('hello', {version: 3, token: credential});
+        credential = null;
+    }
+    function connect({host, token, verification: candidate}) {
+        credential = token;
+        verification = platform && candidate;
         phase = 'connecting';
         timeout(15000, '连接超时。请检查两端是否在同一局域网，并重新获取链接。');
         socket = platform?.socket ?? new WebSocket('wss://' + host + '/session');
         socket.binaryType = 'arraybuffer';
         socket.onopen = () => {
-            try { send('hello', {version: 3, token}); } catch { closeSession(); }
-            token = null;
+            try {
+                if (verification) send('checkInvitation', {...verification, version: 3});
+                else hello();
+            } catch { closeSession(); }
         };
         socket.onclose = socket.onerror = () => closeSession(phase === 'connecting' && !platform
             ? '连接失败。请检查网络和浏览器证书，或让电脑重新生成分享链接。' : undefined);
@@ -664,6 +734,15 @@ function transferWorker(platform) {
         const [[name, value]] = entries;
         check(value && typeof value === 'object' && !Array.isArray(value));
         if (phase === 'connecting') {
+            if (verification) {
+                const {id, expiresAt} = verification;
+                verification = null;
+                if (name === 'expiredInvitation') return closeSession('配对码已过期，请让电脑生成新码。');
+                if (name !== 'invitationCurrent' || value.id !== id || value.expiresAt !== expiresAt) {
+                    return closeSession(clockMessage);
+                }
+                return hello();
+            }
             if (name === 'incompatibleVersion') return closeSession('版本不兼容，请更新电脑上的光影拾记后重试。');
             if (name === 'expiredInvitation' || name === 'rejectedInvitation') {
                 return closeSession('链接已失效，请让电脑重新生成分享链接。');
@@ -675,6 +754,7 @@ function transferWorker(platform) {
         }
         if (phase === 'pairing') {
             check(name === 'ready' && value.requiresBatch === true && !peerReady);
+            bodyReceipts = value.bodyWindow === BODY_WINDOW;
             peerReady = true;
             return join();
         }
@@ -692,6 +772,7 @@ function transferWorker(platform) {
         }
         if (phase === 'receiving') return receiveControl(name, value);
         check(pending && id.toUpperCase() === pending.id && pending.expected.includes(name));
+        if (name === 'bodyReceived') check(value.offset === pending.offset);
         if (name === 'itemError') {
             check(typeof value.failure?.code === 'string' && value.failure.code.length > 0 && value.result === undefined);
         } else if (name === 'presence' || name === 'committed') {
@@ -723,11 +804,12 @@ function transferWorker(platform) {
             check(phase === 'sending');
             if (bytes.length !== end - offset) return false;
             const pendingWrite = consume(bytes, offset);
+            if (pendingWrite === false) return false;
             if (pendingWrite) await pendingWrite;
         }
         return file.size > 0;
     }
-    async function writePhoto(bytes, offset, size) {
+    async function writePhoto(bytes, offset, size, id) {
         for (let i = 0; i < bytes.length; i += CHUNK) {
             if (platform) await platform.drain();
             else if (socket.bufferedAmount > 512 * 1024) {
@@ -738,8 +820,12 @@ function transferWorker(platform) {
                 }
             }
             const part = bytes.length <= CHUNK ? bytes : bytes.subarray(i, i + CHUNK);
-            frame(2, part);
+            // READ_SIZE and BODY_WINDOW are whole multiples of CHUNK. Only the final frame can be short.
             const sent = offset + i + part.length;
+            const credit = bodyReceipts && sent < size && sent % BODY_WINDOW === 0
+                ? expectReply(id, ['bodyReceived'], 30000, sent) : null;
+            frame(2, part);
+            if (credit) await credit;
             progress('正在发送', .25 + .75 * (sent / size), detailed(size) && (sent === part.length || sent === size), sent, size);
         }
     }
@@ -748,24 +834,31 @@ function transferWorker(platform) {
         if (expected && expected.byteCount !== file.size) return {failure: {code: 'changed'}};
         const hash = new SHA256();
         progress('正在校验原件', 0, detailed(file.size), 0, file.size);
-        let snapshot;
+        let snapshot, png, invalid = false;
+        function inspect(bytes, offset) {
+            if (offset === 0 && isPNG(bytes)) png = new PNGReader();
+            if (png && !png.update(bytes, offset ? 0 : 8)) invalid = true;
+            hash.update(bytes);
+        }
         if (file.size <= READ_SIZE && file.size && typeof file.arrayBuffer === 'function') {
             // Keep only the current small original until its receipt. Never reread mutable bytes.
             try { snapshot = new Uint8Array(await file.arrayBuffer()); }
             catch { return {failure: {code: 'sourceUnavailable'}}; }
             check(phase === 'sending');
             if (snapshot.length !== file.size) return {failure: {code: 'sourceUnavailable'}};
-            hash.update(snapshot);
+            inspect(snapshot, 0);
             progress('正在校验原件', .25, detailed(file.size), file.size, file.size);
         } else {
             const ok = await readFile(file, (bytes, offset) => {
-                hash.update(bytes);
+                inspect(bytes, offset);
+                if (invalid) return false;
                 const read = offset + bytes.length;
                 progress('正在校验原件', .25 * (read / file.size),
                          detailed(file.size) && (!offset || read === file.size), read, file.size);
             });
-            if (!ok) return {failure: {code: 'sourceUnavailable'}};
+            if (!ok && !invalid) return {failure: {code: 'sourceUnavailable'}};
         }
+        if (invalid || (png && png.state !== 'done')) return {failure: {code: 'unsupportedFormat'}};
         if (!file.name || encoder.encode(file.name).length > 1024) return {failure: {code: 'sourceUnavailable'}};
         const photo = {displayName: file.name, byteCount: file.size, digest: hash.hex()};
         if (expected && expected.digest !== photo.digest) return {failure: {code: 'changed'}};
@@ -777,8 +870,8 @@ function transferWorker(platform) {
         const id = requestID();
         send('commit', {id, photo});
         let sent = true;
-        if (snapshot) await writePhoto(snapshot, 0, file.size);
-        else sent = await readFile(file, (bytes, offset) => writePhoto(bytes, offset, file.size));
+        if (snapshot) await writePhoto(snapshot, 0, file.size, id);
+        else sent = await readFile(file, (bytes, offset) => writePhoto(bytes, offset, file.size, id));
         progress(sent ? '等待电脑保存' : '原件读取中断', sent ? 1 : 0, detailed(file.size));
         const answer = await request(sent ? 'endBody' : 'abortBody', {}, ['committed', 'itemError'], id);
         check(sent || answer.name === 'itemError');
@@ -787,7 +880,7 @@ function transferWorker(platform) {
     function outgoingReason(code) {
         switch (code) {
             case 'changed': return '原件已变化，请重新选择照片。';
-            case 'unsupportedFormat': return '仅支持 JPEG、HEIC 和 PNG 静态照片。';
+            case 'unsupportedFormat': return '照片格式不支持或文件异常，请重新选择完整的 JPEG、HEIC 或 PNG 静态照片。';
             case 'sourceUnavailable': return '无法读取原件，请检查权限并重新选择照片。';
             case 'integrity': return '原件校验失败，请重新选择照片。';
             case 'storage': return '请检查电脑的存储空间和接收位置。';
@@ -829,11 +922,15 @@ function transferWorker(platform) {
     }
     function receive(data) {
         check(phase === 'receiving' && body && !body.publishing && body.size + data.length <= body.photo.byteCount);
+        if (bodyReceipts) check(data.length <= BODY_WINDOW - body.size % BODY_WINDOW);
         if (!body.error) {
             body.hash.update(data);
             body.bytes?.set(data, body.size);
         }
         body.size += data.length;
+        if (bodyReceipts && body.size < body.photo.byteCount && body.size % BODY_WINDOW === 0) {
+            send('bodyReceived', {id: body.id, offset: body.size});
+        }
         const fraction = body.size / body.photo.byteCount;
         progress('正在接收', fraction, detailed(body.photo.byteCount) && (fraction === 1 || body.size === data.length),
                  body.size, body.photo.byteCount);
@@ -843,7 +940,7 @@ function transferWorker(platform) {
         batch.failed++;
         batch.reasons.add(code === 'storage' ? platform?.storageMessage ?? '本页最多暂存 500 张、共 128 MiB。请先下载并清空暂存，或改用客户端。'
                     : code === 'corruptBackup' ? '备份库中的同内容副本校验失败，已保留原文件。'
-                    : code === 'unsupportedFormat' ? '仅支持 JPEG、HEIC 和 PNG 静态照片。'
+                    : code === 'unsupportedFormat' ? '照片格式不支持或文件异常，请重新选择完整的 JPEG、HEIC 或 PNG 静态照片。'
                     : code === 'sourceUnavailable' ? '电脑无法读取原件。' : '照片校验失败，请让电脑重发。');
         send('itemError', {id, failure: {code}});
         progress('照片接收失败', null);
@@ -944,7 +1041,7 @@ function transferWorker(platform) {
                 case 'confirm':
                     check(phase === 'pairing' && !localReady);
                     localReady = true;
-                    send('ready', {requiresBatch: true});
+                    send('ready', {requiresBatch: true, bodyWindow: BODY_WINDOW});
                     join();
                     break;
                 case 'offer': offer(data.files, data.retry).catch(() => closeSession()); break;

@@ -161,8 +161,9 @@ private fun ConnectionResources.pump(from: InputStream, to: OutputStream, chunkS
     }
 }
 
-internal fun ConnectionResources.connect(endpoint: InetSocketAddress): Socket =
+internal fun ConnectionResources.connect(endpoint: InetSocketAddress, source: InetAddress? = null): Socket =
     own(Socket(Proxy.NO_PROXY)).apply {
         tcpNoDelay = true
+        if (source != null) bind(InetSocketAddress(source, 0))
         connect(endpoint, PAIRING_TIMEOUT_MS)
     }

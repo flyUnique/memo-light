@@ -21,6 +21,25 @@ class RoutedInvitationTest {
     }
 
     @Test
+    fun onlyLocalJoinCandidatesMayCheckAClockDifferenceUnderOneDay() {
+        val code = "memolight-backup:1:655c5b82-409e-4c0a-8a0c-41a6f1225e01:$key:$key:1800000120"
+        val expiry = now.plusSeconds(120)
+        val fast = expiry.plusSeconds(300)
+        assertEquals(PairingFailure.EXPIRED, assertFailsWith<PairingException> { LanInvitation.parse(code, fast) }.failure)
+        assertEquals(expiry, LanInvitation.parseForJoin(code, fast).expiresAt)
+        assertEquals(fast.plusSeconds(15), localJoinDeadline(expiry, fast))
+        assertEquals(expiry, LanInvitation.parseForJoin(code, expiry.plusSeconds(86_399)).expiresAt)
+        assertEquals(PairingFailure.EXPIRED, assertFailsWith<PairingException> {
+            LanInvitation.parseForJoin(code, expiry.plusSeconds(86_400))
+        }.failure)
+        for (route in listOf("tailscale|100.64.0.2|443", "relay|example.com|443|$ticket")) {
+            assertEquals(PairingFailure.EXPIRED, assertFailsWith<PairingException> {
+                LanInvitation.parseForJoin(prefix + route, expiry)
+            }.failure)
+        }
+    }
+
+    @Test
     fun rejectsUnexpectedAddressesOrMalformedRouteFields() {
         for (route in listOf(
             "tailscale|100.63.0.2|443", "tailscale|100.128.0.2|443",

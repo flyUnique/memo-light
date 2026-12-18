@@ -54,6 +54,8 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
     @ObservationIgnored private var lookup: Lookup?
     @ObservationIgnored private var lookupDeadline: Task<Void, Never>?
     @ObservationIgnored private var selected: CBPeripheral?
+    @ObservationIgnored private var readRetry = NearbyReadRetry()
+    @ObservationIgnored private var firstReadDeadline: Task<Void, Never>?
     @ObservationIgnored private var selectionID: UUID?
     @ObservationIgnored private var operation: Operation?
     @ObservationIgnored private var deadline: Task<Void, Never>?
@@ -112,6 +114,11 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
             let offer = try await withCheckedThrowingContinuation { reply in
                 operation = .selecting(operationID, device.hint, reply)
                 scheduleTimeout(for: operationID, after: .seconds(12))
+                readRetry = NearbyReadRetry()
+                firstReadDeadline = NearbyBluetooth.deadline(after: .seconds(6)) { [weak self] in
+                    guard let self, self.operation?.id == operationID, let peer = self.selected else { return }
+                    self.failRead(from: peer, error: NearbyBluetoothError.timedOut)
+                }
                 if peripheral.state == .connected {
                     peripheral.discoverServices([NearbyBluetooth.serviceUUID])
                 } else {
@@ -153,6 +160,8 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
     }
 
     private func clearOperation() {
+        firstReadDeadline?.cancel()
+        firstReadDeadline = nil
         deadline?.cancel()
         deadline = nil
         operation = nil
@@ -202,7 +211,7 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
 
     private func isReadingOffer(from peripheral: CBPeripheral) -> Bool {
         if peripheral === lookup?.peripheral { return lookup?.hint == nil }
-        if peripheral === selected, case .selecting = operation { return true }
+        if peripheral === selected, case .selecting = operation { return readRetry.isReading }
         return false
     }
 
@@ -210,9 +219,36 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
         if peripheral === lookup?.peripheral {
             cancelLookup()
             startNextLookup()
-        } else {
-            reset(with: error)
+            return
         }
+        guard peripheral === selected, case .selecting = operation else { return }
+        if let failure = error as? LANError, failure != .invalidInvitation {
+            reset(with: failure)
+            return
+        }
+        guard let manager, manager.state == .poweredOn else {
+            reset(with: error)
+            return
+        }
+        firstReadDeadline?.cancel()
+        switch readRetry.fail() {
+        case .disconnect:
+            manager.cancelPeripheralConnection(peripheral)
+        case .stop: reset(with: error)
+        case .ignore, .connect: break
+        }
+    }
+
+    private func peerDisconnected(_ peripheral: CBPeripheral) {
+        if peripheral === lookup?.peripheral { lookupDisconnected(peripheral); return }
+        guard peripheral === selected else { return }
+        guard case .selecting = operation, let manager, manager.state == .poweredOn,
+              readRetry.disconnected() == .connect else {
+            reset(with: NearbyBluetoothError.connectionFailed)
+            return
+        }
+        firstReadDeadline?.cancel()
+        manager.connect(peripheral)
     }
 
     private func reset(with error: any Error) {
@@ -279,15 +315,13 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
         guard central === manager else { return }
-        if peripheral === lookup?.peripheral { lookupDisconnected(peripheral) }
-        else if peripheral === selected { reset(with: NearbyBluetoothError.connectionFailed) }
+        peerDisconnected(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: (any Error)?) {
         guard central === manager else { return }
-        if peripheral === lookup?.peripheral { lookupDisconnected(peripheral) }
-        else if peripheral === selected { reset(with: NearbyBluetoothError.connectionFailed) }
+        peerDisconnected(peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: (any Error)?) {
@@ -311,6 +345,13 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: (any Error)?) {
         guard isReadingOffer(from: peripheral), characteristic.uuid == NearbyBluetooth.offerUUID else { return }
+        if let failure = error as? CBATTError,
+           [.readNotPermitted, .insufficientAuthentication, .insufficientAuthorization,
+            .insufficientEncryptionKeySize, .insufficientEncryption].contains(failure.code) {
+            if peripheral === selected { reset(with: NearbyBluetoothError.connectionFailed) }
+            else { failRead(from: peripheral, error: NearbyBluetoothError.invalidOffer) }
+            return
+        }
         guard error == nil, let value = characteristic.value, NearbyBluetooth.isValidOfferData(value),
               let encoded = String(data: value, encoding: .ascii) else {
             failRead(from: peripheral, error: NearbyBluetoothError.invalidOffer)
@@ -318,7 +359,7 @@ final class NearbyBluetoothScanner: NSObject, @preconcurrency CBCentralManagerDe
         }
         let offer: NearbyOffer
         do {
-            offer = try NearbyOffer(encoded: encoded)
+            offer = try NearbyOffer.forJoin(encoded)
         } catch {
             failRead(from: peripheral, error: error)
             return

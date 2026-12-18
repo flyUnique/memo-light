@@ -6,6 +6,7 @@ actor IncomingLANBody: PhotoBody {
     private let wire: LANWire
     private let id: UUID
     private let length: Int64
+    private let bodyReceipts: Bool
     private let onPhotoProgress: PhotoProgressObserver?
     private var progress = PhotoByteProgress()
     private var remaining: Int64
@@ -14,10 +15,11 @@ actor IncomingLANBody: PhotoBody {
     private var failure: (any Error)?
     private var closed = false
 
-    init(wire: LANWire, id: UUID, length: Int64, onPhotoProgress: PhotoProgressObserver? = nil) {
+    init(wire: LANWire, id: UUID, length: Int64, bodyReceipts: Bool, onPhotoProgress: PhotoProgressObserver? = nil) {
         self.wire = wire
         self.id = id
         self.length = length
+        self.bodyReceipts = bodyReceipts
         self.onPhotoProgress = onPhotoProgress
         remaining = length
     }
@@ -44,8 +46,17 @@ actor IncomingLANBody: PhotoBody {
         }
         if pending.isEmpty {
             do {
+                let offset = length - remaining
+                let used = Int(offset % Int64(LANWire.bodyWindow))
+                // The previous frame is fully consumed. Draining after a storage error follows the same path.
+                if bodyReceipts, offset > 0, remaining > 0, used == 0 {
+                    try await wire.send(.bodyReceived(id: id, offset: offset))
+                }
                 switch try await wire.receive(headerTimeout: LANWire.timeout) {
                 case .bytes(let bytes) where Int64(bytes.count) <= remaining:
+                    guard !bodyReceipts || bytes.count <= LANWire.bodyWindow - used else {
+                        throw LANError.invalidMessage
+                    }
                     remaining -= Int64(bytes.count)
                     pending = bytes
                     if let onPhotoProgress, let update = progress.report(bytes: length - remaining, totalBytes: length) {

@@ -49,7 +49,7 @@ struct NetworkTests {
         let receiver = ReceivingLibrary()
         async let approval: Void = session.approve(receiver: receiver, onBatchOffer: { _ in true })
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl() else {
+        guard case .ready(true, _, _, _) = try await wire.receiveControl() else {
             throw LANError.invalidMessage
         }
         try await approval
@@ -192,7 +192,7 @@ struct NetworkTests {
         await server.waitForDisconnect()
     }
 
-    @Test(arguments: [1, 2])
+    @Test(arguments: [1, 2, 3, 4])
     func brokenSourcePreservesSerialFramingForTheNextPhoto(blocksBeforeFailure: Int) async throws {
         let host = try await LANHost.start(identity: TLSIdentity.generate(), advertise: false)
         async let accepting = host.accept()
@@ -413,7 +413,7 @@ struct NetworkTests {
             }
         )
         try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        guard case .ready(true, _, _, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             Issue.record("Expected the receiver to require batch approval")
             return
         }
@@ -448,7 +448,7 @@ struct NetworkTests {
         try await wire.send(.ready(requiresBatch: true))
 
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
-        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        guard case .ready(true, _, _, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             Issue.record("Expected readiness only after configuring batch review")
             return
         }
@@ -566,6 +566,125 @@ struct NetworkTests {
         }
     }
 
+    enum BodyCase: CaseIterable, Sendable {
+        case legacy, wrongValue, malformed, stream, unrecognizedStream, exact, tail, wrongID, wrongOffset, earlyCommit, duplicate
+    }
+
+    @Test(arguments: BodyCase.allCases)
+    func negotiatedSenderWaitsAtEachBoundaryAndRequiresFinalCommit(scenario: BodyCase) async throws {
+        let (wire, sender) = try await connectRawPeer()
+        defer { wire.cancel() }
+        let active = scenario != .legacy && scenario != .wrongValue && scenario != .malformed && scenario != .stream
+        let ready = switch scenario {
+        case .legacy: #"{"ready":{"requiresBatch":true}}"#
+        case .stream: #"{"ready":{"requiresBatch":true,"bodyWindow":196608,"bodyStream":true}}"#
+        case .unrecognizedStream: #"{"ready":{"requiresBatch":true,"bodyWindow":196608,"bodyStream":"true"}}"#
+        case .wrongValue: #"{"ready":{"requiresBatch":true,"bodyWindow":196607}}"#
+        case .malformed: #"{"ready":{"requiresBatch":true,"bodyWindow":"196608"}}"#
+        default: #"{"ready":{"requiresBatch":true,"bodyWindow":196608}}"#
+        }
+        async let approval: Void = sender.approve(receiver: ReceivingLibrary(), onBatchOffer: { _ in false })
+        let payload = Data(ready.utf8)
+        try await wire.sendRaw(Data([1, 0, 0, 0, UInt8(payload.count)]) + payload)
+        guard case .ready(true, 4, 196608, .some(let stream)) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+        try await approval
+        #expect(stream.value == true)
+        #expect(await sender.commitWindow == 1)
+        async let batch = sender.beginBatch(count: 1)
+        guard case .offerBatch(let offer, 1) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.batchDecision(id: offer, accepted: true))
+        try #require(try await batch)
+        let window = 196_608
+        let total = 2 * window + (scenario == .exact ? 0 : 19)
+        let source = OutgoingBody(Data(repeating: 0x31, count: total), readLimit: 29_001)
+        let photo = descriptor(length: total)
+        let result = Task { try await sender.commit(photo, body: source) }
+        defer { result.cancel() }
+        guard case .commit(let id, photo) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+        var offset = 0
+        while offset < total {
+            guard case .bytes(let data) = try await wire.receive(headerTimeout: .seconds(3)) else {
+                throw LANError.invalidMessage
+            }
+            if active { try #require(data.count <= window - offset % window) }
+            offset += data.count
+            if active, offset % window == 0, offset < total {
+                #expect(await source.offset == offset)
+                let receipt = LANMessage.bodyReceived(id: id, offset: Int64(offset))
+                switch scenario {
+                case .wrongID: try await wire.send(.bodyReceived(id: UUID(), offset: Int64(offset)))
+                case .wrongOffset: try await wire.send(.bodyReceived(id: id, offset: Int64(offset + 1)))
+                case .earlyCommit: try await wire.send(.committed(id: id, result: .stored))
+                case .duplicate:
+                    try await wire.send(receipt)
+                    try await wire.send(receipt)
+                default:
+                    try await wire.send(receipt)
+                    continue
+                }
+                await #expect(throws: BackupError.disconnected) { _ = try await result.value }
+                return
+            }
+        }
+        guard case .endBody(id) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+        try await wire.send(.committed(id: id, result: .stored))
+        #expect(try await result.value == .stored)
+        await sender.disconnect()
+    }
+
+    @Test(arguments: [false, true])
+    func receivingWindowsDrainAfterStorageFailureAndRejectCrossingFrames(crossBoundary: Bool) async throws {
+        let (wire, server) = try await connectRawPeer()
+        defer { wire.cancel() }
+        let receiver = ReceivingLibrary(failFirstWrite: true)
+        try await approveRawBatch(count: 2, wire: wire, server: server, receiver: receiver,
+                                  ready: .ready(requiresBatch: true, bodyWindow: 196608))
+        let block = Data(repeating: 0x77, count: photoChunkSize)
+        let photo = descriptor(length: 6 * photoChunkSize)
+        for index in 0..<2 {
+            let id = UUID()
+            try await wire.send(.commit(id: id, photo: photo))
+            if crossBoundary {
+                try await wire.send(photoChunks: [block, block, block.dropLast()])
+                try await wire.send(bytes: Data([1, 2]))
+                await #expect(throws: BackupError.disconnected) {
+                    _ = try await wire.receiveControl(headerTimeout: .seconds(3))
+                }
+                return
+            }
+            try await wire.send(photoChunks: [block, block, block])
+            guard case .bodyReceived(id, 196608) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+                throw LANError.invalidMessage
+            }
+            if index == 1 { #expect(await receiver.receivedByteCount == 196_608) }
+            try await wire.send(photoChunks: [block, block, block])
+            try await wire.send(.endBody(id: id))
+            let result = try await wire.receiveControl(headerTimeout: .seconds(3))
+            if index == 0 {
+                guard case .itemError(id, let failure) = result, failure.code == .storage else {
+                    throw LANError.invalidMessage
+                }
+                #expect(await receiver.bytes == nil)
+            } else {
+                guard case .committed(id, .stored) = result else { throw LANError.invalidMessage }
+                #expect(await receiver.bytes == Data(repeating: 0x77, count: 393_216))
+            }
+        }
+        let end = UUID()
+        try await wire.send(.finishBatch(id: end, failed: 1))
+        guard case .batchFinished(end) = try await wire.receiveControl(headerTimeout: .seconds(3)) else {
+            throw LANError.invalidMessage
+        }
+    }
+
     enum CommitCase: CaseIterable, Sendable {
         case legacy, unknown, two, four, wrongID, rejectedItem, overLimit
     }
@@ -658,11 +777,12 @@ struct NetworkTests {
     }
 
     private func approveRawBatch(
-        count: Int, wire: LANWire, server: LANSession, receiver: any BackupReceiver
+        count: Int, wire: LANWire, server: LANSession, receiver: any BackupReceiver,
+        ready: LANMessage = .ready(requiresBatch: true)
     ) async throws {
         async let approval: Void = server.approve(receiver: receiver, onBatchOffer: { _ in true })
-        try await wire.send(.ready(requiresBatch: true))
-        guard case .ready(requiresBatch: true, commitWindow: _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
+        try await wire.send(ready)
+        guard case .ready(true, _, _, _) = try await wire.receiveControl(headerTimeout: .seconds(5)) else {
             throw LANError.invalidMessage
         }
         try await approval
@@ -685,9 +805,11 @@ private actor ReceivingLibrary: BackupReceiver {
     private(set) var commitCount = 0
     private let onChunk: @Sendable () -> Void
     private let rejectedDigest: String?
+    private let failFirstWrite: Bool
 
-    init(rejectedDigest: String? = nil, onChunk: @escaping @Sendable () -> Void = {}) {
+    init(rejectedDigest: String? = nil, failFirstWrite: Bool = false, onChunk: @escaping @Sendable () -> Void = {}) {
         self.rejectedDigest = rejectedDigest
+        self.failFirstWrite = failFirstWrite
         self.onChunk = onChunk
     }
 
@@ -701,6 +823,7 @@ private actor ReceivingLibrary: BackupReceiver {
         commitCount += 1
         var received = Data()
         while let bytes = try await body.read(maxBytes: 8 * 1024) {
+            if failFirstWrite && commitCount == 1 { throw BackupError.storage("fixture") }
             received.append(bytes)
             receivedByteCount += bytes.count
             onChunk()
@@ -737,9 +860,11 @@ private actor PhotoStages {
 private actor OutgoingBody: PhotoBody {
     let data: Data
     let failureOffset: Int?
+    let readLimit: Int
     var offset = 0
 
-    init(_ data: Data, failureOffset: Int? = nil) {
+    init(_ data: Data, failureOffset: Int? = nil, readLimit: Int = photoChunkSize) {
+        self.readLimit = readLimit
         self.data = data
         self.failureOffset = failureOffset
     }
@@ -747,7 +872,7 @@ private actor OutgoingBody: PhotoBody {
     func read(maxBytes: Int) throws -> Data? {
         if let failureOffset, offset >= failureOffset { throw BackupError.sourceUnavailable }
         guard offset < data.count else { return nil }
-        let length = min(maxBytes, data.count - offset)
+        let length = min(maxBytes, readLimit, data.count - offset)
         defer { offset += length }
         return data.subdata(in: offset..<(offset + length))
     }

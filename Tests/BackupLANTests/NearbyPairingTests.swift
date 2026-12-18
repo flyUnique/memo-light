@@ -34,6 +34,20 @@ struct NearbyPairingTests {
     }
 
     #if os(macOS)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOLIGHT_TEST_BONJOUR"] == "1"))
+    func nearbyLANUsesRandomServiceIDAndBonjour() async throws {
+        let host = try await LANHost.start(identity: TLSIdentity.generate(), route: .localNetwork, nearby: true)
+        await host.allowNearby()
+        let offer = host.nearbyOffer(psm: 0)
+        #expect(offer.id.uuid.6 >> 4 == 4)
+        #expect(host.miniProgramPayload == nil)
+        let client = try await LANSession.connect(nearby: offer)
+        let server = try await host.accept()
+        #expect(client.nearbyVerificationCode != nil && client.nearbyVerificationCode == server.nearbyVerificationCode)
+        await client.disconnect()
+        await server.waitForDisconnect()
+    }
+
     @Test func bluetoothOnlyListenerDoesNotAdmitAnUnboundLoopbackCandidate() async throws {
         let host = try await LANHost.startBluetooth(identity: TLSIdentity.generate())
         await host.allowNearby()

@@ -8,12 +8,18 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 
-enum class PairingFailure { INVALID_CODE, EXPIRED, IDENTITY, VERSION, NETWORK, TAILSCALE, RELAY, BLUETOOTH }
+enum class PairingFailure { INVALID_CODE, EXPIRED, CLOCK_MISMATCH, IDENTITY, VERSION, NETWORK, TAILSCALE, RELAY, BLUETOOTH }
 enum class PairingChannel { LAN, TAILSCALE, RELAY, BLUETOOTH }
 
 internal const val MAX_INVITATION_EXPIRY = 253_402_300_799L
 
 class PairingException(val failure: PairingFailure) : IOException(failure.name)
+
+/** Lookup budget for a local join only. The original expiry remains authoritative on the pinned host. */
+fun localJoinDeadline(expiresAt: Instant, now: Instant = Instant.now()): Instant {
+    if (expiresAt <= now.minusSeconds(86_400)) throw PairingException(PairingFailure.EXPIRED)
+    return maxOf(expiresAt, now.plusMillis(PAIRING_TIMEOUT_MS.toLong()))
+}
 
 internal sealed interface Destination {
     data object Bonjour : Destination
@@ -63,7 +69,16 @@ class LanInvitation internal constructor(
         private val ipv6Characters = Regex("[0-9a-f:.]+")
         private val tailnetPrefix = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())
 
-        fun parse(raw: String, now: Instant = Instant.now()): LanInvitation {
+        fun parse(raw: String, now: Instant = Instant.now()): LanInvitation =
+            decode(raw).also { it.checkExpiry(now) }
+
+        /** Parses a candidate for [LanConnection.join]. Only local candidates can ask a pinned host to verify expiry. */
+        fun parseForJoin(raw: String, now: Instant = Instant.now()): LanInvitation =
+            decode(raw).also {
+                if (it.channel == PairingChannel.LAN) localJoinDeadline(it.expiresAt, now) else it.checkExpiry(now)
+            }
+
+        private fun decode(raw: String): LanInvitation {
             if (raw.length > 1024) invalid()
             val code = raw.trim()
             val fields: List<String>
@@ -90,9 +105,7 @@ class LanInvitation internal constructor(
             decodePairingKey(fields[1])
             val fingerprint = decodePairingKey(fields[2])
             val expiry = fields[3].toLongOrNull()?.takeIf { it in 1..MAX_INVITATION_EXPIRY } ?: invalid()
-            return LanInvitation(id, fields[1], fingerprint, Instant.ofEpochSecond(expiry), destination).also {
-                it.checkExpiry(now)
-            }
+            return LanInvitation(id, fields[1], fingerprint, Instant.ofEpochSecond(expiry), destination)
         }
 
         private fun routed(fields: List<String>): Destination {

@@ -62,19 +62,40 @@ final class RepositoryTests: XCTestCase {
         XCTAssertEqual(records.count, 1)
     }
 
-    func testIncompletePNGWithMatchingDescriptorIsNotPublished() async throws {
+    func testMalformedPNGWithMatchingDescriptorIsNotPublishedOrPrepared() async throws {
         let location = temporaryLibrary()
         defer { try? FileManager.default.removeItem(at: location) }
         let repository = try FileBackupRepository(root: location)
-        let incomplete = Data(Self.png.prefix(46))
-        do {
-            _ = try await repository.commit(descriptor(bytes: incomplete), body: TestBody(incomplete))
-            XCTFail("an incomplete source file was accepted")
-        } catch let error as BackupError {
-            XCTAssertEqual(error, .unsupportedFormat)
+        let file = temporaryLibrary().appendingPathExtension("jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = FilePhotoSource(files: [file])
+        var shortIDAT = Self.png
+        shortIDAT[36] -= 1
+        var invalidCRC = Self.png
+        invalidCRC[51] ^= 1
+        let end = Self.png.suffix(12)
+        for bytes in [
+            Data(Self.png.prefix(46)), shortIDAT, invalidCRC,
+            Self.png + Data("extra".utf8), Self.png + end,
+            Self.png.prefix(33) + end, Self.png.dropLast() + Data([0])
+        ] {
+            try bytes.write(to: file)
+            do {
+                let snapshot = try await source.prepare(source.itemIDs[0])
+                snapshot.discard()
+                XCTFail("a malformed PNG was prepared for a probe")
+            } catch let error as BackupError {
+                XCTAssertEqual(error, .unsupportedFormat)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            do {
+                _ = try await repository.commit(descriptor(bytes: bytes), body: TestBody(bytes))
+                XCTFail("a malformed PNG was accepted")
+            } catch let error as BackupError {
+                XCTAssertEqual(error, .unsupportedFormat)
+            }
         }
-        let records = try await repository.list().records
-        XCTAssertTrue(records.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: location.path), [".memolight-format"])
     }
 
     func testJPEGRequiresTheMainImageEndMarkerAndPreservesTrailingBytes() async throws {
@@ -260,29 +281,30 @@ final class RepositoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: metadataURL), originalMetadata)
     }
 
-    func testProbePreservesAndReportsATruncatedJPEGFromAnOlderLibrary() async throws {
+    func testProbePreservesAndReportsMalformedPhotosFromAnOlderLibrary() async throws {
         let root = temporaryLibrary()
         defer { try? FileManager.default.removeItem(at: root) }
         let repository = try FileBackupRepository(root: root)
-        let truncated = Data(Self.jpeg.dropLast(2))
-        let photo = descriptor(name: "old.jpg", bytes: truncated)
-        let folder = root.appendingPathComponent(photo.digest)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let metadata = try JSONSerialization.data(withJSONObject: [
-            "photo": ["digest": photo.digest, "byteCount": photo.byteCount, "displayName": photo.displayName],
-            "fileExtension": "jpg"
-        ])
-        try metadata.write(to: folder.appendingPathComponent("metadata.json"))
-        let payload = folder.appendingPathComponent("photo.jpg")
-        try truncated.write(to: payload)
+        for (ext, bytes) in [("jpg", Data(Self.jpeg.dropLast(2))), ("png", Self.png + Self.png.suffix(12))] {
+            let photo = descriptor(name: "old.\(ext)", bytes: bytes)
+            let folder = root.appendingPathComponent(photo.digest)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let metadata = try JSONSerialization.data(withJSONObject: [
+                "photo": ["digest": photo.digest, "byteCount": photo.byteCount, "displayName": photo.displayName],
+                "fileExtension": ext
+            ])
+            try metadata.write(to: folder.appendingPathComponent("metadata.json"))
+            let payload = folder.appendingPathComponent("photo.\(ext)")
+            try bytes.write(to: payload)
 
-        do {
-            _ = try await repository.probe(photo)
-            XCTFail("an incomplete legacy photo was acknowledged")
-        } catch let error as BackupError {
-            XCTAssertEqual(error, .corruptBackup)
+            do {
+                _ = try await repository.probe(photo)
+                XCTFail("a malformed legacy photo was acknowledged")
+            } catch let error as BackupError {
+                XCTAssertEqual(error, .corruptBackup)
+            }
+            XCTAssertEqual(try Data(contentsOf: payload), bytes)
         }
-        XCTAssertEqual(try Data(contentsOf: payload), truncated)
     }
 
     func testUnknownLibraryVersionPreservesContents() throws {
@@ -435,7 +457,7 @@ final class RepositoryTests: XCTestCase {
         return PhotoDescriptor(digest: digest, byteCount: Int64(bytes.count), displayName: name)
     }
 
-    static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")!
+    static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")!
     static let widePNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII=")!
     static let jpeg = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AA3//2Q==")!
 }

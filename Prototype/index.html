@@ -534,6 +534,9 @@
     const prepared = new WeakMap();
     let sendReview;
     let nearbyTimer;
+    // The prototype's six-digit samples never contain a real pairing credential.
+    let expiredSample;
+    const demoJoinCode = () => state.code || (expiredSample === '824619' ? '824620' : '824619');
     let extraTimer;
     let groupTimer;
     let demoNearbyId = 0x8C21F3;
@@ -1553,6 +1556,7 @@
     function expireNearby() {
       const wasNearby = state.nearby;
       const wasWeb = state.web;
+      if (!wasNearby && !wasWeb) expiredSample = state.code;
       const shouldRefocus = document.activeElement?.closest('.pair-slot');
       resetPairing();
       state.nearbyExpired = wasNearby;
@@ -2009,7 +2013,7 @@
             const device = state.phoneCreator ? `设备 ${state.primaryId} · ${channels[state.activeChannel]}` : '连接附近的手机 · 局域网';
             showModal('查找附近设备', `<p>选择另一台设备发出的邀请。</p><div class="action-row">${action(device, 'mac-connect', 'nearby')}</div>`);
           } else {
-            showModal('使用配对码连接', `<p>将另一台设备的配对码粘贴到这里。演示配对码为 ${state.code || '824619'}。</p>
+            showModal('使用配对码连接', `<p>将另一台设备的配对码粘贴到这里。演示配对码为 ${demoJoinCode()}。</p>
               <label>配对码 <input id="demo-join-code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
               <p id="demo-join-feedback" role="status"></p><div class="action-row">
               ${action('连接设备', 'mac-connect', 'code')}${action('取消', 'cancel-join', '', 'secondary')}</div>`);
@@ -2021,8 +2025,10 @@
           return;
         case 'mac-connect':
           if (hasSession() || !modal.open) return;
-          if (value === 'code' && byId('demo-join-code').value.trim() !== (state.code || '824619')) {
-            byId('demo-join-feedback').textContent = '配对码不符，请核对并粘贴另一台设备的新配对码。';
+          if (value === 'code' && byId('demo-join-code').value.trim() !== demoJoinCode()) {
+            byId('demo-join-feedback').textContent = byId('demo-join-code').value.trim() === expiredSample
+              ? '配对码已过期，请在创建邀请的设备上生成新的配对码。'
+              : '配对码不符，请核对并粘贴另一台设备的新配对码。';
             byId('demo-join-code').select();
             return;
           }

@@ -11,6 +11,7 @@ import com.memolight.protocol.NearbyStream
 import com.memolight.protocol.PairingChannel
 import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
+import com.memolight.protocol.localJoinDeadline
 import com.memolight.desktop.storage.SecretProtection
 import com.memolight.desktop.storage.desktopSecretProtection
 import java.io.Closeable
@@ -130,17 +131,16 @@ internal class DesktopPairing(
     )
 
     suspend fun join(code: String): LanConnection {
-        val invitation = LanInvitation.parse(code)
+        val invitation = LanInvitation.parseForJoin(code)
         if (invitation.channel != PairingChannel.LAN) {
             return connect { it.join(invitation); it }
         }
-        val endpoints = services.resolve(invitation.serviceName, invitation.expiresAt)
-        return tryAddresses(endpoints) { endpoint -> connect { it.join(invitation, endpoint); it } }
+        return LanConnection().also { it.joinLocal(invitation, ::localLanLink, services::resolve) }
     }
 
     suspend fun joinNearby(offer: NearbyOffer): DesktopNearbyPairing {
         if (offer.psm != 0) throw PairingException(PairingFailure.BLUETOOTH)
-        val endpoints = services.resolve(offer.serviceName, offer.expiresAt)
+        val endpoints = services.resolve(offer.serviceName, localJoinDeadline(offer.expiresAt))
         return tryAddresses(endpoints) { endpoint ->
             connect { DesktopNearbyPairing(it, it.joinNearby(offer, endpoint)) }
         }
@@ -163,6 +163,9 @@ internal class DesktopPairing(
     ): T {
         val route = when (requestedRoute) {
             is HostRoute.Tailnet -> HostRoute.Tailnet(resolveTailnetAddress(requestedRoute.address))
+            is HostRoute.Lan -> if (!nearby && requestedRoute.web == null && requestedRoute.bindAddress == null) {
+                HostRoute.Lan(link = withContext(Dispatchers.IO) { localLanLink() })
+            } else requestedRoute
             else -> requestedRoute
         }
         val identity = withContext(Dispatchers.IO) { DesktopIdentity.load(dataDirectory, protection) }

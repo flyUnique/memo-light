@@ -70,6 +70,62 @@ class LanPairingTest {
     }
 
     @Test
+    fun fastClockChecksTheExactInvitationBeforeSendingAnyCredential() = withTestIdentity { context, fingerprint ->
+        val expiry = Instant.now().minusSeconds(180).epochSecond
+        val current = invitation(fingerprint)
+        val candidate = LanInvitation(current.id, current.token, fingerprint, Instant.ofEpochSecond(expiry), Destination.Bonjour)
+        for (nearby in listOf(false, true)) {
+            withPeer(context, { wire ->
+                val check = wire.control()
+                assertEquals("checkInvitation", check.name)
+                assertEquals(setOf("version", "id", "expiresAt"), check.fields.keys)
+                assertEquals(3, check.integer("version"))
+                assertEquals("00112233-4455-6677-8899-aabbccddeeff", check.string("id"))
+                assertEquals(expiry, check.long("expiresAt"))
+                wire.send(check.reply("invitationCurrent", "expiresAt" to JsonPrimitive(expiry)))
+                val hello = wire.control()
+                if (nearby) {
+                    assertEquals("nearbyHello", hello.name)
+                    assertEquals(32, Base64.getDecoder().decode(hello.string("nonce")).size)
+                } else {
+                    assertEquals("hello", hello.name)
+                    assertEquals(candidate.token, hello.string("token"))
+                }
+                wire.send(Control.decode("""{"accepted":{"version":3}}"""))
+            }) { endpoint ->
+                LanConnection().use { client ->
+                    if (nearby) client.joinNearby(NearbyOffer(candidate.id, fingerprint, candidate.expiresAt, 0), endpoint)
+                    else client.join(candidate, endpoint)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unverifiedClockCheckNeverReleasesTheCredential() = withTestIdentity { context, fingerprint ->
+        val expiry = Instant.now().minusSeconds(180).epochSecond
+        val current = invitation(fingerprint)
+        val candidate = LanInvitation(current.id, current.token, fingerprint, Instant.ofEpochSecond(expiry), Destination.Bonjour)
+        for (response in listOf(
+            """{"invitationCurrent":{"id":"${UUID.randomUUID()}","expiresAt":$expiry}}""",
+            """{"invitationCurrent":{"id":"${candidate.id}","expiresAt":${expiry + 1}}}""",
+            """{"invitationCurrent":{"id":"${candidate.id}","expiresAt":"$expiry"}}""",
+            """{"accepted":{"version":3}}""", """{"expiredInvitation":{}}""", null,
+        )) {
+            withPeer(context, { wire ->
+                assertEquals("checkInvitation", wire.control().name)
+                if (response != null) {
+                    wire.send(Control.decode(response))
+                    assertFailsWith<IOException> { wire.control() }
+                }
+            }) { endpoint ->
+                val error = assertFailsWith<PairingException> { LanConnection().use { it.join(candidate, endpoint) } }
+                assertEquals(if (response?.contains("expiredInvitation") == true) PairingFailure.EXPIRED else PairingFailure.CLOCK_MISMATCH, error.failure)
+            }
+        }
+    }
+
+    @Test
     fun crossedOffersRemainRecoverableOnTheSameConnection() = withTestIdentity { context, fingerprint ->
         withPeer(context, { wire ->
             assertEquals("hello", wire.control().name)
@@ -508,54 +564,53 @@ class LanPairingTest {
         assertEquals(count, offer.integer("total"))
         wire.send(offer.reply("batchDecision", "accepted" to JsonPrimitive(true)))
     }
+}
 
-    private fun Control.reply(name: String, vararg fields: Pair<String, JsonElement>) =
-        Control.of(name, "id" to JsonPrimitive(string("id")), *fields)
+internal fun Control.reply(name: String, vararg fields: Pair<String, JsonElement>) =
+    Control.of(name, "id" to JsonPrimitive(string("id")), *fields)
 
-    private fun withSender(fingerprint: ByteArray, endpoint: InetSocketAddress, use: suspend CoroutineScope.(BackupSession) -> Unit) =
-        runBlocking {
-            LanConnection().use { connection ->
-                connection.join(invitation(fingerprint), endpoint)
-                connection.approve()
-                val unused = object : BackupLibrary {
-                    override fun contains(photo: BackupPhoto): Boolean = error("Unexpected lookup")
-                    override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean = error("Unexpected commit")
-                }
-                BackupSession(connection, this, unused, { error("Unexpected incoming batch") }, { _, _ -> }, {}).use { session ->
-                    session.start()
-                    withTimeout(10_000) { use(session) }
-                }
+internal fun withSender(fingerprint: ByteArray, endpoint: InetSocketAddress, use: suspend CoroutineScope.(BackupSession) -> Unit) =
+    runBlocking {
+        LanConnection().use { connection ->
+            connection.join(invitation(fingerprint), endpoint)
+            connection.approve()
+            val unused = object : BackupLibrary {
+                override fun contains(photo: BackupPhoto): Boolean = error("Unexpected lookup")
+                override fun store(photo: BackupPhoto, body: (OutputStream) -> Unit): Boolean = error("Unexpected commit")
             }
-        }
-
-    private fun invitation(fingerprint: ByteArray): LanInvitation {
-        val encoder = Base64.getEncoder()
-        return LanInvitation.parse(
-            "memolight-backup:1:00112233-4455-6677-8899-AABBCCDDEEFF:" +
-                encoder.encodeToString(ByteArray(32) { 1 }) + ":" +
-                encoder.encodeToString(fingerprint) + ":" + Instant.now().plusSeconds(120).epochSecond,
-        )
-    }
-
-    private fun withPeer(context: SSLContext, server: (Wire) -> Unit, client: (InetSocketAddress) -> Unit) {
-        val loopback = InetAddress.getByName("127.0.0.1")
-        val workers = Executors.newSingleThreadExecutor()
-        try {
-            (context.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket).use { listener ->
-                val serverResult = workers.submit {
-                    (listener.accept() as SSLSocket).use { socket ->
-                        socket.soTimeout = 5000
-                        server(Wire(socket.inputStream, socket.outputStream))
-                    }
-                }
-                client(InetSocketAddress(loopback, listener.localPort))
-                serverResult.get(8, TimeUnit.SECONDS)
+            BackupSession(connection, this, unused, { error("Unexpected incoming batch") }, { _, _ -> }, {}).use { session ->
+                session.start()
+                withTimeout(10_000) { use(session) }
             }
-        } finally {
-            workers.shutdownNow()
         }
     }
 
+internal fun invitation(fingerprint: ByteArray): LanInvitation {
+    val encoder = Base64.getEncoder()
+    return LanInvitation.parse(
+        "memolight-backup:1:00112233-4455-6677-8899-AABBCCDDEEFF:" +
+            encoder.encodeToString(ByteArray(32) { 1 }) + ":" +
+            encoder.encodeToString(fingerprint) + ":" + Instant.now().plusSeconds(120).epochSecond,
+    )
+}
+
+internal fun withPeer(context: SSLContext, server: (Wire) -> Unit, client: (InetSocketAddress) -> Unit) {
+    val loopback = InetAddress.getByName("127.0.0.1")
+    val workers = Executors.newSingleThreadExecutor()
+    try {
+        (context.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket).use { listener ->
+            val serverResult = workers.submit {
+                (listener.accept() as SSLSocket).use { socket ->
+                    socket.soTimeout = 5000
+                    server(Wire(socket.inputStream, socket.outputStream))
+                }
+            }
+            client(InetSocketAddress(loopback, listener.localPort))
+            serverResult.get(8, TimeUnit.SECONDS)
+        }
+    } finally {
+        workers.shutdownNow()
+    }
 }
 
 internal fun withTestIdentity(test: (SSLContext, ByteArray) -> Unit) {

@@ -24,7 +24,7 @@ enum PhotoFileFormat: String {
             try checkHEICBoxLengths(file)
             return .heic
         case UTType.png.identifier:
-            try checkPNGEnding(file)
+            guard try validatePNGIfPresent(at: file) else { throw BackupError.unsupportedFormat }
             return .png
         default: throw BackupError.unsupportedFormat
         }
@@ -85,17 +85,6 @@ enum PhotoFileFormat: String {
             }
             return bytes.startIndex + base.distance(to: match)
         }
-    }
-
-    private static func checkPNGEnding(_ file: URL) throws {
-        // ImageIO may report a complete image after reading only part of the PNG.
-        let endMarker = Data([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        let length = try handle.seekToEnd()
-        guard length >= endMarker.count else { throw BackupError.unsupportedFormat }
-        try handle.seek(toOffset: length - UInt64(endMarker.count))
-        guard try handle.read(upToCount: endMarker.count) == endMarker else { throw BackupError.unsupportedFormat }
     }
 
     private static func checkHEICBoxLengths(_ file: URL) throws {

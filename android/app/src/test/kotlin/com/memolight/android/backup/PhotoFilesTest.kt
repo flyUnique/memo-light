@@ -8,6 +8,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -19,6 +20,33 @@ class PhotoFilesTest {
     private val bytes = byteArrayOf(12, 34, 56)
     private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     private val descriptor = BackupPhoto(hash, bytes.size.toLong(), "原件.jpg")
+
+    @Test
+    fun pngValidationBlocksPublicationAndPreservesMalformedExistingCopies() = withLibrary { _, root ->
+        // Exercise the format check that follows BitmapFactory's platform-specific bounds check.
+        val files = PhotoFiles(root, checkNotNull(root.parentFile)) { file ->
+            PhotoFormat.checkPng(file)
+            PhotoFormat.PNG
+        }
+        val png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")
+        val item = descriptorFor(png, "valid.png")
+        assertTrue(files.store(item) { it.write(png) })
+        assertTrue(files.contains(item))
+        val repeated = png + png.copyOfRange(png.size - 12, png.size)
+        val badCrc = png.clone().apply { this[51] = 0 }
+        for (bad in listOf(repeated, png + "extra".toByteArray(), badCrc)) {
+            assertEquals(PhotoFailure.UNSUPPORTED, assertFailsWith<PhotoException> {
+                files.store(descriptorFor(bad, "bad.png")) { it.write(bad) }
+            }.failure)
+        }
+        assertEquals(listOf(item.digest), root.list().orEmpty().toList())
+
+        val legacy = descriptorFor(repeated, "old.png")
+        val entry = root.resolve(legacy.digest).apply { check(mkdir()) }
+        val original = entry.resolve("photo.png").apply { writeBytes(repeated) }
+        assertEquals(PhotoFailure.CORRUPT, assertFailsWith<PhotoException> { files.contains(legacy) }.failure)
+        assertContentEquals(repeated, original.readBytes())
+    }
 
     @Test
     fun commitsOnceAndVerifiesThePublishedOriginalOnReplay() = withLibrary { files, _ ->

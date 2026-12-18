@@ -3,10 +3,11 @@ import Foundation
 import Network
 
 actor PairingListener {
-    private let invitation: LANInvitation
+    private(set) var invitation: LANInvitation
     private let listener: NWListener
     private let web: WebTransfer?
     private let bluetoothOnly: Bool
+    private let allowsClockCheck: Bool
     private var tunnel: RelayTunnel?
     private var candidates: [UUID: Task<Void, Never>] = [:]
     private var bluetoothSource: NWEndpoint.Port?
@@ -19,7 +20,9 @@ actor PairingListener {
     private var waiting: CheckedContinuation<LANSession, any Error>?
     private var result: Result<LANSession, any Error>?
 
-    init(invitation: LANInvitation, listener: NWListener, bluetoothOnly: Bool = false, web: WebTransfer? = nil) {
+    init(invitation: LANInvitation, listener: NWListener, allowsClockCheck: Bool = false,
+         bluetoothOnly: Bool = false, web: WebTransfer? = nil) {
+        self.allowsClockCheck = allowsClockCheck
         self.web = web
         self.invitation = invitation
         self.listener = listener
@@ -34,13 +37,17 @@ actor PairingListener {
         for peer in pendingBluetoothPeers.values { peer.cancel() }
     }
 
-    func listen(advertise: Bool) async throws -> UInt16 {
+    func listen(advertise: Bool, link: LANSubnet? = nil) async throws -> UInt16 {
         let (states, continuation) = AsyncThrowingStream<Void, any Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
         listener.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .ready where !advertise:
-                continuation.yield(())
-                continuation.finish()
+            case .ready:
+                if advertise {
+                    Task { await self?.publishService(link: link) }
+                } else {
+                    continuation.yield(())
+                    continuation.finish()
+                }
             case .waiting(.posix(.EADDRNOTAVAIL)), .failed(.posix(.EADDRNOTAVAIL)):
                 continuation.finish(throwing: NWError.posix(.EADDRNOTAVAIL))
             case .waiting(.dns(localNetworkPolicyDenied)), .failed:
@@ -53,9 +60,10 @@ actor PairingListener {
             }
         }
         if advertise {
-            let expectedName = invitation.serviceName
-            listener.serviceRegistrationUpdateHandler = { change in
-                if case .add(.service(let name, _, _, _)) = change, name == expectedName {
+            listener.serviceRegistrationUpdateHandler = { [weak self] change in
+                guard case .add(.service(let name, _, _, _)) = change else { return }
+                Task {
+                    guard let expected = await self?.invitation.serviceName, name == expected else { return }
                     continuation.yield(())
                     continuation.finish()
                 }
@@ -84,6 +92,16 @@ actor PairingListener {
         try Task.checkCancellation()
         guard let port = listener.port?.rawValue, port > 0 else { throw LANError.networkUnavailable }
         return port
+    }
+
+    // The system assigns the temporary port only when ready. Publish that same ID in Bonjour and the QR.
+    private func publishService(link: LANSubnet?) {
+        guard !stopped, listener.service == nil, let port = listener.port else { return }
+        if let link {
+            invitation = LANInvitation(id: link.serviceID(invitation.id, port: port.rawValue), token: invitation.token,
+                                       fingerprint: invitation.fingerprint, expiresAt: invitation.expiresAt)
+        }
+        listener.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
     }
 
     func registerRelay(
@@ -176,11 +194,19 @@ actor PairingListener {
         let wire = LANWire(connection, webSocket: web != nil)
         candidates[id] = Task { [weak self] in
             do {
-                let request = try await before(web == nil ? .seconds(5) : LANWire.pairingTimeout) { () -> LANMessage? in
+                let request = try await before(web == nil ? .seconds(5) : LANWire.pairingTimeout) { [weak self] () -> LANMessage? in
                     try await wire.start()
                     if let web {
                         guard let port, try await web.upgrade(wire, port: port) else { return nil }
                     }
+                    let first = try await wire.receiveControl()
+                    guard case .checkInvitation(let version, let id, let expiry) = first else { return first }
+                    guard await self?.isCurrent(version: version, id: id, expiresAt: expiry) == true else {
+                        try await wire.send(.expiredInvitation)
+                        return nil
+                    }
+                    try await wire.send(.invitationCurrent(id: id, expiresAt: expiry))
+                    // The same candidate, deadline and one-use credential still govern the actual hello.
                     return try await wire.receiveControl()
                 }
                 guard let request, let self else {
@@ -194,6 +220,12 @@ actor PairingListener {
                 await self?.removeCandidate(id)
             }
         }
+    }
+
+    private func isCurrent(version: Int, id: String, expiresAt: Int64) -> Bool {
+        allowsClockCheck && !stopped && !consumed && version == LANWire.version &&
+            id == invitation.id.uuidString.lowercased() &&
+            expiresAt == Int64(invitation.expiresAt.timeIntervalSince1970) && invitation.expiresAt > Date()
     }
 
     func allowNearby() {

@@ -118,6 +118,25 @@ class DesktopLibraryTest {
     }
 
     @Test
+    fun pngWithTrailingContentIsNeitherPreparedNorPublished() = withLibrary { directory, library ->
+        val source = directory.resolve("photo.jpg")
+        val png = photo("png")
+        val end = png.copyOfRange(png.size - 12, png.size)
+        for (bad in listOf(png + end, png + "extra".toByteArray(), png.copyOf(33) + end, png.copyOf(png.size - 1))) {
+            Files.write(source, bad)
+            assertEquals(PhotoFailure.UNSUPPORTED, assertFailsWith<PhotoException> {
+                library.prepare(source) {}.close()
+            }.failure)
+            assertContentEquals(bad, Files.readAllBytes(source))
+            assertEquals(0L, Files.list(directory.resolve("cache")).use { it.count() })
+            assertEquals(PhotoFailure.UNSUPPORTED, assertFailsWith<PhotoException> {
+                library.store(descriptor(bad)) { it.write(bad) }
+            }.failure)
+        }
+        assertTrue(library.list().isEmpty())
+    }
+
+    @Test
     fun partialAndMalformedFilesNeverBecomeVisible() = withLibrary { directory, library ->
         val contents = photo("jpeg")
         val metadata = descriptor(contents)

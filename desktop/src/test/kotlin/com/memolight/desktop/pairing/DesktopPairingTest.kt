@@ -76,6 +76,17 @@ class DesktopPairingTest {
     }
 
     @Test
+    fun hintsUseOnlyRecognizablePhysicalWifiOrEthernetAdapters() {
+        for (name in listOf("eth0", "enp0s3", "wlan1", "wlp2s0", "en0", "Wi-Fi", "Ethernet 2")) {
+            assertTrue(supportsLanHint(name, ""), name)
+        }
+        for ((name, display) in listOf("wwan0" to "Mobile", "utun1" to "", "eth1" to "Virtual adapter",
+            "eth2" to "Bluetooth PAN", "wlan3" to "Tailscale", "custom" to "Unknown")) {
+            assertFalse(supportsLanHint(name, display), name)
+        }
+    }
+
+    @Test
     fun localInvitationUsesTheAdvertisedEndpointAndKeepsTheAcceptedConnection() = withDirectory { directory ->
         runBlocking {
             withTimeout(15_000) {
@@ -85,6 +96,10 @@ class DesktopPairingTest {
                 val server = async { desktop.host(HostRoute.Lan(loopback)) { code, _, _ -> invitation.complete(code) } }
                 val code = invitation.await()
                 assertEquals(PairingChannel.LAN, LanInvitation.parse(code).channel)
+                // A locally stale candidate is discovered, but changing the expiry cannot fool the host.
+                val stale = code.substringBeforeLast(':') + ":" + Instant.now().minusSeconds(180).epochSecond
+                assertEquals(PairingFailure.EXPIRED, assertFailsWith<PairingException> { desktop.join(stale) }.failure)
+                assertEquals(LanInvitation.parse(code).serviceName, services.resolvedName)
                 desktop.join(code).use { client ->
                     server.await().use { receiver ->
                         assertEquals(LanInvitation.parse(code).serviceName, services.resolvedName)
@@ -173,6 +188,7 @@ class DesktopPairingTest {
         }
 
         override suspend fun resolve(name: String, expiresAt: Instant): List<InetSocketAddress> {
+            assertTrue(expiresAt > Instant.now())
             resolvedName = name
             assertEquals(this.name, name)
             return listOf(endpoint)

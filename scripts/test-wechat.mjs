@@ -68,7 +68,7 @@ async function receiver({ inspect = async () => null, publish = async () => {} }
     await peer('ready', { requiresBatch: true });
     assert.equal(writes.length, 1);
     action({ type: 'confirm' });
-    assert.deepEqual(writes[1], { ready: { requiresBatch: true } });
+    assert.deepEqual(writes[1], { ready: { requiresBatch: true, bodyWindow: 196608 } });
     await peer('offerBatch', { id: uuid, total: 1 });
     assert.equal(events.at(-1).type, 'review');
     assert.equal(writes.length, 2);
@@ -240,4 +240,35 @@ test('only pre-connect failures allow an unexpired retry and late callbacks cann
     page.onUnload();
     scan.success({ result: live });
     assert.equal(page.data.phase, 'offline');
+});
+
+test('only a pinned host can confirm a clock-skewed app invitation before hello', () => {
+    const expires = expiry * 1000;
+    const id = uuid.toLowerCase();
+    for (const delta of [300000, -300000]) {
+        const ticket = invitations.forJoin(code, now + delta);
+        assert.equal(ticket.id, id);
+        assert.equal(ticket.expires, expires);
+        assert.throws(() => invitations.forJoin(code, expires + 86400000));
+        assert.throws(() => invitations.forJoin(code, expires - 86400000));
+        for (const [name, fields] of [['invitationCurrent', {id, expiresAt: expiry}],
+            ['invitationCurrent', {id: randomUUID(), expiresAt: expiry}],
+            ['invitationCurrent', {id, expiresAt: expiry + 1}], ['expiredInvitation', {}], ['accepted', {version: 3}]]) {
+            const writes = [], events = [];
+            const context = { postMessage: e => events.push(e), close() {} };
+            const socket = { readyState: 1, bufferedAmount: 0, close() {},
+                send(bytes) { writes.push(JSON.parse(codec.decode(bytes.subarray(5)))); } };
+            transfer({context, socket, codec, startTimer() {}, cancelTimer() {}});
+            context.onmessage({data: {type: 'connect', token: ticket.token, verification: {id, expiresAt: expiry}}});
+            assert.deepEqual(writes.splice(0), [{checkInvitation: {id, expiresAt: expiry, version: 3}}]);
+            socket.onFrame(1, codec.encode(JSON.stringify({[name]: fields})));
+            if (fields.id === id && fields.expiresAt === expiry) {
+                assert.deepEqual(writes, [{hello: {version: 3, token: key}}]);
+                assert.equal(events.length, 0);
+            } else {
+                assert.equal(writes.length, 0);
+                assert.equal(events.at(-1).type, 'closed');
+            }
+        }
+    }
 });

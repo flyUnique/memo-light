@@ -31,7 +31,7 @@ function frame(message) {
     return Buffer.concat([header, payload]);
 }
 
-function session(clock) {
+function session(clock, bodyWindow) {
     const events = [], writes = [];
     let socket, stopped = false;
     class Socket {
@@ -79,11 +79,11 @@ function session(clock) {
     action('connect', {host: '192.168.1.2:8080', token: fixture.messages[0].hello.token});
     socket.onopen();
     assert.deepEqual(writes.shift(), fixture.messages[0]);
-    peer(fixture.messages[1], {ready: {requiresBatch: true, commitWindow: 4}});
+    peer(fixture.messages[1], {ready: {requiresBatch: true, commitWindow: 4, bodyWindow}});
     assert.equal(events.at(-1).type, 'confirm');
     assert.equal(writes.length, 0);
     action('confirm');
-    assert.deepEqual(writes.shift(), fixture.messages[2]);
+    assert.deepEqual(writes.shift(), comparisonPage ? fixture.messages[2] : {ready: {requiresBatch: true, bodyWindow: 196608}});
     assert.equal(events.at(-1).type, 'paired');
     function begin(files, retry = false) {
         action('offer', {files, retry});
@@ -828,4 +828,78 @@ test('truncated headers, invalid UTF-8 and oversized control or data frames clos
         assert.equal(events.at(-1).type, 'closed');
         assert.equal(writes.length, 0);
     }
+});
+
+test('negotiated uploads stop at each 192 KiB and only the final receipt counts', async () => {
+    const span = 196608;
+    const payload = randomBytes(2 * span + 29);
+    for (const mode of ['ok', 'wrongOffset', 'wrongId', 'earlyCommit', 'legacy']) {
+        const {begin, next, writes, peer, events, finish} = session(null, mode === 'legacy' ? String(span) : span);
+        begin([new File([payload], 'sample.jpg')]);
+        peer({presence: {id: (await next('probe')).id, result: 'missing'}});
+        const {id} = await next('commit');
+        for (let offset = span; mode !== 'legacy' && offset < payload.length; offset += span) {
+            await tick();
+            assert.deepEqual(Buffer.concat(writes.splice(0)), payload.subarray(offset - span, offset));
+            if (mode === 'earlyCommit') peer({committed: {id, result: 'stored'}});
+            else peer({bodyReceived: {id: mode === 'wrongId' ? randomUUID() : id, offset: mode === 'wrongOffset' ? offset + 1 : offset}});
+            if (mode !== 'ok') break;
+        }
+        if (!['ok', 'legacy'].includes(mode)) {
+            assert.equal(events.at(-1).type, 'closed');
+            assert.equal(events.at(-1).summary.stored, 0);
+            continue;
+        }
+        for (let i = 0; i < 100 && !writes.at(-1)?.endBody; ++i) await tick();
+        assert.deepEqual(writes.pop(), {endBody: {id}});
+        assert.deepEqual(Buffer.concat(writes.splice(0)), mode === 'ok' ? payload.subarray(2 * span) : payload);
+        peer({committed: {id, result: 'stored'}});
+        assert.equal((await finish()).stored, 1);
+    }
+});
+
+test('download credits count consumed bytes only, reject boundary crossing and drain a failed body', () => {
+    for (const mode of ['drain', 'exact', 'overflow']) {
+        const {peer, accept, events, take, writes} = session(null, 196608);
+        const id = randomUUID();
+        accept(1);
+        peer({commit: {id, photo: {...descriptor(png), byteCount: mode === 'exact' ? 196608 : 196620,
+                                     displayName: mode === 'drain' ? '' : 'file.png'}}});
+        peer(Buffer.alloc(65536), Buffer.alloc(65536), Buffer.alloc(65535));
+        assert.equal(writes.length, 0);
+        peer(Buffer.alloc(mode === 'overflow' ? 2 : 1));
+        if (mode === 'overflow') {
+            assert.equal(events.at(-1).type, 'closed');
+            continue;
+        }
+        if (mode === 'drain') {
+            assert.deepEqual(take('bodyReceived'), {id, offset: 196608});
+            peer(Buffer.alloc(12));
+        }
+        assert.equal(writes.length, 0);
+        peer({endBody: {id}});
+        assert.equal(take('itemError').id, id);
+    }
+});
+
+test('PNG validation precedes upload probes across read boundaries, even with misleading names', async () => {
+    const chunk = Buffer.alloc(262144 - png.length + 14);
+    chunk.writeUInt32BE(chunk.length - 12);
+    chunk.write('tEXt', 4);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    const large = Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)]);
+    const badDepth = Buffer.from(png);
+    badDepth[24] = 0;
+    badDepth.writeUInt32BE(crc32(badDepth.subarray(12, 29)), 29);
+    const corrupt = Buffer.from(large);
+    corrupt[corrupt.length - 13] ^= 1;
+    const {begin, next, peer, finish} = session();
+    begin([large, corrupt, Buffer.concat([png, png.subarray(-12)]), large.subarray(0, -1), badDepth, png]
+        .map(b => new File([b], 'source.jpg')));
+    for (const original of [large, png]) {
+        const {id, photo} = await next('probe');
+        assert.equal(photo.digest, digest(original));
+        peer({presence: {id, result: 'alreadyPresent'}});
+    }
+    assert.deepEqual((await finish()).failedIndices, [2, 3, 4, 5]);
 });

@@ -31,6 +31,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -115,30 +117,50 @@ internal class BluetoothDiscovery(private val context: Context) {
     private suspend fun <T> withOffer(device: BluetoothDevice, use: suspend (GattOffer) -> T): T {
         var read: GattOffer? = null
         try {
-            val offer = withTimeoutOrNull(5_000) { connectGatt(device).also { read = it } } ?: throw bluetoothFailure()
+            val offer = try {
+                readNearbyOffer { fallback ->
+                    read?.closeIfUnattached()
+                    if (manager?.adapter?.isEnabled != true) throw PairingException(PairingFailure.BLUETOOTH)
+                    withTimeoutOrNull(5_000) { connectGatt(device, fallback).also { read = it } } ?: throw bluetoothFailure()
+                }
+            } catch (_: SecurityException) {
+                throw bluetoothFailure()
+            }
             return use(offer)
         } finally {
             read?.closeIfUnattached()
         }
     }
 
-    private suspend fun connectGatt(device: BluetoothDevice): GattOffer =
+    private suspend fun connectGatt(device: BluetoothDevice, fallback: Boolean): GattOffer =
         suspendCancellableCoroutine { continuation ->
             val callback = object : BluetoothGattCallback() {
-                private fun fail(gatt: BluetoothGatt? = null) {
+                private var discovering = false
+
+                private fun discover(gatt: BluetoothGatt) {
+                    if (discovering || !continuation.isActive) return
+                    discovering = true
+                    try {
+                        if (!gatt.discoverServices()) fail(gatt)
+                    } catch (error: SecurityException) { fail(gatt, error) }
+                }
+
+                private fun fail(gatt: BluetoothGatt, error: Exception = bluetoothFailure()) {
                     if (continuation.isActive) {
-                        gatt?.closeSafely()
-                        continuation.resumeWithException(bluetoothFailure())
+                        gatt.closeSafely()
+                        continuation.resumeWithException(error)
                     }
                 }
 
                 private fun accept(gatt: BluetoothGatt, value: ByteArray, status: Int) {
                     if (!continuation.isActive) return
-                    if (status != BluetoothGatt.GATT_SUCCESS) {
-                        fail(gatt)
-                        return
+                    when (status) {
+                        BluetoothGatt.GATT_SUCCESS -> Unit
+                        BluetoothGatt.GATT_READ_NOT_PERMITTED, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
+                        BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION -> return fail(gatt, SecurityException())
+                        else -> return fail(gatt)
                     }
-                    val offer = try { NearbyOffer.parse(value) } catch (error: PairingException) {
+                    val offer = try { NearbyOffer.parseForJoin(value) } catch (error: PairingException) {
                         gatt.closeSafely()
                         continuation.resumeWithException(error)
                         return
@@ -150,18 +172,15 @@ internal class BluetoothDiscovery(private val context: Context) {
                     if (!continuation.isActive) return
                     if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                         try {
-                            if (!gatt.requestMtu(185) && !gatt.discoverServices()) fail(gatt)
-                        } catch (_: SecurityException) { fail(gatt) }
+                            if (fallback || !gatt.requestMtu(185)) discover(gatt)
+                        } catch (error: SecurityException) { fail(gatt, error) }
                     } else {
                         fail(gatt)
                     }
                 }
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                    if (!continuation.isActive) return
-                    try {
-                        if (!gatt.discoverServices()) fail(gatt)
-                    } catch (_: SecurityException) { fail(gatt) }
+                    discover(gatt)
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -169,7 +188,7 @@ internal class BluetoothDiscovery(private val context: Context) {
                     val value = gatt.getService(NEARBY_SERVICE)?.getCharacteristic(NEARBY_OFFER)
                     try {
                         if (status != BluetoothGatt.GATT_SUCCESS || value == null || !gatt.readCharacteristic(value)) fail(gatt)
-                    } catch (_: SecurityException) { fail(gatt) }
+                    } catch (error: SecurityException) { fail(gatt, error) }
                 }
 
                 override fun onCharacteristicRead(
@@ -193,8 +212,9 @@ internal class BluetoothDiscovery(private val context: Context) {
                     context, false, callback, BluetoothDevice.TRANSPORT_LE,
                     BluetoothDevice.PHY_LE_1M_MASK, Handler(Looper.getMainLooper()),
                 )
-            } catch (_: SecurityException) {
-                null
+            } catch (error: SecurityException) {
+                continuation.resumeWithException(error)
+                return@suspendCancellableCoroutine
             }
             if (gatt == null) continuation.resumeWithException(bluetoothFailure())
             else continuation.invokeOnCancellation { gatt.closeSafely() }
@@ -229,6 +249,18 @@ internal class BluetoothDiscovery(private val context: Context) {
     }
 
 
+}
+
+// A fresh GATT connection with the negotiated MTU avoids repeating a stalled MTU request.
+// Keep user confirmation, TLS, and the actual transfer outside this retry.
+internal suspend fun <T> readNearbyOffer(read: suspend (fallback: Boolean) -> T): T {
+    try {
+        return read(false)
+    } catch (error: PairingException) {
+        if (error.failure != PairingFailure.BLUETOOTH && error.failure != PairingFailure.INVALID_CODE) throw error
+    }
+    currentCoroutineContext().ensureActive()
+    return read(true)
 }
 
 internal fun nearbyBluetoothPermissions(): Array<String> =

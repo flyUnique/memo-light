@@ -632,7 +632,7 @@ private fun ProgressPanel(progress: BatchProgress, receiving: Boolean, running: 
             Text(
                 when (failure) {
                     PhotoFailure.INTEGRITY -> "照片校验失败，请重试。"
-                    PhotoFailure.UNSUPPORTED -> "此原件格式暂不支持。请选择 JPEG、HEIC 或 PNG 照片。"
+                    PhotoFailure.UNSUPPORTED -> "照片格式不支持或文件异常，请重新选择完整的 JPEG、HEIC 或 PNG 静态照片。"
                     PhotoFailure.CORRUPT -> "备份库中的同内容副本校验失败。"
                     PhotoFailure.CHANGED -> "原件已变化，请重新选择照片。"
                     PhotoFailure.STAGING -> "本机无法暂存原件，请检查本机可用空间后重试。"

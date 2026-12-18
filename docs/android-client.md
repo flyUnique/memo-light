@@ -20,6 +20,10 @@ Android 已接入扫码和粘贴配对、附近发现、蓝牙传输、NFC 标�
 | 扫码 | CameraX 管理相机预览和图像分析，打包 ZXing 核心库在本机识别二维码。相机不可用时可以粘贴配对码。[CameraX 图像分析](https://developer.android.com/media/camera/camerax/analyze) · [ZXing 核心库](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) |
 | 接收与导出 | 原件先写入应用专用存储中同一卷上的临时目录。按长度、SHA-256 与 JPEG、HEIC、PNG 格式校验后原子发布，并在同摘要的并发写入中禁止覆盖。发布成功后才回执。视图提供预览和系统分享或导出，并说明卸载会移除应用专用存储。[Android 应用专用存储](https://developer.android.com/training/data-storage/app-specific) |
 
+普通局域网配对从 `ConnectivityManager` 读取默认网络和前缀，使用 `ACCESS_NETWORK_STATE`，不读取 Wi-Fi 名称或定位信息。仅在非 VPN 的 Wi-Fi 或以太网链路使用[局域网地址提示](architecture.md#接入渠道)。NSD 浏览 350 毫秒后仍无结果时按完整服务名解析，失败后等待 500 毫秒再试，保留接收迟到公告的机会。取消后停止浏览，过往回调不再进入会话。
+
+附近配对在 GATT 读取暂时失败时关闭旧连接，最多重读一次。第二次沿用系统协商的 MTU。重新核对设备标识、渠道和已读取的完整邀请后才允许建立 TLS。核时、设备确认、数据传输不在重试范围内。
+
 ## 选片、调度和接收结果
 
 - [SelectedPhotos](../android/app/src/main/kotlin/com/memolight/android/backup/PhotoSelection.kt) 在当前会话内保存 URI 引用。草稿和各设备上次提交的选片分别持有。每次明确重新选片产生新的选片身份。同一选片在首次成功准备时由 [SharedPhotoSnapshots](../android/protocol/src/main/kotlin/com/memolight/protocol/MultiRecipientResources.kt) 逐项登记摘要与长度，后续发送、重试及重发均复核。若内容变化，该项在发出查重请求前失败。可重试的选片保留描述符，临时原件在最后一个借用者结束后删除。

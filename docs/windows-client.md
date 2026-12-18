@@ -16,6 +16,8 @@
 
 微软公开的用户态传输接口覆盖 GATT 与经典蓝牙 RFCOMM。当前其他平台使用的 LE L2CAP 由 Windows 驱动接口承接，因此 Windows 直传使用单独的 GATT 服务 UUID。现有 BLE 局域网服务标识和 NFC 标记保持兼容。 [Windows Bluetooth 驱动栈](https://learn.microsoft.com/en-us/windows-hardware/drivers/bluetooth/bluetooth-driver-stack) · [Windows GATT 服务端](https://learn.microsoft.com/en-us/windows/uwp/devices-sensors/gatt-server) · [NFC Forum Type 4 标签](https://nfc-forum.org/build/specifications/type-4-tag-specification)
 
+Windows 和 Ubuntu 仅在可识别的 Wi-Fi 或以太网链路上生成或使用[同网段地址提示](architecture.md#接入渠道)，其他情况保留 DNS-SD。WinRT 读取公开 GATT 邀请时禁用缓存，短读或暂时失败最多再读一次，受原操作的总时限约束。直传前逐字节核对当前邀请。不会重放传输中的读写。
+
 ### 通过浏览器传输照片
 
 Windows 和 Ubuntu 共用此入口。选择「局域网」，在配对卡点「开启网页传输」。已配对时先点「添加设备」。用「复制链接」分享给当前收发对象，或让对方用系统相机扫描二维码。链接 120 秒内只接受一个浏览器连接。取消配对、过期、切换渠道或接入成功后停止监听。退出工作台会话时断开连接。重新连接须生成新链接。

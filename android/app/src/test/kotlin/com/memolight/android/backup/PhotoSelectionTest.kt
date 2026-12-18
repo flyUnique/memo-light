@@ -16,13 +16,34 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Base64
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PhotoSelectionTest {
+    @Test
+    fun pngValidationUsesTheBytesEvenWhenTheProviderReturnsOneByteAtATime() {
+        val cache = kotlin.io.path.createTempDirectory("png").toFile()
+        val png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")
+        fun prepare(bytes: ByteArray) = stageOriginal(cache, "original.jpg", object : ByteArrayInputStream(bytes) {
+            override fun read(target: ByteArray, off: Int, len: Int) = super.read(target, off, minOf(len, 1))
+        }, {})
+        try {
+            prepare(png).use { snapshot -> assertContentEquals(png, snapshot.open().use { it.readBytes() }) }
+            val end = png.copyOfRange(png.size - 12, png.size)
+            for (bytes in listOf(png + end, png + "extra".toByteArray(), png.copyOf(33) + end, png.copyOf(png.size - 1))) {
+                assertEquals(PhotoFailure.UNSUPPORTED, assertFailsWith<PhotoException> { prepare(bytes).close() }.failure)
+                assertTrue(cache.listFiles().orEmpty().isEmpty())
+            }
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
     @Test
     fun disconnectingOneSenderAdmitsTheThirdWithoutWaitingForTheOldRead() = runBlocking {
         val slots = TransferSlots()

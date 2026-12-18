@@ -127,9 +127,7 @@ internal static class Program
                 using var device = await OpenDevice(address.Mac, address.Type, candidate.Token);
                 using var service = await OpenService(device, address.Transfer ? TransferService : LanService, candidate.Token);
                 var characteristic = await RemoteCharacteristic(service, OfferCharacteristic, candidate.Token);
-                var response = await characteristic.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(candidate.Token);
-                if (response.Status != GattCommunicationStatus.Success || response.Value.Length is 0 or > 128) return;
-                var payload = Convert.ToBase64String(response.Value.ToArray());
+                var payload = await ReadOffer(characteristic, candidate.Token);
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"{(address.Transfer ? "W" : "L")} {address.Mac} {AddressCode(address.Type)} {payload}"));
             }
@@ -222,17 +220,44 @@ internal static class Program
         finally { provider.StopAdvertising(); }
     }
 
+    // Only the public characteristic may be re-read. Keep the caller's cancellation budget.
+    private static async Task<string> ReadOffer(GattCharacteristic offer, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (attempt == 0) read.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                var result = await offer.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(read.Token);
+                var error = result.ProtocolError;
+                if (result.Status == GattCommunicationStatus.AccessDenied ||
+                    error == GattProtocolError.ReadNotPermitted || error == GattProtocolError.InsufficientAuthentication ||
+                    error == GattProtocolError.InsufficientAuthorization || error == GattProtocolError.InsufficientEncryption ||
+                    error == GattProtocolError.InsufficientEncryptionKeySize)
+                    throw new UnauthorizedAccessException();
+                if (result.Status != GattCommunicationStatus.Success || result.Value.Length is 0 or > 128) continue;
+                var bytes = result.Value.ToArray();
+                if (bytes.Count(value => value == '|') == 3 && bytes[^1] != '|') return Convert.ToBase64String(bytes);
+            }
+            catch (OperationCanceledException) when (attempt == 0 && read.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                // Retry the read once if the device did not respond before the short deadline.
+            }
+        }
+        throw new IOException();
+    }
+
     private static async Task Connect(ulong address, BluetoothAddressType type, CancellationToken token)
     {
         using var device = await OpenDevice(address, type, token);
         using var service = await OpenService(device, TransferService, token);
         var offer = await RemoteCharacteristic(service, OfferCharacteristic, token);
-        var current = await offer.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(token);
-        if (current.Status != GattCommunicationStatus.Success || current.Value.Length is 0 or > 128)
-            throw new IOException();
+        var current = await ReadOffer(offer, token);
         var read = await RemoteCharacteristic(service, ReadCharacteristic, token);
         var write = await RemoteCharacteristic(service, WriteCharacteristic, token);
-        Console.WriteLine($"OFFER {Convert.ToBase64String(current.Value.ToArray())}");
+        Console.WriteLine($"OFFER {current}");
         Console.Out.Flush();
         await BluetoothPipe.RunClient(service.Session, read, write, Input, Output);
     }

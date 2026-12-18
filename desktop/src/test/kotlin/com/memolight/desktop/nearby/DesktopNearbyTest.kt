@@ -41,8 +41,11 @@ class DesktopNearbyTest {
     }
 
     @Test
-    fun rejectsExpiredOversizedAndUnparseableOffers() {
-        assertNull(NearbyCandidate.parse(packet("L", 0, expires = now), now))
+    fun acceptsOnlyRecentLocalCandidatesForPinnedClockChecks() {
+        val skewed = now.minusSeconds(180)
+        assertEquals(skewed, NearbyCandidate.parse(packet("L", 0, expires = skewed), now)?.offer?.expiresAt)
+        assertEquals(skewed, NearbyCandidate.parse(packet("W", DESKTOP_GATT_PSM, expires = skewed), now)?.offer?.expiresAt)
+        assertNull(NearbyCandidate.parse(packet("L", 0, expires = now.minusSeconds(86_400)), now))
         assertNull(NearbyCandidate.parse("L 123 R ${"A".repeat(200)}", now))
         assertNull(NearbyCandidate.parse(packet("W", DESKTOP_GATT_PSM).replace("123", "999999999999999"), now))
     }

@@ -78,23 +78,20 @@ struct IOSPhotoSource: PhotoSource {
         let type = UTType(resource.uniformTypeIdentifier)
         guard type == .jpeg || type == .heic || type == .png else { throw BackupError.unsupportedFormat }
 
-        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let name = displayName(for: resource)
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
-        do {
+        return try await PreparedPhoto(staging: displayName(for: resource)) { location in
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 PHAssetResourceManager.default().writeData(for: resource, toFile: location, options: options) { error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume() }
+                    switch (error as? PHPhotosError)?.code {
+                    case .notEnoughSpace: continuation.resume(throwing: CocoaError(.fileWriteOutOfSpace))
+                    case .userCancelled: continuation.resume(throwing: CancellationError())
+                    default:
+                        if let error { continuation.resume(throwing: error) }
+                        else { continuation.resume() }
+                    }
                 }
             }
-            try Task.checkCancellation()
-            return try PreparedPhoto(ownedSnapshot: location, displayName: name)
-        } catch {
-            try? FileManager.default.removeItem(at: location)
-            if error is CancellationError { throw error }
-            throw BackupError.sourceUnavailable
         }
     }
 

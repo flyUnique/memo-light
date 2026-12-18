@@ -5,6 +5,7 @@ import com.memolight.protocol.NearbyOffer
 import com.memolight.protocol.NearbyStream
 import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
+import com.memolight.protocol.localJoinDeadline
 import java.io.Closeable
 import java.io.FilterOutputStream
 import java.io.IOException
@@ -62,7 +63,7 @@ internal class DesktopNearby(
     ): Closeable = publish("W", payload, expiresAt, openBridge, onUnexpectedExit)
 
     fun openStream(offer: NearbyOffer): NearbyStream {
-        offer.checkExpiry()
+        localJoinDeadline(offer.expiresAt)
         val candidate = peers.get()[offer.serviceName]?.takeIf { it.offer === offer && it.isDesktopGatt }
             ?: throw bluetoothFailure()
         return PeerStream(candidate)
@@ -100,7 +101,7 @@ internal class DesktopNearby(
         private val child = AtomicReference<Process?>()
 
         override fun connect() {
-            candidate.offer.checkExpiry()
+            localJoinDeadline(candidate.offer.expiresAt)
             if (closed.get()) throw bluetoothFailure()
             val started = start("connect", candidate.address.toString(), candidate.addressType)
             if (!child.compareAndSet(null, started) || closed.get()) {
@@ -113,7 +114,7 @@ internal class DesktopNearby(
                 if (current != "OFFER ${Base64.getEncoder().encodeToString(candidate.payload)}") {
                     throw bluetoothFailure()
                 }
-                candidate.offer.checkExpiry()
+                localJoinDeadline(candidate.offer.expiresAt)
             } catch (error: IOException) {
                 close()
                 throw error
@@ -267,7 +268,7 @@ internal data class NearbyCandidate(
                 return null
             }
             val offer = try {
-                NearbyOffer.parse(payload, now)
+                NearbyOffer.parseForJoin(payload, now)
             } catch (_: PairingException) {
                 return null
             }

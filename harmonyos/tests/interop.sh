@@ -8,7 +8,9 @@ host="${1:-swift}"
 export MEMOLIGHT_HARMONY_INTEROP_HOST="$host"
 work="$(mktemp -d "$PWD/.build/harmony-interop.XXXXXX")"
 export MEMOLIGHT_ANDROID_INTEROP_DIR="$work"
-export MEMOLIGHT_ANDROID_INTEROP_PHOTO="$PWD/Prototype/assets/lake.jpg"
+photo="${2:-$PWD/Prototype/assets/lake.jpg}"
+export MEMOLIGHT_ANDROID_INTEROP_PHOTO="$(cd "$(dirname "$photo")" && pwd)/$(basename "$photo")"
+test -r "$MEMOLIGHT_ANDROID_INTEROP_PHOTO"
 unset MEMOLIGHT_ANDROID_INTEROP_CHANNEL MEMOLIGHT_ANDROID_INTEROP_HOST
 
 case "$host" in
@@ -20,7 +22,7 @@ case "$host" in
         android/gradlew -p android -PprotocolOnly :protocol:test --rerun-tasks \
             --tests com.memolight.protocol.AndroidHostInteropTest > "$work/host.log" 2>&1 &
         ;;
-    *) printf '%s\n' '用法：harmonyos/tests/interop.sh [swift|android]' >&2; exit 2 ;;
+    *) printf '%s\n' '用法：harmonyos/tests/interop.sh [swift|android] [图片路径]' >&2; exit 2 ;;
 esac
 host_pid=$!
 cleanup() {

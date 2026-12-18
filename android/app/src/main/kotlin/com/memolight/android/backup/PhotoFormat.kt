@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
+import com.memolight.protocol.PngValidator
 import java.io.EOFException
 import java.io.File
 import java.io.InputStream
@@ -13,8 +14,6 @@ internal enum class PhotoFormat(val extension: String) {
     JPEG("jpg"), PNG("png"), HEIC("heic");
 
     companion object {
-        private val PNG_END = byteArrayOf(0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae.toByte(), 0x42, 0x60, 0x82.toByte())
-
         fun identify(file: File): PhotoFormat {
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, options)
@@ -29,13 +28,7 @@ internal enum class PhotoFormat(val extension: String) {
             } catch (_: EOFException) { unsupported() }
         }
 
-        private fun checkPng(file: File) = RandomAccessFile(file, "r").use { input ->
-            if (input.length() < PNG_END.size) unsupported()
-            input.seek(input.length() - PNG_END.size)
-            val trailer = ByteArray(PNG_END.size)
-            input.readFully(trailer)
-            if (!trailer.contentEquals(PNG_END)) unsupported()
-        }
+        internal fun checkPng(file: File) = RandomAccessFile(file, "r").use(PngValidator::check)
 
         internal fun checkJpeg(source: InputStream) {
             val input = JpegBlocks(source)

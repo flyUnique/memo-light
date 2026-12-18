@@ -1,6 +1,6 @@
 'use strict';
 
-const { invitation } = require('../../invitation');
+const { forJoin } = require('../../invitation');
 const { Library } = require('../../library');
 const { Connection } = require('../../connection');
 
@@ -73,7 +73,7 @@ Page({
     join(raw) {
         if (this.unloaded || this.data.phase !== 'offline' || this.data.scanning || !this.data.ready) return;
         let ticket;
-        try { ticket = invitation(raw); }
+        try { ticket = forJoin(raw); }
         catch (error) { this.setData({ note: error.message }); return; }
         this.connect(ticket);
     },
@@ -98,8 +98,11 @@ Page({
 
     connect(ticket) {
         this.forgetTicket();
-        this.ticket = ticket;
-        this.expiryTimer = setTimeout(() => this.expireTicket(), ticket.expires - Date.now());
+        const remaining = ticket.expires - Date.now();
+        if (remaining > 0 && remaining <= 180000) {
+            this.ticket = ticket;
+            this.expiryTimer = setTimeout(() => this.expireTicket(), remaining);
+        }
         this.setData({ ...initial, phase: 'connecting', device: ticket.device });
         const link = this.link = new Connection(wx, this.library, message => {
             if (this.link === link && !this.unloaded) this.handle(message);

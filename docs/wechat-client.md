@@ -33,6 +33,10 @@ scripts/package-wechat.sh
 
 ## 传输与存储边界
 
+扫码和粘贴共用同一个入口。配对码在本机看来已过期或剩余超过 180 秒时，若与到期时间相差不足 24 小时，只允许在 TLS 证书指纹核对后询问电脑。必须收到原会话标识和原到期时间的肯定答复，才会发出一次性令牌。核实失败或配对码已失效时重新生成。仅本机有效且尚未接通的邀请允许原地重试。
+
+微信与网页使用相同的 192 KiB 正文回执。中间回执表示已消费的字节数，不能计作保存成功。网页完成可下载项登记、小程序完成备份库提交后才发最终回执。
+
 - **邀请**。桌面将原始局域网邀请封装为 `memolight-wx:1:<IPv4>:<端口>:<原始 v1 配对码>`。小程序只接受规范的 RFC 1918 IPv4、32768 至 65535 端口、完整 UUID、两个 32 字节 Base64 字段和有效期。两种码共用一次性凭证与 120 秒倒计时，原生端继续用 Bonjour 或 mDNS 解析旧码。旧电脑需要升级才能提供地址。微信 [TCP 接口](https://developers.weixin.qq.com/miniprogram/dev/api/network/tcp/wx.createTCPSocket.html) 限制局域网对端、端口和创建频率。此入口不依赖[微信 mDNS](https://developers.weixin.qq.com/miniprogram/dev/framework/ability/mDNS.html)。
 - **安全连接**。主线程负责微信 API，[Worker](https://developers.weixin.qq.com/miniprogram/dev/framework/workers.html) 中的 [WXWebAssembly](https://developers.weixin.qq.com/miniprogram/dev/framework/performance/wasm.html) 实例运行 Mbed TLS 3.6.8。每次连接都用 [wx.getRandomValues](https://developers.weixin.qq.com/miniprogram/dev/api/device/crypto/wx.getRandomValues.html) 的 48 字节随机数据初始化 CTR_DRBG。只启用 TLS 1.3 临时密钥交换，认证自签名叶证书的 DER SHA-256 指纹并验证握手签名，成功后才发 v3 hello。每次连接新建 Worker，断开时终止。脚本核对依赖归档 SHA-256，随包保留上游许可。未引入明文传输或浏览器证书例外。
 - **会话**。[构建步骤](../scripts/wechat-worker.mjs) 从 [网页内置资源](../Sources/BackupLAN/Web/index.html) 取出同一份 `transferWorker`。微信适配层提供 TLS 字节流、定时器、编解码、原件分块读取和本地库。会话保持原有 v3 帧、SHA-256、双端确认、90 秒接收决定、逐张回执和批次结果。控制帧上限 16 KiB，照片帧上限 64 KiB，按 TLS 实际写入长度推进。Worker 与主线程按 256 KiB 以内的块交换文件数据。TCP 写入通知只表示提交给本机接口，备份成功依据对端回执。

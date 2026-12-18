@@ -10,6 +10,7 @@ import com.memolight.protocol.PHOTO_CHUNK_SIZE
 import com.memolight.protocol.OutgoingTransfer
 import com.memolight.protocol.PhotoException
 import com.memolight.protocol.PhotoFailure
+import com.memolight.protocol.PngValidator
 import com.memolight.protocol.PreparedPhoto
 import com.memolight.protocol.SharedPhotoSnapshots
 import java.io.File
@@ -126,6 +127,7 @@ internal fun stageOriginal(
             pending = snapshot
             val length = DigestOutputStream(output(snapshot), hash).use { out ->
                 val bytes = ByteArray(PHOTO_CHUNK_SIZE)
+                val png = PngValidator()
                 var count = 0L
                 while (true) {
                     checkActive()
@@ -134,9 +136,11 @@ internal fun stageOriginal(
                     catch (_: SecurityException) { throw PhotoException(PhotoFailure.SOURCE) }
                     if (read < 0) break
                     if (read == 0) throw PhotoException(PhotoFailure.SOURCE)
+                    png.update(bytes, read)
                     out.write(bytes, 0, read)
                     count += read
                 }
+                png.finish()
                 count
             }
             if (length <= 0) throw PhotoException(PhotoFailure.SOURCE)

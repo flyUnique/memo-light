@@ -20,9 +20,11 @@ struct AndroidInteropTests {
         let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: fields.dropFirst().first
             .flatMap { UInt16($0) }.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
         let session: LANSession
+        let offset = environment["MEMOLIGHT_INTEROP_FAST_CLOCK"] == "1" ? 300.0 : 0.0
+        let now: @Sendable () -> Date = { Date().addingTimeInterval(offset) }
         switch channel {
         case "nearby":
-            session = try await LANSession.connect(nearby: NearbyOffer(encoded: payload), endpoint: endpoint)
+            session = try await LANSession.connect(nearby: NearbyOffer.forJoin(payload), endpoint: endpoint, now: now)
         case "bluetooth":
             session = try await LANSession.connect(nearby: NearbyOffer(encoded: payload), loopback: endpoint)
         case "tailscale":
@@ -35,7 +37,7 @@ struct AndroidInteropTests {
         case "lan-device":
             session = try await LANSession.connect(invitation: LANInvitation(qrPayload: payload))
         default:
-            session = try await LANSession.connect(invitation: LANInvitation(qrPayload: payload), endpoint: endpoint)
+            session = try await LANSession.connect(invitation: LANInvitation.forJoin(payload), endpoint: endpoint, now: now)
         }
 
         do {

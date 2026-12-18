@@ -4,6 +4,41 @@ import Foundation
 import Testing
 
 struct FilePhotoSourceTests {
+    private let staging = BackupError.storage("本机无法暂存原件，请检查可用空间和临时文件夹权限后重试。")
+
+    @Test
+    func stagingFailureCleansPartialSnapshotAndPreservesSourceErrors() async throws {
+        let wrapped = NSError(domain: "provider", code: 1, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        for (error, expected) in [
+            (CocoaError(.fileWriteOutOfSpace) as NSError, staging),
+            (CocoaError(.fileWriteNoPermission) as NSError, staging),
+            (wrapped, staging),
+            (CocoaError(.fileReadNoPermission) as NSError, .sourceUnavailable)
+        ] {
+            var attempted: URL?
+            do {
+                let photo = try await PreparedPhoto(staging: "photo") { url in
+                    attempted = url
+                    try Data([1]).write(to: url)
+                    throw error
+                }
+                photo.discard()
+                Issue.record("a failed copy produced a usable snapshot")
+            } catch let failure as BackupError {
+                #expect(failure == expected)
+            }
+            let location = try #require(attempted)
+            #expect(!FileManager.default.fileExists(atPath: location.path))
+        }
+    }
+
+    @Test
+    func cancelledSnapshotDoesNotBecomeAStorageFailure() async {
+        await #expect(throws: CancellationError.self) {
+            try await PreparedPhoto(staging: "photo") { _ in throw CancellationError() }
+        }
+    }
+
     @Test
     func unavailableFileReturnsADomainError() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -61,7 +96,7 @@ struct FilePhotoSourceTests {
         await #expect(throws: BackupError.sourceUnavailable) { try await first.read(maxBytes: 1) }
 
         snapshot.discard()
-        #expect(throws: BackupError.sourceUnavailable) { try snapshot.open() }
+        #expect(throws: staging) { try snapshot.open() }
         #expect(try Data(contentsOf: selected) == changed)
     }
 }

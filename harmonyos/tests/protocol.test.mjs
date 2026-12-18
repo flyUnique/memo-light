@@ -70,7 +70,7 @@ function duplex() {
   return [endpoint(0), endpoint(1)];
 }
 
-function library() {
+function library(firstWriteDelay = 0) {
   const originals = new Map();
   let rejectStorage = false;
   let aborted = 0;
@@ -84,6 +84,7 @@ function library() {
       return {
         async write(chunk) {
           if (rejectStorage) { rejectStorage = false; throw new PhotoError('storage'); }
+          if (firstWriteDelay && !chunks.length) await delay(firstWriteDelay);
           chunks.push(Buffer.from(chunk));
         },
         async commit() {
@@ -132,6 +133,17 @@ async function pair(channels = duplex(), remoteInvitation = invitation, leaf = r
   assert.equal(host.displayId, client.displayId);
   await Promise.all([client.approve(), host.approve()]);
   return [client, host];
+}
+
+// Use the same push queue as the device instead of letting the Node iterator apply backpressure.
+function pushChannel(socket) {
+  const channel = new BufferedByteChannel(bytes => new Promise((resolve, reject) => {
+    socket.write(new Uint8Array(bytes), error => error ? reject(error) : resolve());
+  }), () => socket.destroy());
+  socket.on('data', chunk => channel.push(chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength)));
+  socket.on('error', () => channel.end());
+  socket.on('close', () => channel.end());
+  return channel;
 }
 
 function socketChannel(socket) {
@@ -389,7 +401,8 @@ async function pairNearbyWithSkew(t, code, clientLink, hostLink) {
 const interopHost = process.env.MEMOLIGHT_HARMONY_INTEROP_HOST ?? 'swift';
 test(interopHost + ' host exchanges, refuses, and deduplicates Harmony protocol batches', {
   skip: !process.env.MEMOLIGHT_ANDROID_INTEROP_DIR, timeout: 45_000,
-}, async () => {
+}, async t => {
+  const stress = process.env.MEMOLIGHT_HARMONY_STRESS === '1';
   const root = process.env.MEMOLIGHT_ANDROID_INTEROP_DIR;
   const sample = await readFile(process.env.MEMOLIGHT_ANDROID_INTEROP_PHOTO);
   const sampleDigest = createHash('sha256').update(sample).digest('hex');
@@ -404,14 +417,20 @@ test(interopHost + ' host exchanges, refuses, and deduplicates Harmony protocol 
   }
   assert.ok(publication, 'Host offer did not become available');
   const [encoded, port] = publication.trim().split('\n');
-  const code = Invitation.parse(encoded);
+  const onClock = independentClocks(t);
+  const skew = stress ? 300 : 0;
+  const code = onClock(skew, () => Invitation.forJoin(encoded));
+  const extension = sample[0] === 0x89 ? 'png' : 'jpg';
+  if (stress) assert.ok(sample.length > 256 * 1024, 'Stress test needs a photo larger than the receive queue');
   assert.equal(code.channel, 'lan');
   const socket = connect({ host: '127.0.0.1', port: Number(port), minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', rejectUnauthorized: false });
   try {
     await once(socket, 'secureConnect');
     const fingerprint = createHash('sha256').update(socket.getPeerCertificate().raw).digest('base64');
-    const pairing = await joinInvitation(code, { channel: socketChannel(socket), fingerprint });
+    const channel = stress ? pushChannel(socket) : socketChannel(socket);
+    const pairing = await onClock(skew, () => joinInvitation(code, { channel, fingerprint }));
     await pairing.approve();
+    if (stress) assert.equal(pairing.bodyReceipts, true);
     let markReceived;
     let markReplay;
     let markDisconnected;
@@ -419,17 +438,17 @@ test(interopHost + ' host exchanges, refuses, and deduplicates Harmony protocol 
     const replay = new Promise(resolve => { markReplay = resolve; });
     const disconnected = new Promise(resolve => { markDisconnected = resolve; });
     const completions = [markReceived, markReplay];
-    const repository = library();
+    const repository = library(stress ? 50 : 0);
     const session = pairing.start(repository, async (count) => count === 1, (progress, done) => {
       if (done) completions.shift()?.(progress);
     }, markDisconnected);
     try {
-      assert.equal((await session.send(2, prepare(sample))).kind, 'declined');
-      assert.equal((await session.send(1, prepare(sample))).progress.stored, 1);
+      assert.equal((await session.send(2, prepare(sample, 'photo.' + extension))).kind, 'declined');
+      assert.equal((await session.send(1, prepare(sample, 'photo.' + extension))).progress.stored, 1);
       const incoming = await Promise.race([received, disconnected]);
       assert.equal(incoming?.stored, 1);
       assert.deepEqual(repository.originals.get(sampleDigest), sample);
-      assert.equal((await session.send(1, prepare(sample, 'renamed.jpg'))).progress.skipped, 1);
+      assert.equal((await session.send(1, prepare(sample, 'renamed.' + extension))).progress.skipped, 1);
       if (interopHost === 'android') {
         const remoteReplay = await Promise.race([replay, disconnected]);
         assert.equal(remoteReplay?.skipped, 1);

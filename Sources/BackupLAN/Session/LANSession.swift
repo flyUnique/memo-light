@@ -3,7 +3,10 @@ import Foundation
 
 public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
     package private(set) var commitWindow = 1
-    private typealias PeerApproval = (requiresBatch: Bool, commitWindow: Int, firstMessage: Task<LANMessage, any Error>)
+    private var bodyReceipts = false
+    private typealias PeerApproval = (
+        requiresBatch: Bool, commitWindow: Int, bodyReceipts: Bool, firstMessage: Task<LANMessage, any Error>
+    )
 
     private enum Batch {
         case idle
@@ -25,6 +28,7 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
         let response: (stream: AsyncStream<LANMessage>, continuation: AsyncStream<LANMessage>.Continuation)
         var delivered = 0
         var bodiesSent = 0
+        var expectedBodyOffset: Int64?
         var sourceFailures: [UUID: BackupError] = [:]
         var commitReplies: [Result<PhotoCommit, BackupError>] = []
         var probeReplies: [Result<PhotoPresence, BackupError>] = []
@@ -79,11 +83,12 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
     private func readApproval() {
         approvalReader = Task { [weak self, wire] in
             do {
-                let (requiresBatch, window) = try await before(.seconds(120)) {
-                    guard case .ready(let requiresBatch, let window) = try await wire.receiveControl() else {
+                let (requiresBatch, window, bodyReceipts) = try await before(.seconds(120)) {
+                    guard case .ready(let requiresBatch, let window, let bodyWindow, let stream) = try await wire.receiveControl() else {
                         throw LANError.invalidMessage
                     }
-                    return (requiresBatch, window == photoProbeGroupLimit ? photoProbeGroupLimit : 1)
+                    return (requiresBatch, window?.value == photoProbeGroupLimit ? photoProbeGroupLimit : 1,
+                            bodyWindow?.value == LANWire.bodyWindow && stream?.value != true)
                 }
                 // Keep a read active until the local endpoint is ready.
                 // The first request or reply is handed to the active session after approval.
@@ -95,7 +100,7 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
                         throw error
                     }
                 }
-                return (requiresBatch, window, firstMessage)
+                return (requiresBatch, window, bodyReceipts, firstMessage)
             } catch {
                 await self?.disconnect()
                 throw error
@@ -143,7 +148,9 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
         approving = true
         do {
             let approval = try await withTaskCancellationHandler {
-                try await wire.send(.ready(requiresBatch: true, commitWindow: photoProbeGroupLimit))
+                // When both readers pull from their transport, TCP already provides backpressure.
+                try await wire.send(.ready(requiresBatch: true, commitWindow: .init(photoProbeGroupLimit),
+                                           bodyWindow: .init(LANWire.bodyWindow), bodyStream: .init(true)))
                 let approval = try await approvalReader.value
                 try Task.checkCancellation()
                 return approval
@@ -153,6 +160,7 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
             guard !disconnected else { throw BackupError.disconnected }
             guard approval.requiresBatch else { throw LANError.batchApprovalRequired }
             commitWindow = approval.commitWindow
+            bodyReceipts = approval.bodyReceipts
             self.approvalReader = nil
             active = true
             let firstMessage = approval.firstMessage
@@ -242,7 +250,7 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
 
         case .probe, .commit:
             guard case .receiving(var update) = batch, update.pending > 0 else { throw LANError.invalidMessage }
-            let outcome = try await receiving.receiveItem(message)
+            let outcome = try await receiving.receiveItem(message, bodyReceipts: bodyReceipts)
             if update.record(outcome) {
                 batch = .receiving(update)
                 await receiving.onBatchUpdate(update)
@@ -306,6 +314,15 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
             throw LANError.invalidMessage
         }
         let id: UUID
+        if case .bodyReceived(let reply, let offset) = message {
+            guard case .commit = pending.kind, case .sending = batch,
+                  pending.ids[pending.delivered] == reply, pending.expectedBodyOffset == offset else {
+                throw LANError.invalidMessage
+            }
+            pendingRequest?.expectedBodyOffset = nil
+            guard case .enqueued = pending.response.continuation.yield(message) else { throw LANError.invalidMessage }
+            return
+        }
         if case .commit = pending.kind {
             guard pending.delivered < pending.bodiesSent else { throw LANError.invalidMessage }
         }
@@ -472,11 +489,13 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
         var chunks: [Data] = []
         var sentFirstChunk = false
         while true {
+            let room = LANWire.bodyWindow - Int((length - remaining) % Int64(LANWire.bodyWindow))
+            let limit = bodyReceipts ? min(room, photoChunkSize) : photoChunkSize
             let chunk: Data?
             var failure: BackupError?
             do {
                 try Task.checkCancellation()
-                chunk = try await body.read(maxBytes: photoChunkSize)
+                chunk = try await body.read(maxBytes: limit)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -485,10 +504,11 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
             }
 
             if let chunk {
-                if !chunk.isEmpty, chunk.count <= photoChunkSize, Int64(chunk.count) <= remaining {
+                if !chunk.isEmpty, chunk.count <= limit, Int64(chunk.count) <= remaining {
                     chunks.append(chunk)
                     remaining -= Int64(chunk.count)
-                    if sentFirstChunk, chunks.count < LANWire.photoFramesPerWrite, remaining > 0 { continue }
+                    if sentFirstChunk, chunks.count < LANWire.photoFramesPerWrite, remaining > 0,
+                       !bodyReceipts || chunk.count < room { continue }
                 } else {
                     failure = .integrity
                 }
@@ -498,7 +518,14 @@ public actor LANSession: BackupReceiver, GroupedPhotoReceiver {
 
             if !chunks.isEmpty {
                 // Keep validated bytes ahead of the end or abort marker.
+                let offset = length - remaining
+                let waitForReceipt = bodyReceipts && remaining > 0 && offset % Int64(LANWire.bodyWindow) == 0
+                // Register before yielding to the network. A receipt may arrive before send returns.
+                if waitForReceipt { pendingRequest?.expectedBodyOffset = offset }
                 try await wire.send(photoChunks: chunks)
+                if waitForReceipt {
+                    guard case .bodyReceived = try await reply() else { throw LANError.invalidMessage }
+                }
                 sentFirstChunk = true
                 chunks.removeAll(keepingCapacity: true)
                 if let onPhotoProgress, let update = progress.report(bytes: length - remaining, totalBytes: length) {

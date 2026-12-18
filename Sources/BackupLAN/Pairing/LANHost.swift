@@ -23,18 +23,19 @@ public actor LANHost {
     }
 
     /// Opens one expiring invitation on the selected channel. Only a relay uses the operator access key.
+    /// Pass nearby for a BLE-published LAN offer so its public ID carries no endpoint.
     public static func start(
-        route: BackupAccessRoute = .localNetwork, relayAccessKey: String = ""
+        route: BackupAccessRoute = .localNetwork, relayAccessKey: String = "", nearby: Bool = false
     ) async throws -> LANHost {
         try await start(identity: TLSIdentity.installation(), route: route,
-                        relayAccessKey: relayAccessKey, relayTrustAnchor: nil)
+                        relayAccessKey: relayAccessKey, relayTrustAnchor: nil, nearby: nearby)
     }
 
     static func start(
         identity: TLSIdentity, route: BackupAccessRoute,
         relayAccessKey: String = "", relayTrustAnchor: Data? = nil,
         resolveTailscale: @Sendable (String) async throws -> String = BackupAccessRoute.tailscaleAddress,
-        tailscaleLoopbackTest: Bool = false
+        tailscaleLoopbackTest: Bool = false, nearby: Bool = false
     ) async throws -> LANHost {
         var route = try route.validated()
         let bindAddress: NWEndpoint.Host?
@@ -50,7 +51,7 @@ public actor LANHost {
         }
         do {
             return try await start(identity: identity, route: route, bindAddress: bindAddress,
-                                   relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor)
+                                   relayAccessKey: relayAccessKey, relayTrustAnchor: relayTrustAnchor, nearby: nearby)
         } catch {
             if case .tailscale = route, (error as? NWError) == .posix(.EADDRNOTAVAIL) {
                 #if os(iOS)
@@ -123,22 +124,23 @@ public actor LANHost {
 
     private static func start(
         identity: TLSIdentity, route: BackupAccessRoute, bindAddress: NWEndpoint.Host?,
-        relayAccessKey: String, relayTrustAnchor: Data?, bluetoothOnly: Bool = false
+        relayAccessKey: String, relayTrustAnchor: Data?, bluetoothOnly: Bool = false, nearby: Bool = false
     ) async throws -> LANHost {
-        let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
         let advertisesBonjour = bindAddress == nil
+        let link = advertisesBonjour && !nearby ? await LANSubnet.current() : nil
+        try Task.checkCancellation()
+        let invitation = try LANInvitation.make(fingerprint: identity.fingerprint)
         let parameters = try LANWire.serverParameters(identity: identity.identity, advertisesBonjour: advertisesBonjour)
         if let bindAddress {
             parameters.requiredLocalEndpoint = .hostPort(host: bindAddress, port: .any)
         }
         if bluetoothOnly { parameters.requiredInterfaceType = .loopback }
         let socket = try NWListener(using: parameters)
-        if advertisesBonjour {
-            socket.service = NWListener.Service(name: invitation.serviceName, type: LANInvitation.serviceType, domain: "local.")
-        }
-        let listener = PairingListener(invitation: invitation, listener: socket, bluetoothOnly: bluetoothOnly)
+        let listener = PairingListener(invitation: invitation, listener: socket,
+                                       allowsClockCheck: route == .localNetwork, bluetoothOnly: bluetoothOnly)
         do {
-            let port = try await listener.listen(advertise: advertisesBonjour)
+            let port = try await listener.listen(advertise: advertisesBonjour, link: link)
+            let invitation = await listener.invitation
             let destination: LANInvitation.Destination
             switch route {
             case .localNetwork:
@@ -155,7 +157,7 @@ public actor LANHost {
             }
             var miniProgramPayload: String?
             #if os(macOS)
-            if advertisesBonjour, let network = try? WebNetwork.local() {
+            if advertisesBonjour, !nearby, let network = try? WebNetwork.local() {
                 miniProgramPayload = invitation.miniProgramCode(network: network, port: port)
             }
             #endif

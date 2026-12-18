@@ -29,7 +29,11 @@ import kotlinx.serialization.json.JsonPrimitive
 /** Selects the only transport available for a hosted invitation. */
 sealed interface HostRoute {
     /** A web invitation binds an explicit LAN address instead of publishing a native pairing service. */
-    class Lan(val bindAddress: InetAddress? = null, val web: WebUpgrade? = null) : HostRoute {
+    class Lan(
+        val bindAddress: InetAddress? = null,
+        val web: WebUpgrade? = null,
+        val link: LanLink? = null,
+    ) : HostRoute {
         init {
             require(web == null || bindAddress is Inet4Address &&
                 (bindAddress.isSiteLocalAddress || bindAddress.isLoopbackAddress))
@@ -70,7 +74,7 @@ class LanHost internal constructor(
     private val pin = fingerprint.copyOf().also { require(it.size == 32) }
     private val random = SecureRandom()
     private val token = randomKey()
-    private val id = UUID.randomUUID()
+    private var id = UUID.randomUUID()
     private val nearbyOnly = nearby || route == HostRoute.Bluetooth
     private val web = (route as? HostRoute.Lan)?.web
     private val nearbyOffer: NearbyOffer
@@ -138,6 +142,10 @@ class LanHost internal constructor(
             val destination = when (val selected = route) {
                 is HostRoute.Lan -> {
                     listener = listen(selected.bindAddress)
+                    val link = selected.link
+                    if (!nearbyOnly && web == null && link != null &&
+                        (selected.bindAddress == null || selected.bindAddress == link.address)
+                    ) id = link.serviceId(id, localPort)
                     Destination.Bonjour
                 }
                 is HostRoute.Tailnet -> {
@@ -313,7 +321,21 @@ class LanHost internal constructor(
     }
 
     private fun authenticate(wire: Wire): String? {
-        val hello = wire.control(PAIRING_TIMEOUT_MS)
+        val first = wire.control(PAIRING_TIMEOUT_MS)
+        val hello = if (first.name == "checkInvitation") {
+            // Keep the same candidate deadline. Verification neither reserves nor consumes the invitation.
+            synchronized(lock) { ensureOpen() }
+            if (web != null || route !is HostRoute.Lan && route != HostRoute.Bluetooth ||
+                first.integer("version") != SESSION_VERSION || first.string("id") != id.toString() ||
+                first.long("expiresAt") != expiresAt.epochSecond
+            ) {
+                wire.send(Control.of("expiredInvitation"))
+                throw PairingException(PairingFailure.EXPIRED)
+            }
+            wire.send(Control.of("invitationCurrent", "id" to JsonPrimitive(id.toString()),
+                "expiresAt" to JsonPrimitive(expiresAt.epochSecond)))
+            wire.control(PAIRING_TIMEOUT_MS)
+        } else first
         val verification = when {
             hello.name == "nearbyHello" && nearbyOnly -> {
                 val nonce = pairingKey(wire, hello.string("nonce"))

@@ -490,13 +490,13 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
     fun connect(code: String) {
         if (state.value.connection != ConnectionPhase.DISCONNECTED) return
         clearPairingDrafts()
-        val invitation = try { LanInvitation.parse(code) } catch (error: PairingException) {
+        val invitation = try { LanInvitation.parseForJoin(code) } catch (error: PairingException) {
             show(error.failure.message)
             return
         }
         beginPairing(invitation.channel, retryCode = code, expiresAt = invitation.expiresAt) { joining ->
-            val address = if (invitation.channel == PairingChannel.LAN) discovery.find(invitation) else null
-            withContext(Dispatchers.IO) { joining.join(invitation, address) }
+            if (invitation.channel == PairingChannel.LAN) discovery.join(joining, invitation)
+            else withContext(Dispatchers.IO) { joining.join(invitation) }
             null
         }
     }
@@ -905,6 +905,7 @@ internal class BackupViewModel(private val application: Application) : AndroidVi
         get() = when (this) {
             PairingFailure.INVALID_CODE -> "配对码无效，请从对方设备复制完整配对码。"
             PairingFailure.EXPIRED -> "配对码已失效，请在对方设备上重新生成。"
+            PairingFailure.CLOCK_MISMATCH -> "无法核实邀请，请将两台设备的时间设为自动，再重新配对。"
             PairingFailure.IDENTITY -> "设备身份不符，请在对方设备上重新生成配对码。"
             PairingFailure.VERSION -> "设备的备份协议版本不同，请更新应用。"
             PairingFailure.NETWORK -> "无法连接对方设备。请确认两台设备在同一局域网，并检查本地网络权限。"

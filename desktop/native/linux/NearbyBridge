@@ -62,8 +62,8 @@ class InsufficientResources(dbus.DBusException):
 
 
 def public_offer(payload):
-    if not 1 <= len(payload) <= MAX_OFFER_SIZE:
-        raise OSError("invalid offer length")
+    if not 1 <= len(payload) <= MAX_OFFER_SIZE or payload.count(b"|") != 3 or payload.endswith(b"|"):
+        raise OSError("incomplete offer")
     return base64.b64encode(payload).decode("ascii")
 
 
@@ -93,7 +93,21 @@ def adapter_path(devices, peripheral=False):
 
 
 def read_offer(characteristic):
-    return public_offer(characteristic.ReadValue(options(), byte_arrays=True, timeout=4))
+    # Bound both reads by the original deadline. Never replay stream reads or writes.
+    deadline = time.monotonic() + 4
+    for attempt in range(2):
+        try:
+            timeout = 2 if not attempt else max(0.1, deadline - time.monotonic())
+            value = characteristic.ReadValue(options(), byte_arrays=True, timeout=timeout)
+            return public_offer(value)
+        except dbus.DBusException as error:
+            if attempt or error.get_dbus_name() not in (
+                BLUEZ + ".Error.Failed", BLUEZ + ".Error.InProgress", "org.freedesktop.DBus.Error.NoReply"
+            ):
+                raise
+        except OSError as error:
+            if attempt or isinstance(error, PermissionError):
+                raise
 
 
 def address(device):

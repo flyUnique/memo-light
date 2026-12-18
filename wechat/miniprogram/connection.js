@@ -11,7 +11,7 @@ class Connection {
         this.closed = false;
     }
 
-    connect({ address, port, fingerprint, token, expires }) {
+    connect({ address, port, id, fingerprint, token, expires }) {
         const api = this.api;
         this.timeout = setTimeout(() => this.close(networkError), 15000);
         try {
@@ -35,7 +35,7 @@ class Connection {
                             this.connected = true;
                             try {
                                 this.send({ type: 'start', seed: randomValues,
-                                    fingerprint: api.base64ToArrayBuffer(fingerprint), token, expires });
+                                    fingerprint: api.base64ToArrayBuffer(fingerprint), id, token, expires });
                             } catch { this.close('配对码无效，请重新扫码。'); }
                             token = null;
                             randomValues = null;

@@ -65,6 +65,20 @@ struct ProtocolCompatibilityTests {
         #expect(throws: LANError.incompatibleVersion) { try legacyReply.checkPairingAcceptance() }
     }
 
+    @Test(arguments: [
+        #"{"checkInvitation":{"expiresAt":4102444800,"id":"00112233-4455-6677-8899-aabbccddeeff","version":3}}"#,
+        #"{"invitationCurrent":{"expiresAt":4102444800,"id":"00112233-4455-6677-8899-aabbccddeeff"}}"#,
+        #"{"ready":{"bodyWindow":196608,"commitWindow":4,"requiresBatch":true}}"#,
+        #"{"bodyReceived":{"id":"00112233-4455-6677-8899-AABBCCDDEEFF","offset":393216}}"#
+    ])
+    func optionalV3ControlsRoundTrip(json: String) throws {
+        let fixture = Data(json.utf8)
+        let decoded = try JSONDecoder().decode(LANMessage.self, from: fixture)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(try encoder.encode(decoded) == fixture)
+    }
+
     @Test
     func wireV3PairsWithoutDirectionAndRetainsPhotoFraming() throws {
         let id = try #require(UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF"))

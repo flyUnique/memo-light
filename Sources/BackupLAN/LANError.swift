@@ -8,6 +8,7 @@ public enum LANError: Error, LocalizedError, Equatable, Sendable {
     case relayUnavailable
     case relayAccessDenied
     case invitationExpired
+    case clockMismatch
     case invitationUsed
     case authenticationFailed
     case incompatibleVersion
@@ -29,6 +30,7 @@ public enum LANError: Error, LocalizedError, Equatable, Sendable {
         case .tailscaleUnavailable: "无法使用此 Tailscale 地址。请确认 Tailscale 已连接，并核对创建邀请的设备地址。"
         case .invalidInvitation: "配对码无效，请使用对方设备上「光影拾记」生成的配对码。"
         case .invitationExpired: "配对码已过期，请在创建邀请的设备上生成新的配对码。"
+        case .clockMismatch: "无法核实邀请，请将两台设备的时间设为自动，再重新配对。"
         case .invitationUsed: "配对码已使用，请在创建邀请的设备上重新配对。"
         case .authenticationFailed: "未能验证配对身份，请重新获取对方设备的配对码。"
         case .incompatibleVersion: "两端的「光影拾记」版本不兼容，请更新后重试。"

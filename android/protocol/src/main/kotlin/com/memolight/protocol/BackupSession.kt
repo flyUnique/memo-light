@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 const val BATCH_REVIEW_TIMEOUT_MS = 90_000L
 
 internal const val MAX_COMMIT_WINDOW = 4
+internal const val BODY_WINDOW_BYTES = 192 * 1024
 private const val SMALL_PHOTO_BYTES = 56L * 1024
 private const val PHOTO_GROUP_SIZE = 4
 private const val PHOTO_GROUP_BYTES = 8L * 1024 * 1024
@@ -68,9 +69,9 @@ class BackupSession internal constructor(
     ) : this(connection, scope, library, onOffer, onReceive, onDisconnected, onReviewTimeout, BATCH_REVIEW_TIMEOUT_MS)
 
     private enum class Phase { IDLE, OFFERING, SENDING, REVIEWING, RECEIVING, CLOSED }
-    private enum class Request { OFFER, PROBE, COMMIT, FINISH }
+    private enum class Request { OFFER, PROBE, BODY, COMMIT, FINISH }
 
-    private class Pending(val id: String, val request: Request) {
+    private class Pending(val id: String, val request: Request, val offset: Long = 0) {
         val reply = CompletableDeferred<Control>()
         var outcome: Result<Boolean>? = null
         var bodySent: Boolean? = null
@@ -319,11 +320,24 @@ class BackupSession internal constructor(
             var valid = true
             while (sent < photo.byteCount) {
                 context.ensureActive()
-                val read = try { input.read(bytes, 0, minOf(bytes.size.toLong(), photo.byteCount - sent).toInt()) }
+                val remaining = if (connection.bodyReceipts) BODY_WINDOW_BYTES - sent % BODY_WINDOW_BYTES else bytes.size.toLong()
+                val limit = minOf(bytes.size.toLong(), photo.byteCount - sent, remaining).toInt()
+                val read = try { input.read(bytes, 0, limit) }
                 catch (_: IOException) { -1 }
-                if (read <= 0) { valid = false; break }
-                wire.send(bytes, read)
+                if (read !in 1..limit) { valid = false; break }
                 sent += read
+                if (connection.bodyReceipts && sent < photo.byteCount && sent % BODY_WINDOW_BYTES == 0L) {
+                    // Only large, serial commits reach a window. Arm the reader before a fast peer can reply.
+                    val receipt = Pending(commit.id, Request.BODY, sent)
+                    synchronized(lock) {
+                        if (pending.firstOrNull() !== commit) throw IOException()
+                        pending.addFirst(receipt)
+                        wire.send(bytes, read)
+                    }
+                    awaitReply(receipt)
+                } else {
+                    wire.send(bytes, read)
+                }
                 meter.report(sent)
             }
             valid
@@ -337,7 +351,10 @@ class BackupSession internal constructor(
 
     private fun commitResult(pending: Pending, reply: Control): Result<Boolean> {
         val complete = pending.bodySent ?: throw ProtocolException()
-        if (!complete) return Result.failure(PhotoException(PhotoFailure.SOURCE))
+        if (!complete) {
+            if (reply.name != "itemError") throw ProtocolException()
+            return Result.failure(PhotoException(PhotoFailure.SOURCE))
+        }
         if (reply.name == "itemError") return Result.failure(PhotoException(PhotoFailure.fromReply(reply)))
         return Result.success(when (reply.string("result")) {
             "stored" -> true
@@ -421,6 +438,7 @@ class BackupSession internal constructor(
             Request.OFFER -> setOf("batchDecision", "batchBusy")
             Request.FINISH -> setOf("batchFinished")
             Request.PROBE -> setOf("presence", "itemError")
+            Request.BODY -> setOf("bodyReceived")
             Request.COMMIT -> setOf("committed", "itemError")
         }
         if (message.name !in allowed || !operation.id.equals(message.requestId(), ignoreCase = true)) throw ProtocolException()
@@ -428,6 +446,7 @@ class BackupSession internal constructor(
             Request.OFFER -> phase = if (message.name == "batchDecision" && message.boolean("accepted")) Phase.SENDING else Phase.IDLE
             Request.FINISH -> phase = Phase.IDLE
             Request.PROBE -> operation.outcome = probeResult(message)
+            Request.BODY -> if (message.long("offset") != operation.offset) throw ProtocolException()
             Request.COMMIT -> operation.outcome = commitResult(operation, message)
         }
         pending.removeFirst()
@@ -439,7 +458,7 @@ class BackupSession internal constructor(
         if (progress.completed >= progress.total) throw ProtocolException()
         val id = message.requestId()
         val photo = BackupPhoto.decode(message)
-        val body = if (message.name == "commit") IncomingBody(wire, id, photo.byteCount) else null
+        val body = if (message.name == "commit") IncomingBody(wire, id, photo.byteCount, connection.bodyReceipts) else null
         val idField = "id" to JsonPrimitive(id)
         val result = try {
             if (body == null) {
@@ -554,7 +573,9 @@ private class FailedIndices private constructor(
     }
 }
 
-private class IncomingBody(private val wire: Wire, private val id: String, private val total: Long) {
+private class IncomingBody(
+    private val wire: Wire, private val id: String, private val total: Long, private val bodyReceipts: Boolean,
+) {
     private var received = 0L
     var ended = false
         private set
@@ -564,8 +585,18 @@ private class IncomingBody(private val wire: Wire, private val id: String, priva
             when (val frame = wire.read(IO_TIMEOUT_MS)) {
                 is Frame.Bytes -> {
                     if (frame.length > total - received) throw ProtocolException()
+                    if (bodyReceipts && frame.length > BODY_WINDOW_BYTES - received % BODY_WINDOW_BYTES) throw ProtocolException()
                     received += frame.length
-                    try { out?.write(frame.data, 0, frame.length) } catch (_: IOException) { throw PhotoException(PhotoFailure.STORAGE) }
+                    try {
+                        out?.write(frame.data, 0, frame.length)
+                    } catch (_: IOException) {
+                        throw PhotoException(PhotoFailure.STORAGE)
+                    } finally {
+                        // A failed write still consumed this frame. Unblock the sender so we can drain to endBody.
+                        if (bodyReceipts && received < total && received % BODY_WINDOW_BYTES == 0L) {
+                            wire.send(Control.of("bodyReceived", "id" to JsonPrimitive(id), "offset" to JsonPrimitive(received)))
+                        }
+                    }
                     progress(received)
                 }
                 is Frame.Message -> {

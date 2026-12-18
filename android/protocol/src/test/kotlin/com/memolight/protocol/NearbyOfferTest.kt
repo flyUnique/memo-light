@@ -34,6 +34,16 @@ class NearbyOfferTest {
     }
 
     @Test
+    fun nearbyCandidatesKeepTheOriginalExpiryForVerificationByTheHost() {
+        val data = payload.encodeToByteArray()
+        val expiry = NearbyOffer.parse(data, now).expiresAt
+        assertEquals(expiry, NearbyOffer.parseForJoin(data, expiry.plusSeconds(300)).expiresAt)
+        assertEquals(PairingFailure.EXPIRED, assertFailsWith<PairingException> {
+            NearbyOffer.parseForJoin(data, expiry.plusSeconds(86_400))
+        }.failure)
+    }
+
+    @Test
     fun rejectsMalformedAndExpiredOffers() {
         for (invalid in listOf(payload.replace("|129", "|256"), payload.replace("aabb", "AABB"), "$payload\n", payload.replace("h8=", "h8"))) {
             assertEquals(PairingFailure.INVALID_CODE, assertFailsWith<PairingException> {

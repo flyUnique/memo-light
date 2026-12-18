@@ -1,5 +1,6 @@
 package com.memolight.desktop.pairing
 
+import com.memolight.protocol.LanLink
 import com.memolight.protocol.PairingException
 import com.memolight.protocol.PairingFailure
 import com.memolight.protocol.WebUpgrade
@@ -7,6 +8,7 @@ import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -36,13 +38,42 @@ private val tunnel = Regex(
     RegexOption.IGNORE_CASE,
 )
 
+private fun NetworkInterface.isLanAdapter(): Boolean =
+    isUp && !isVirtual && !isLoopback && !isPointToPoint && hardwareAddress != null &&
+        !tunnel.containsMatchIn(name) && !tunnel.containsMatchIn(displayName.orEmpty())
+
+private val otherTransport = Regex("bluetooth|cellular|mobile broadband|wwan|^(ww|rmnet|pdp_ip)", RegexOption.IGNORE_CASE)
+private val lanName = Regex("eth[0-9]+|en[0-9opsx][a-z0-9]*|wl[a-z0-9]+|(?:ethernet|wi-fi)(?: [0-9]+)?", RegexOption.IGNORE_CASE)
+private val lanDescription = Regex("ethernet|wi-fi|wireless lan|802[.]11", RegexOption.IGNORE_CASE)
+
+internal fun supportsLanHint(name: String, display: String): Boolean =
+    !tunnel.containsMatchIn(name) && !tunnel.containsMatchIn(display) &&
+        !otherTransport.containsMatchIn(name) && !otherTransport.containsMatchIn(display) &&
+        (lanName.matches(name) || lanDescription.containsMatchIn(display))
+
+internal fun localLanLink(): LanLink? {
+    try {
+        // Ask the OS to select its default IPv4 source without sending any datagrams (TEST-NET-1).
+        val source = DatagramSocket().use { socket ->
+            socket.connect(InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 1)), 9)
+            socket.localAddress
+        }
+        val adapter = NetworkInterface.getByInetAddress(source) ?: return null
+        if (!adapter.isLanAdapter() || !supportsLanHint(adapter.name, adapter.displayName.orEmpty())) return null
+        val entry = adapter.interfaceAddresses.firstOrNull { it.address == source } ?: return null
+        return LanLink.from(source, entry.networkPrefixLength.toInt())
+    } catch (_: IOException) {
+        return null
+    } catch (_: SecurityException) {
+        return null
+    }
+}
+
 internal fun localWebAddress(): WebAddress {
     val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
     for (adapter in interfaces) {
         try {
-            if (!adapter.isUp || adapter.isVirtual || adapter.isLoopback || adapter.isPointToPoint ||
-                adapter.hardwareAddress == null || tunnel.containsMatchIn(adapter.name) ||
-                tunnel.containsMatchIn(adapter.displayName.orEmpty())) continue
+            if (!adapter.isLanAdapter()) continue
             for (entry in adapter.interfaceAddresses) {
                 val ip = entry.address as? Inet4Address ?: continue
                 val prefix = entry.networkPrefixLength.toInt()

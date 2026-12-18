@@ -135,7 +135,11 @@ async function exercise(mode, root) {
             await delay(100);
         }
         assert.ok(code, 'Desktop did not publish an invitation');
-        const ticket = invitations.invitation(code);
+        // Only this test process sees the shifted clock. The desktop host runs independently.
+        const skew = Number(process.env.MEMOLIGHT_WECHAT_SKEW_MS ?? 0);
+        const now = Date.now;
+        if (skew) Date.now = () => now() + skew;
+        const ticket = invitations.forJoin(code);
         assert.ok(Object.values(networkInterfaces()).flat().some(item => item.address === ticket.address));
         const start = Date.now();
         if (swift) {
@@ -198,7 +202,7 @@ async function exercise(mode, root) {
         assert.equal(busy, swift);
         const records = await store.list();
         assert.equal(records.length, 1);
-        assert.equal(records[0].name, hash + '.jpeg');
+        assert.equal(records[0].name, hash + (bytes[0] === 0x89 ? '.png' : '.jpeg'));
         assert.ok((await readFile(records[0].path)).equals(bytes));
         assert.equal(await exited, 0);
         console.log(mode, bytes.length, 'bytes, declined, bidirectional, replay verified in', Date.now() - start, 'ms');

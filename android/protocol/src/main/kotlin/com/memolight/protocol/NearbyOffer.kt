@@ -43,7 +43,14 @@ class NearbyOffer internal constructor(
     companion object {
         private const val PREFIX = "memolight-nearby:1:"
 
-        fun parse(payload: ByteArray, now: Instant = Instant.now()): NearbyOffer {
+        fun parse(payload: ByteArray, now: Instant = Instant.now()): NearbyOffer =
+            decode(payload).also { it.checkExpiry(now) }
+
+        /** Parses a candidate for [LanConnection.joinNearby]. A stale local clock still requires proof from the pinned host. */
+        fun parseForJoin(payload: ByteArray, now: Instant = Instant.now()): NearbyOffer =
+            decode(payload).also { localJoinDeadline(it.expiresAt, now) }
+
+        private fun decode(payload: ByteArray): NearbyOffer {
             if (payload.size !in 1..128 || payload.any { it !in 33..126 }) invalid()
             val text = payload.decodeToString()
             if (!text.startsWith(PREFIX)) invalid()
@@ -55,7 +62,7 @@ class NearbyOffer internal constructor(
             val expiry = fields[2].toLongOrNull()?.takeIf { it in 1..MAX_INVITATION_EXPIRY && it.toString() == fields[2] }
                 ?: invalid()
             val psm = fields[3].toIntOrNull()?.takeIf { it in 0..255 && it.toString() == fields[3] } ?: invalid()
-            return NearbyOffer(id, fingerprint, Instant.ofEpochSecond(expiry), psm).also { it.checkExpiry(now) }
+            return NearbyOffer(id, fingerprint, Instant.ofEpochSecond(expiry), psm)
         }
 
         private fun invalid(): Nothing = throw PairingException(PairingFailure.INVALID_CODE)

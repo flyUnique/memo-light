@@ -99,15 +99,21 @@ function run(port, instantiate) {
             });
         }
         await tls.pump(message.data || new ArrayBuffer(0), () => {
-            if (Date.now() >= expires) throw new Error('Expired');
+            const remaining = expires - Date.now();
+            if (!Number.isFinite(remaining) || Math.abs(remaining) >= 86400000) {
+                post({type: 'closed', reason: '配对码已失效，请核对时间后重新生成。'});
+                stopped = true;
+                return;
+            }
+            const verification = remaining <= 0 || remaining > 180000 ? {id, expiresAt: expires / 1000} : null;
             pairedTLS = true;
-            event({ type: 'connect', token: credential });
+            event({ type: 'connect', token: credential, verification });
             credential = null;
         }, (kind, data) => socket.onFrame(kind, data));
         if (message.data) post({ type: 'consumed', length: message.data.byteLength });
     }
 
-    let credential, expires;
+    let credential, expires, id;
     port.onMessage(message => {
         if (stopped) return;
         try {
@@ -116,6 +122,7 @@ function run(port, instantiate) {
                 case 'read':
                     if (message.type === 'start') {
                         credential = message.token;
+                        id = message.id;
                         expires = message.expires;
                     }
                     reader = reader.then(() => receive(message)).catch(fail);

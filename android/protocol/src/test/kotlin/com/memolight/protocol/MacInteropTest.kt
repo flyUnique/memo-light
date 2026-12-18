@@ -10,6 +10,8 @@ import java.nio.file.Files
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
+import java.time.Clock
+import java.time.Duration
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
@@ -34,10 +36,12 @@ class MacInteropTest {
         val received = CompletableDeferred<BatchProgress>()
         val output = Files.createTempFile("memolight-client", ".jpg").toFile()
         try {
+            val skew = if (System.getenv("MEMOLIGHT_INTEROP_FAST_CLOCK") == "1") Duration.ofMinutes(5) else Duration.ZERO
+            val clock = Clock.offset(Clock.systemUTC(), skew)
             val nearby = if (System.getenv("MEMOLIGHT_ANDROID_INTEROP_CHANNEL") == "nearby") {
-                NearbyOffer.parse(code.encodeToByteArray())
+                NearbyOffer.parseForJoin(code.encodeToByteArray(), clock.instant())
             } else null
-            val invitation = if (nearby == null) LanInvitation.parse(code) else null
+            val invitation = if (nearby == null) LanInvitation.parseForJoin(code, clock.instant()) else null
             val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
             val endpoint = InetSocketAddress(loopback, port.toInt())
             val relayTrust = if (invitation?.channel == PairingChannel.RELAY) relayTrust() else null
@@ -56,7 +60,7 @@ class MacInteropTest {
                 }.failure)
             }
             val directOverride = loopback.takeIf { invitation?.channel == PairingChannel.TAILSCALE }
-            LanConnection(relayTrust, directOverride).use { client ->
+            LanConnection(relayTrust, directOverride, clock = clock).use { client ->
                 if (nearby != null) {
                     val verification = client.joinNearby(nearby, endpoint) {
                         val socket = Socket()
