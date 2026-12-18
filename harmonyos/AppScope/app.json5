@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.memolight.harmonyos",
     "vendor": "Memolight",
-    "versionCode": 6,
-    "versionName": "1.0.4",
+    "versionCode": 21,
+    "versionName": "1.0.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
