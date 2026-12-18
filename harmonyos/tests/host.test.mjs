@@ -3,7 +3,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { once } from 'node:events';
 import { constants, readFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,11 +11,19 @@ import { connect as connectTls, createServer as tlsServer } from 'node:tls';
 
 const fixtureKey = Symbol.for('memolight.test.host');
 const fixtureModule = `const fixture = () => globalThis[Symbol.for('memolight.test.host')];`;
+const addon = process.env.MEMOLIGHT_TLS_ADDON;
 const nativeModules = new Map([
+  ['libmemolight_tls.so', `${fixtureModule}
+    export default { createServer: (...args) => fixture().tls.createServer(...args),
+      createPinnedClient: (...args) => fixture().tls.createPinnedClient(...args) };`],
+  ['../network/RelayTransport', 'export const registerRelay = undefined;'],
+  ['../nearby/NearbyBluetooth', `export const NearbyError = undefined, NearbyPublication = undefined,
+    startBluetoothOffer = undefined, startLanOffer = undefined;`],
   ['@kit.AbilityKit', 'export const common = {};'],
   ['@kit.BasicServicesKit', `${fixtureModule}
     export const deviceInfo = { get sdkApiVersion() { return fixture().version; } };`],
   ['@kit.ArkTS', `export const util = {
+    generateRandomUUID: () => crypto.randomUUID(),
     Base64Helper: class {
       encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
       decodeSync(text) { return Uint8Array.from(Buffer.from(text, 'base64')); }
@@ -30,7 +38,8 @@ const nativeModules = new Map([
   ['@kit.DeviceCertificateKit', `${fixtureModule}
     export const cert = new Proxy({}, { get: (_target, key) => fixture().certificates[key] });`],
   ['@kit.NetworkKit', `${fixtureModule}
-    export const socket = { Protocol: { TLSv13: 'TLSv1.3' }, constructTLSSocketServerInstance: () => fixture().server() };
+    export const connection = {};
+    export const socket = { constructTCPSocketServerInstance: () => fixture().server() };
     export const mdns = { addLocalService: (...args) => fixture().add(...args),
       removeLocalService: (...args) => fixture().remove(...args) };`],
 ]);
@@ -39,17 +48,18 @@ registerHooks({
   resolve(specifier, context, next) {
     const source = nativeModules.get(specifier);
     if (source) return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
-    if (specifier === './BufferedByteChannel') return next(specifier + '.ts', context);
+    if (context.parentURL?.includes('/ets/') && specifier.startsWith('.') && !/\.(ets|ts)$/.test(specifier)) {
+      return next(specifier + (specifier.startsWith('../network/') ? '.ets' : '.ts'), context);
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (!url.endsWith('/TlsHost.ets') && !url.endsWith('/HostIdentity.ets')) return next(url, context);
+    if (!url.endsWith('.ets')) return next(url, context);
     return { source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8')), format: 'module', shortCircuit: true };
   },
 });
 
-const { canHostTls, startTlsHost, publishLanInvitation } = await import('../entry/src/main/ets/network/TlsHost.ets');
-const fakeIdentity = { certificatePem: 'some certificate', privateKeyPem: 'some key', fingerprint: 'irrelevant here' };
+const { canHostTls, startTcpListener, publishLanInvitation } = await import('../entry/src/main/ets/network/TlsHost.ets');
 
 function mockHost(version = 20, boundAddress = undefined) {
   const callbacks = new Map();
@@ -63,7 +73,7 @@ function mockHost(version = 20, boundAddress = undefined) {
     },
     async getLocalAddress() {
       assert.equal(callbacks.has('connect'), true);
-      return { address: boundAddress ?? observed.starts.at(-1).address.address, port: 32514 };
+      return { address: boundAddress ?? observed.starts.at(-1).address, port: 32514 };
     },
     on(name, callback) {
       assert.equal(listening, true, 'Network Kit registers only on a native listening server');
@@ -196,7 +206,7 @@ function mockIdentity() {
 test('API 12 never binds an invitation listener', async () => {
   const { observed } = mockHost(12);
   assert.equal(canHostTls(), false);
-  await assert.rejects(startTlsHost(fakeIdentity, '0.0.0.0', () => {}), /当前系统/);
+  await assert.rejects(startTcpListener('0.0.0.0', () => {}), /当前系统/);
   assert.deepEqual(observed.starts, []);
 });
 
@@ -204,17 +214,16 @@ test('a newer system without the public close method cannot offer invitations', 
   const { observed } = mockHost();
   delete globalThis[fixtureKey].server().close;
   assert.equal(canHostTls(), false);
-  await assert.rejects(startTlsHost(fakeIdentity, '0.0.0.0', () => {}), /当前系统/);
+  await assert.rejects(startTcpListener('0.0.0.0', () => {}), /当前系统/);
   assert.deepEqual(observed.starts, []);
 });
 
 test('network listener buffers early data and keeps handed-off sockets open', async () => {
   const { observed, callbacks } = mockHost();
   const accepted = Promise.withResolvers();
-  const listener = await startTlsHost(fakeIdentity, '0.0.0.0', channel => accepted.resolve(channel));
+  const listener = await startTcpListener('0.0.0.0', channel => accepted.resolve(channel));
   assert.equal(listener.port, 32514);
-  assert.deepEqual(observed.starts[0].address, { address: '0.0.0.0', port: 0, family: 1 });
-  assert.deepEqual(observed.starts[0].secureOptions.protocols, ['TLSv1.3']);
+  assert.deepEqual(observed.starts[0], { address: '0.0.0.0', port: 0, family: 1 });
   const valid = nativeCandidate(31456);
   const connect = callbacks.get('connect');
   connect(valid.socket);
@@ -226,8 +235,11 @@ test('network listener buffers early data and keeps handed-off sockets open', as
   listener.close();
   assert.equal(observed.close, 1);
   assert.equal(valid.observed.close, 0);
+  const late = nativeCandidate(31457);
+  connect(late.socket);
+  assert.equal(late.observed.close, 1);
   await channel.write(first);
-  assert.deepEqual(valid.observed.writes, [first]);
+  assert.deepEqual(valid.observed.writes, [{ data: first }]);
   channel.close();
   assert.equal(valid.observed.close, 1);
 });
@@ -235,15 +247,15 @@ test('network listener buffers early data and keeps handed-off sockets open', as
 test('keeps Tailnet binds exact and rejects wildcard fallback and malformed literals', async () => {
   const { observed } = mockHost(20, 'fd7a:115c:a1e0::25');
   const expanded = 'FD7A:115C:A1E0:0:0:0:0:25';
-  const listener = await startTlsHost(fakeIdentity, expanded, () => {});
-  assert.deepEqual(observed.starts[0].address, { address: expanded, family: 2, port: 0 });
+  const listener = await startTcpListener(expanded, () => {});
+  assert.deepEqual(observed.starts[0], { address: expanded, family: 2, port: 0 });
   listener.close();
 
   const wrong = mockHost(20, '::');
-  await assert.rejects(startTlsHost(fakeIdentity, expanded, () => {}), /无法创建本机配对监听/);
+  await assert.rejects(startTcpListener(expanded, () => {}), /无法创建本机配对监听/);
   assert.equal(wrong.observed.close, 1);
   const blocked = mockHost();
-  await assert.rejects(startTlsHost(fakeIdentity, 'fd7a::::25', () => {}), /数值地址/);
+  await assert.rejects(startTcpListener('fd7a::::25', () => {}), /数值地址/);
   assert.deepEqual(blocked.observed.starts, []);
 });
 
@@ -315,3 +327,70 @@ test('a partial or incompatible identity is preserved and never silently rotated
   assert.equal(await readFile(file, 'utf8'), 'memolight-identity:9\nunfinished\n');
   assert.equal(generationCount(), 0);
 });
+
+async function listeningHost(t) {
+  mockIdentity();
+  const identity = globalThis[fixtureKey];
+  const { callbacks, observed } = mockHost();
+  Object.assign(globalThis[fixtureKey], identity, { tls: createRequire(import.meta.url)(addon) });
+  const { ChannelHost } = await import('../entry/src/main/ets/backup/ChannelHost.ets');
+  const { Invitation } = await import('../entry/src/main/ets/protocol/Invitation.ts');
+  const filesDir = await mkdtemp(join(tmpdir(), 'memolight-host-test-'));
+  t.after(() => rm(filesDir, { force: true, recursive: true }));
+  const matched = Promise.withResolvers();
+  const host = new ChannelHost({ filesDir }, matched.resolve, matched.reject);
+  t.after(() => host.close());
+  const invitation = Invitation.forJoin((await host.start('lan', {}, false)).code);
+  const connect = callbacks.get('connect');
+  return { connect, host, invitation, matched, observed };
+}
+
+test('stalled LAN handshakes release their sockets at timeout and on invitation cancellation',
+  { skip: !addon }, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { connect, host, observed } = await listeningHost(t);
+    const slow = nativeCandidate(1);
+    connect(slow.socket);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slow.observed.close, 0);
+    t.mock.timers.tick(15_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slow.observed.close, 1);
+    assert.equal(observed.close, 0);
+    const pending = nativeCandidate(2);
+    connect(pending.socket);
+    host.close();
+    assert.equal(pending.observed.close, 1);
+    assert.equal(observed.close, 1);
+    assert.deepEqual(observed.removed, observed.added);
+  });
+
+test('LAN host authenticates TCP with native TLS, releases competing handshakes and retains the winner',
+  { skip: !addon, timeout: 5000 }, async t => {
+    const { connect, invitation, matched, observed } = await listeningHost(t);
+    const { BufferedByteChannel } = await import('../entry/src/main/ets/network/BufferedByteChannel.ts');
+    const { joinLink } = await import('../entry/src/main/ets/network/LinkTransport.ets');
+    const { joinInvitation } = await import('../entry/src/main/ets/protocol/Pairing.ts');
+    const pending = [1, 2, 3].map(port => nativeCandidate(port));
+    for (const attempt of pending) connect(attempt.socket);
+    const winner = nativeCandidate(4);
+    const client = new BufferedByteChannel(async bytes => winner.arrival(bytes), () => {});
+    winner.socket.send = async ({ data }) => client.push(data);
+    connect(winner.socket);
+    const overflow = nativeCandidate(5);
+    connect(overflow.socket);
+    assert.equal(overflow.observed.close, 1);
+    const verified = await joinLink(client, invitation.fingerprint, invitation.expiresAt);
+    t.after(() => verified.channel.close());
+    const peer = await joinInvitation(invitation, verified);
+    const accepted = await matched.promise;
+    t.after(() => accepted.close());
+    assert.equal(observed.close, 1);
+    assert.deepEqual(observed.removed, observed.added);
+    for (const attempt of pending) assert.equal(attempt.observed.close, 1);
+    assert.equal(winner.observed.close, 0);
+    await Promise.all([peer.approve(), accepted.approve()]);
+    peer.close();
+    accepted.close();
+    assert.equal(winner.observed.close, 1);
+  });

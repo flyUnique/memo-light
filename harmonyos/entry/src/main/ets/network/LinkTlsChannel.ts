@@ -14,7 +14,7 @@ export interface TlsEngine {
 const TLS_RECORD_BYTES = 16 * 1024;
 const MAX_READ_BYTES = 256 * 1024;
 
-/* TLS stays inside this Bluetooth connection. No application bytes enter the engine before the handshake. */
+/* TCP, L2CAP and relay links carry only TLS records. Handshake precedes all application data. */
 export class LinkTlsChannel implements ByteChannel {
   private readonly link: ByteChannel;
   private readonly engine: TlsEngine;

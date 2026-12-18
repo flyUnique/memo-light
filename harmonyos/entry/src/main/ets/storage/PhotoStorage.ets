@@ -4,10 +4,11 @@ import type { BusinessError } from '@kit.BasicServicesKit'
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { image } from '@kit.ImageKit'
+import { hilog } from '@kit.PerformanceAnalysisKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { isValidDescriptor, PhotoError } from '../protocol/Session'
 import type { BackupLibrary, IncomingPhoto, PhotoDescriptor, PhotoReader, PreparedPhoto } from '../protocol/Session'
-import { identifyPhoto } from './PhotoFormat'
+import { identifyPhoto, isPngSignature } from './PhotoFormat'
 import type { PhotoBytes, PhotoExtension } from './PhotoFormat'
 
 const BLOCK_SIZE = 64 * 1024
@@ -135,15 +136,18 @@ async function readBlock(file: fileIo.File, length: number): Promise<Uint8Array 
 }
 
 async function writeBlock(file: fileIo.File, bytes: Uint8Array): Promise<void> {
-  let written = 0
-  while (written < bytes.length) {
-    // ArkTS writes ArrayBuffer rather than a byte view. Copy only the bounded live range.
-    const part = new Uint8Array(bytes.subarray(written))
-    const count = await fileIo.write(file.fd, part.buffer as ArrayBuffer)
-    if (!Number.isInteger(count) || count <= 0 || count > part.length) {
+  // A copied typed array can still expose the full backing buffer on ArkTS.
+  // Keep the caller's view intact for hashing, including after short writes.
+  const buffer = bytes.buffer as ArrayBuffer
+  const end = bytes.byteOffset + bytes.byteLength
+  let offset = bytes.byteOffset
+  while (offset < end) {
+    const remaining = end - offset
+    const count = await fileIo.write(file.fd, buffer.slice(offset, end), { length: remaining })
+    if (!Number.isInteger(count) || count <= 0 || count > remaining) {
       throw new PhotoError('storage')
     }
-    written += count
+    offset += count
   }
 }
 
@@ -429,7 +433,8 @@ const openInventories = new Map<string, LibraryInventory>()
 
 export class HarmonyPhotoLibrary implements BackupLibrary {
   private root: string
-  private cache: string
+  private readonly stagingDirs: string[]
+  private readonly reportedStages = new Set<string>()
   private initialization: Promise<void> | undefined
   private originalRecovery: Promise<void> | undefined
   private inventory?: LibraryInventory
@@ -446,35 +451,63 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
     }
   }
 
-  constructor(filesDir: string, cacheDir: string) {
+  constructor(filesDir: string, cacheDir: string, tempDir: string = cacheDir) {
     this.root = filesDir + '/Memolight'
-    this.cache = cacheDir
+    this.stagingDirs = cacheDir === tempDir ? [cacheDir] : [cacheDir, tempDir]
+  }
+
+  // One entry per failing step and library. Platform messages may contain photo URIs.
+  private reportStageFailure(step: string, error: BusinessError): void {
+    if (this.reportedStages.has(step)) return
+    this.reportedStages.add(step)
+    const code = Number.isInteger(error?.code) ? error.code : 0
+    hilog.warn(0x0000, 'Memolight', 'snapshot %{public}s code=%{public}d', step, code)
+  }
+
+  private async createOriginalStage(): Promise<string> {
+    for (const directory of this.stagingDirs) {
+      if (!directory) continue
+      try {
+        return await createStage(directory + '/.original-XXXXXX')
+      } catch (error) {
+        this.reportStageFailure(directory === this.stagingDirs[0] ? 'cache' : 'temp', error as BusinessError)
+      }
+    }
+    throw new PhotoError('sourceStorage')
+  }
+
+  private async recoverOriginals(): Promise<void> {
+    for (const directory of this.stagingDirs) {
+      if (directory) await recoverStages(directory, /^\.original-[A-Za-z0-9]{6}$/).catch(() => {})
+    }
   }
 
   async prepare(uri: string, cancelled: () => boolean = () => false): Promise<PreparedPhoto> {
-    if (this.originalRecovery === undefined) {
-      this.originalRecovery = recoverStages(this.cache, /^\.original-[A-Za-z0-9]{6}$/).catch(() => {})
-    }
+    if (this.originalRecovery === undefined) this.originalRecovery = this.recoverOriginals()
     await this.originalRecovery
     if (cancelled()) throw new PhotoError('sourceUnavailable')
-    let stage: string
-    try {
-      stage = await createStage(this.cache + '/.original-XXXXXX')
-    } catch {
-      throw new PhotoError('storage')
-    }
+    const stage = await this.createOriginalStage()
     let source: fileIo.File | undefined
     let target: fileIo.File | undefined
     let completed = false
     try {
       source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY)
-      target = await fileIo.open(stage + '/payload', PRIVATE_WRITE)
+      try {
+        target = await fileIo.open(stage + '/payload', PRIVATE_WRITE)
+      } catch (error) {
+        this.reportStageFailure('open', error as BusinessError)
+        throw new PhotoError('sourceStorage')
+      }
       const digest = cryptoFramework.createMd('SHA256')
       let byteCount = 0
+      const prefix = new Uint8Array(8)
       while (!cancelled()) {
         const bytes = await readBlock(source, BLOCK_SIZE)
         if (bytes === null) {
           break
+        }
+        if (byteCount < prefix.length) {
+          prefix.set(bytes.subarray(0, prefix.length - byteCount), byteCount)
         }
         byteCount += bytes.length
         if (!Number.isSafeInteger(byteCount)) {
@@ -482,8 +515,9 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
         }
         try {
           await writeBlock(target, bytes)
-        } catch {
-          throw new PhotoError('storage')
+        } catch (error) {
+          this.reportStageFailure('write', error as BusinessError)
+          throw new PhotoError('sourceStorage')
         }
         await digest.update({ data: bytes })
       }
@@ -498,13 +532,24 @@ export class HarmonyPhotoLibrary implements BackupLibrary {
       const input = source
       source = undefined
       await closeFile(input)
+      // Some gallery imports are decodable but contain unrelated bytes after
+      // IEND. Reject before the first probe. Never truncate or re-encode them.
+      if (isPngSignature(prefix)) {
+        const snapshot = await fileIo.open(stage + '/payload', PRIVATE_READ)
+        try {
+          if (await identifyPhoto(new FilePhotoBytes(snapshot, byteCount)) !== 'png') {
+            throw new PhotoError('unsupportedFormat')
+          }
+        } finally {
+          await closeFile(snapshot)
+        }
+      }
       const prepared = new StagedPhoto(descriptor, stage)
       completed = true
       return prepared
     } catch (error) {
-      if (error instanceof PhotoError) {
-        throw error
-      }
+      if (error instanceof PhotoError && error.code !== 'storage') throw error
+      this.reportStageFailure('original', error as BusinessError)
       throw new PhotoError('sourceUnavailable')
     } finally {
       try {

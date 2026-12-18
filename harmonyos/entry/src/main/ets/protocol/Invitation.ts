@@ -13,6 +13,20 @@ export function equalKey(expected: string, actual: string): boolean {
   return difference === 0;
 }
 
+// Only a local, pinned peer may resolve a clock discrepancy. This bounds how old
+// a candidate we will even try, not the lifetime of its credential.
+const MAX_CLOCK_DIFFERENCE = 24 * 60 * 60;
+
+export function checkLocalCandidate(expiresAt: number, now = Date.now() / 1000): void {
+  if (expiresAt <= now - MAX_CLOCK_DIFFERENCE) throw new ProtocolError('expiredInvitation');
+}
+
+/** Connection budget on the joining device. Never serialize this in an invitation. */
+export function localJoinDeadline(expiresAt: number, now = Date.now() / 1000): number {
+  checkLocalCandidate(expiresAt, now);
+  return Math.max(expiresAt, now + 15);
+}
+
 export class Invitation {
   readonly id: string;
   readonly token: string;
@@ -51,7 +65,20 @@ export class Invitation {
     return Invitation.parse(ROUTED + fields.join('|'));
   }
 
+  static forJoin(raw: string, now = Date.now() / 1000): Invitation {
+    const candidate = Invitation.decode(raw);
+    if (candidate.channel === 'lan') checkLocalCandidate(candidate.expiresAt, now);
+    else candidate.checkExpiry(now);
+    return candidate;
+  }
+
   static parse(raw: string, nowSeconds = Date.now() / 1000): Invitation {
+    const invitation = Invitation.decode(raw);
+    invitation.checkExpiry(nowSeconds);
+    return invitation;
+  }
+
+  private static decode(raw: string): Invitation {
     const code = raw.trim();
     const local = code.startsWith(LAN) && code.length <= 256;
     const routed = code.startsWith(ROUTED) && code.length <= 512;
@@ -77,9 +104,7 @@ export class Invitation {
         host = relayAddress(host);
       } else invalid();
     }
-    const result = new Invitation(id, token, fingerprint, expiry, channel, host, port, ticket);
-    result.checkExpiry(nowSeconds);
-    return result;
+    return new Invitation(id, token, fingerprint, expiry, channel, host, port, ticket);
   }
 
   checkExpiry(nowSeconds = Date.now() / 1000): void {

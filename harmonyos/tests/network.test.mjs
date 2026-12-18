@@ -411,3 +411,87 @@ test('a stale address falls back to the same service and a public BLE offer alwa
     assert.equal(observed.closes, observed.sockets);
   }
 });
+
+function unreachableLan() {
+  const { observed, facade } = mockNetwork();
+  facade.localIp = '192.168.20.7';
+  facade.resolve = () => new Promise(() => {});
+  const construct = facade.construct;
+  facade.construct = () => {
+    const tls = construct();
+    const connect = tls.connect;
+    tls.connect = async options => {
+      await connect(options);
+      if (observed.connects.length === 1) throw new Error('Host is unreachable');
+    };
+    return tls;
+  };
+  return { facade, observed, name: 'Memolight-00000000-0000-8d01-8000-c0a81404cb20' };
+}
+
+test('a transient LAN failure with no mDNS answer retries the same pinned destination once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { observed, name } = unreachableLan();
+  const transport = new LanTransport({});
+  const joining = transport.join(name, correctPin, expiresSoon());
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(observed.connects.length, 2);
+    assert.deepEqual(observed.connects[0].address, observed.connects[1].address);
+    const peer = await joining;
+    assert.equal(peer.fingerprint, correctPin);
+    peer.channel.close();
+    assert.equal(observed.closes, 2);
+    assert.equal(observed.stops, 1);
+    assert.deepEqual(observed.writes, []);
+  } finally {
+    transport.close();
+    await joining.catch(() => {});
+  }
+});
+
+test('LAN recovery rechecks the current subnet and never retries after cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const cancel of [false, true]) {
+    const { facade, observed, name } = unreachableLan();
+    const transport = new LanTransport({});
+    const joining = transport.join(name, correctPin, expiresSoon());
+    await new Promise(resolve => setImmediate(resolve));
+    if (cancel) transport.close();
+    else facade.localIp = '192.168.21.7';
+    t.mock.timers.tick(5000);
+    await assert.rejects(joining, cancel ? /取消/ : /互访/);
+    assert.equal(observed.connects.length, 1);
+    assert.equal(observed.stops, 1);
+    assert.equal(observed.closes, 1);
+  }
+});
+
+test('persistent LAN isolation and a wrong leaf on recovery cannot release application data', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const isolated of [true, false]) {
+    const { facade, observed, name } = unreachableLan();
+    const construct = facade.construct;
+    facade.construct = () => {
+      const tls = construct();
+      const connect = tls.connect;
+      tls.connect = async options => {
+        await connect(options);
+        if (isolated) throw new Error('Host is unreachable');
+      };
+      return tls;
+    };
+    const wrongPin = createHash('sha256').update('untrusted').digest('base64');
+    const joining = new LanTransport({}).join(name, isolated ? correctPin : wrongPin, expiresSoon());
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5000);
+    await assert.rejects(joining, error => isolated
+      ? error.retryable && /互访.*蓝牙/.test(error.message)
+      : !error.retryable && /身份/.test(error.message));
+    assert.equal(observed.connects.length, 2);
+    assert.equal(observed.closes, 2);
+    assert.deepEqual(observed.writes, []);
+  }
+});

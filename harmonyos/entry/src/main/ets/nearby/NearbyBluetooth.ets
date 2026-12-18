@@ -7,7 +7,7 @@ import { advertisementHint, encodeHint, inspectPublicOffer, MAX_OFFER_BYTES,
   NEARBY_CHARACTERISTIC, NEARBY_SERVICE } from './NearbyData';
 
 const SCAN_MS = 15_000;
-const OFFER_READ_MS = 12_000;
+const OFFER_ATTEMPT_MS = 6_000;
 const SOCKET_OPEN_MS = 15_000;
 const MAX_DEVICES = 32;
 const CO_C_MAX_PAYLOAD = 65_535;
@@ -46,14 +46,14 @@ export function bluetoothTransportAvailable(): boolean {
     typeof socket.sppReadAsync === 'function' && typeof socket.sppWriteAsync === 'function';
 }
 
-function errorFor(error: BusinessError, fallback: string): NearbyError {
+function errorFor(error: BusinessError, fallback: string | NearbyError): NearbyError {
   if (error instanceof NearbyError) return error;
   switch (error?.code) {
     case 201: return new NearbyError('请在系统设置中允许光影拾记使用蓝牙。');
     case 2900004:
     case 801: return new NearbyError('此设备不支持此蓝牙操作，请使用其他配对方式。');
     case 2900003: return new NearbyError('请打开蓝牙后重试。');
-    default: return new NearbyError(fallback);
+    default: return fallback instanceof NearbyError ? fallback : new NearbyError(fallback);
   }
 }
 
@@ -65,9 +65,13 @@ function requireRadio(): void {
   if (state !== access.BluetoothState.STATE_ON) throw new NearbyError('请打开蓝牙后重试。');
 }
 
+/** Only service discovery and ATT transport failures may open a second GATT client. */
+class GattReadFailure extends NearbyError {}
+
 class OfferRead {
   private readonly client: ble.GattClientDevice;
   private readonly device: NearbyDevice;
+  private readonly fallback: boolean;
   private finished = false;
   private released = false;
   private claimed = false;
@@ -79,7 +83,8 @@ class OfferRead {
   private resolve?: (data: ArrayBuffer) => void;
   private reject?: (error: NearbyError) => void;
 
-  constructor(device: NearbyDevice) {
+  constructor(device: NearbyDevice, fallback: boolean) {
+    this.fallback = fallback;
     this.device = device;
     this.client = ble.createGattClientDevice(device.id);
   }
@@ -88,7 +93,7 @@ class OfferRead {
     return await new Promise<ArrayBuffer>((resolve: (data: ArrayBuffer) => void, reject: (error: NearbyError) => void) => {
       this.resolve = resolve;
       this.reject = reject;
-      this.deadline = setTimeout(() => this.finish(undefined, new NearbyError('附近配对读取超时，请靠近后重试。')), OFFER_READ_MS);
+      this.deadline = setTimeout(() => this.finish(undefined, new GattReadFailure('附近配对读取超时，请靠近后重试。')), OFFER_ATTEMPT_MS);
       try {
         this.client.on('BLEConnectionStateChange', this.onState);
         this.client.on('BLEMtuChange', this.onMtu);
@@ -127,6 +132,11 @@ class OfferRead {
       this.finish(undefined, new NearbyError('附近设备已断开，请重新查找。'));
     } else if (state.state === constant.ProfileConnectionState.STATE_CONNECTED && !this.started) {
       this.started = true;
+      // A second attempt leaves the negotiated MTU alone and uses ATT long reads.
+      if (this.fallback) {
+        this.read();
+        return;
+      }
       // Allow a larger ATT response when the peer supports it. Older peers can use long reads.
       this.mtuDeadline = setTimeout(() => this.read(), 500);
       try { this.client.setBLEMtuSize(185); } catch (_) { this.read(); }
@@ -151,17 +161,21 @@ class OfferRead {
       const service = services.find((item: ble.GattService) => item.serviceUuid.toLowerCase() === NEARBY_SERVICE);
       const characteristic = service?.characteristics.find((item: ble.BLECharacteristic) =>
         item.characteristicUuid.toLowerCase() === NEARBY_CHARACTERISTIC);
-      if (characteristic === undefined) throw new Error('Missing nearby offer');
+      if (characteristic === undefined) throw new GattReadFailure('未找到配对服务，请让对方重新开启附近配对。');
       const value = (await this.client.readCharacteristicValue(characteristic)).characteristicValue;
+      if (this.finished) return;
       const parsed = inspectPublicOffer(value);
-      if (parsed === undefined || parsed.expiresAt * 1000 <= Date.now() ||
-        (this.device.hint !== undefined && this.device.hint !== parsed.hint)) {
-        throw new Error('Invalid or stale nearby offer');
+      if (parsed === undefined) throw new GattReadFailure('未读到完整的附近邀请，请靠近后重试。');
+      if (this.device.hint !== undefined && this.device.hint !== parsed.hint) {
+        throw new NearbyError('附近设备的邀请已更换，请重新查找并核对设备标识。');
       }
+      // Expiry is decided by the invitation owner. A GATT read has no authenticated clock.
       this.psm = parsed.psm;
       this.finish(value);
     } catch (error) {
-      this.finish(undefined, errorFor(error as BusinessError, '附近配对邀请已失效或无法读取，请重新查找。'));
+      if (this.finished) return;
+      this.finish(undefined, errorFor(error as BusinessError,
+        new GattReadFailure('读取附近邀请失败，请靠近对方设备后重试。')));
     }
   }
 
@@ -237,9 +251,19 @@ export class NearbyDiscovery {
       throw new NearbyError('请重新查找附近设备。');
     }
     this.stop();
+    try {
+      return await this.attemptRead(device, false);
+    } catch (error) {
+      if (this.closed || !(error instanceof GattReadFailure)) throw error as Error;
+      requireRadio();
+      return await this.attemptRead(device, true);
+    }
+  }
+
+  private async attemptRead(device: NearbyDevice, fallback: boolean): Promise<ArrayBuffer> {
     let reader: OfferRead;
     try {
-      reader = new OfferRead(device);
+      reader = new OfferRead(device, fallback);
     } catch (error) {
       throw errorFor(error as BusinessError, '无法读取附近配对邀请，请重试。');
     }

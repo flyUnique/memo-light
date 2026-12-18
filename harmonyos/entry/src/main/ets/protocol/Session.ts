@@ -33,7 +33,7 @@ export interface BackupLibrary {
 }
 
 export type PhotoFailure = 'integrity' | 'unsupportedFormat' | 'corruptBackup' | 'incompatibleLibrary' |
-  'invalidDescriptor' | 'sourceUnavailable' | 'sourceChanged' | 'rejected' | 'storage';
+  'invalidDescriptor' | 'sourceUnavailable' | 'sourceChanged' | 'sourceStorage' | 'rejected' | 'storage';
 
 export class PhotoError extends Error {
   readonly code: PhotoFailure;
@@ -142,6 +142,8 @@ const MAX_BATCH_COUNT = 2_147_483_647;
 const PROBE_WINDOW = 4;
 // Four bodies leave 32 KiB for escaped names, framing and TLS in the 256 KiB socket queue.
 export const COMMIT_WINDOW = 4;
+// A large body travels alone. Leave one block of the 256 KiB queue for framing and TLS.
+export const BODY_WINDOW_BYTES = 3 * BYTE_LIMIT;
 const SMALL_PHOTO_LIMIT = 56 * 1024;
 const GROUP_BYTE_TARGET = 8 * 1024 * 1024;
 
@@ -207,13 +209,15 @@ export class BackupSession {
   private phase: Phase = 'idle';
   private readonly pending: Pending[] = [];
   private readonly commitWindow: number;
+  private readonly bodyReceipts: boolean;
   private incoming: BatchProgress | null = null;
   private requestSequence = 0;
   private notifyClosed = true;
 
   constructor(wire: Wire, library: BackupLibrary, onOffer: OfferHandler, onReceive: ReceiveProgress,
-    onClosed: () => void, commitWindow: number = 1) {
+    onClosed: () => void, commitWindow: number = 1, bodyReceipts: boolean = false) {
     this.commitWindow = commitWindow === COMMIT_WINDOW ? COMMIT_WINDOW : 1;
+    this.bodyReceipts = bodyReceipts;
     this.wire = wire;
     this.library = library;
     this.onOffer = onOffer;
@@ -380,14 +384,15 @@ export class BackupSession {
         update(progress.copy());
       });
     await request.written;
-    completed = await this.sendBody(photo, progress, update);
+    completed = await this.sendBody(request, photo, progress, update);
     if (completed) update(progress.copy('finalizing', photo.descriptor.byteCount, photo.descriptor.byteCount));
     ended = true;
     await this.wire.send(new Control(completed ? 'endBody' : 'abortBody', { id: request.id }));
     return request;
   }
 
-  private async sendBody(photo: PreparedPhoto, progress: BatchProgress, update: SendProgress): Promise<boolean> {
+  private async sendBody(commit: Pending, photo: PreparedPhoto, progress: BatchProgress,
+    update: SendProgress): Promise<boolean> {
     let reader: PhotoReader;
     try { reader = await photo.open(); } catch (_) { return false; }
     const total = photo.descriptor.byteCount;
@@ -397,12 +402,23 @@ export class BackupSession {
       meter.report(0);
       while (sent < total) {
         this.ensureOpen();
-        const expected = Math.min(BYTE_LIMIT, total - sent);
+        const remaining = this.bodyReceipts ? BODY_WINDOW_BYTES - sent % BODY_WINDOW_BYTES : BYTE_LIMIT;
+        const expected = Math.min(BYTE_LIMIT, total - sent, remaining);
         let bytes: Uint8Array | null;
         try { bytes = await reader.read(expected); } catch (_) { return false; }
         if (!bytes || bytes.byteLength === 0 || bytes.byteLength > expected) return false;
-        await this.wire.sendBytes(bytes);
+        const written = this.wire.sendBytes(bytes);
         sent += bytes.byteLength;
+        if (this.bodyReceipts && sent < total && sent % BODY_WINDOW_BYTES === 0) {
+          // Register before yielding. The final commit stays pending behind this intermediate receipt.
+          const receipt = new Pending('commit', commit.id, ['bodyReceived'], written, (message: Control) => {
+            if (message.integer('offset') !== sent) throw new ProtocolError('protocol');
+          });
+          this.pending.unshift(receipt);
+          await this.reply(receipt);
+        } else {
+          await written;
+        }
         meter.report(sent);
       }
       return true;
@@ -546,12 +562,18 @@ export class BackupSession {
         const frame = await this.wire.read(IO_TIMEOUT_MS);
         if (frame.bytes) {
           if (frame.bytes.byteLength > photo.byteCount - count) throw new ProtocolError('protocol');
+          if (this.bodyReceipts && frame.bytes.byteLength > BODY_WINDOW_BYTES - count % BODY_WINDOW_BYTES) {
+            throw new ProtocolError('protocol');
+          }
           count += frame.bytes.byteLength;
           if (writer && !failure) {
             try { await writer.write(frame.bytes); }
             catch (error) { failure = error instanceof PhotoError ? error.code : 'storage'; }
           }
           meter.report(count);
+          if (this.bodyReceipts && count < photo.byteCount && count % BODY_WINDOW_BYTES === 0) {
+            await this.wire.send(new Control('bodyReceived', { id, offset: count }));
+          }
           continue;
         }
         const control = frame.control;
@@ -642,7 +664,7 @@ function readDescriptor(message: Control): PhotoDescriptor {
 
 function itemError(id: string, code: PhotoFailure): Control {
   // Changed-source detail belongs to this sender only. Keep v3 wire codes unchanged.
-  const failure = code === 'sourceChanged' ? 'sourceUnavailable' : code;
+  const failure = code === 'sourceChanged' || code === 'sourceStorage' ? 'sourceUnavailable' : code;
   return new Control('itemError', { id, failure: { code: failure } });
 }
 

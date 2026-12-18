@@ -1,5 +1,5 @@
-import { Invitation, equalKey } from './Invitation';
-import { BackupSession, COMMIT_WINDOW } from './Session';
+import { Invitation, equalKey, checkLocalCandidate } from './Invitation';
+import { BackupSession, BODY_WINDOW_BYTES, COMMIT_WINDOW } from './Session';
 import type { BackupLibrary, ReceiveProgress, OfferHandler } from './Session';
 import { Control, ProtocolError, SESSION_VERSION, Wire, before } from './Wire';
 import type { ByteChannel } from './Wire';
@@ -17,14 +17,14 @@ const APPROVAL_TIMEOUT_MS = 120_000;
 
 /** Sends the one-time token only after the encrypted peer's leaf fingerprint matches. */
 export async function joinInvitation(invitation: Invitation, peer: VerifiedPeer): Promise<PairingConnection> {
-  return await joinPeer(peer, invitation.id, invitation.fingerprint, () => invitation.checkExpiry(),
+  return await joinPeer(peer, invitation,
     new Control('hello', { version: SESSION_VERSION, token: invitation.token }));
 }
 
 export async function joinNearby(offer: NearbyOffer, peer: VerifiedPeer, nonce: string,
   digest: NearbyDigest): Promise<PairingConnection> {
   try {
-    return await joinPeer(peer, offer.id, offer.fingerprint, () => offer.checkExpiry(), offer.hello(nonce),
+    return await joinPeer(peer, offer, offer.hello(nonce),
       await offer.verification(nonce, digest));
   } catch (error) {
     peer.channel.close();
@@ -32,13 +32,25 @@ export async function joinNearby(offer: NearbyOffer, peer: VerifiedPeer, nonce: 
   }
 }
 
-async function joinPeer(peer: VerifiedPeer, invitationId: string, fingerprint: string, checkExpiry: () => void,
-  hello: Control, verificationCode?: string): Promise<PairingConnection> {
+async function joinPeer(peer: VerifiedPeer, invitation: Invitation | NearbyOffer, hello: Control,
+  verificationCode?: string): Promise<PairingConnection> {
+  const invitationId = invitation.id;
+  const expiresAt = invitation.expiresAt;
   const wire = new Wire(peer.channel);
   try {
-    checkExpiry();
-    if (!equalKey(fingerprint, peer.fingerprint)) throw new ProtocolError('identity');
+    if (!equalKey(invitation.fingerprint, peer.fingerprint)) throw new ProtocolError('identity');
     const reply = await before(async () => {
+      // On skewed clocks ask the pinned host about this exact invitation before
+      // disclosing a token or nonce. An older peer cannot authorize this fallback.
+      if (expiresAt * 1000 <= Date.now()) {
+        if (invitation instanceof Invitation && invitation.channel !== 'lan') throw new ProtocolError('expiredInvitation');
+        checkLocalCandidate(expiresAt);
+        await wire.send(new Control('checkInvitation', { id: invitationId, expiresAt, version: SESSION_VERSION }));
+        const status = await wire.control();
+        if (status.name === 'expiredInvitation') throw new ProtocolError('expiredInvitation');
+        if (status.name !== 'invitationCurrent' || status.string('id') !== invitationId ||
+          status.integer('expiresAt') !== expiresAt) throw new ProtocolError('clockMismatch');
+      }
       await wire.send(hello);
       return await wire.control();
     }, JOIN_TIMEOUT_MS, () => wire.close());
@@ -88,7 +100,20 @@ export class HostInvitation {
       if (remainingMs <= 0) throw new ProtocolError('expiredInvitation');
       if (this.pending.size >= 8) throw new ProtocolError('busy');
       this.pending.add(wire);
-      const hello = await before(() => wire.control(), Math.min(CANDIDATE_TIMEOUT_MS, remainingMs), () => wire.close());
+      const hello = await before(async () => {
+        const first = await wire.control();
+        if (first.name !== 'checkInvitation') return first;
+        if (this.cancelled || this.consumed) throw new ProtocolError('closed');
+        const id = this.invitation.id;
+        const expiresAt = this.invitation.expiresAt;
+        if (this.invitation.channel !== 'lan' || first.integer('version') !== SESSION_VERSION ||
+          first.string('id') !== id || first.integer('expiresAt') !== expiresAt || expiresAt * 1000 <= Date.now()) {
+          await wire.send(new Control('expiredInvitation'));
+          throw new ProtocolError('expiredInvitation');
+        }
+        await wire.send(new Control('invitationCurrent', { id, expiresAt }));
+        return await wire.control();
+      }, Math.min(CANDIDATE_TIMEOUT_MS, remainingMs), () => wire.close());
       if (this.cancelled || this.consumed) throw new ProtocolError('closed');
       let verificationCode: string | undefined;
       const nearby = this.nearby;
@@ -136,6 +161,7 @@ export class PairingConnection {
   readonly verificationCode?: string;
   private state = 'pending';
   private commitWindow: number = 1;
+  private bodyReceipts = false;
   private session: BackupSession | null = null;
 
   constructor(wire: Wire, invitationId: string, verificationCode?: string) {
@@ -150,12 +176,15 @@ export class PairingConnection {
     this.state = 'approving';
     try {
       const ready = await before(async () => {
-        await this.wire.send(new Control('ready', { requiresBatch: true, commitWindow: COMMIT_WINDOW }));
+        await this.wire.send(new Control('ready', {
+          requiresBatch: true, commitWindow: COMMIT_WINDOW, bodyWindow: BODY_WINDOW_BYTES
+        }));
         return await this.wire.control();
       }, APPROVAL_TIMEOUT_MS, () => this.close());
       if (this.state !== 'approving') throw new ProtocolError('closed');
       if (ready.name !== 'ready' || !ready.boolean('requiresBatch')) throw new ProtocolError('version');
       if (ready.fields['commitWindow'] === COMMIT_WINDOW) this.commitWindow = COMMIT_WINDOW;
+      this.bodyReceipts = ready.fields['bodyWindow'] === BODY_WINDOW_BYTES;
       this.state = 'approved';
     } catch (error) {
       this.close();
@@ -169,7 +198,7 @@ export class PairingConnection {
     onReceive: ReceiveProgress = () => {}, onClosed: () => void = () => {}): BackupSession {
     if (this.state !== 'approved') throw new ProtocolError('closed');
     this.state = 'started';
-    this.session = new BackupSession(this.wire, library, onOffer, onReceive, onClosed, this.commitWindow);
+    this.session = new BackupSession(this.wire, library, onOffer, onReceive, onClosed, this.commitWindow, this.bodyReceipts);
     return this.session;
   }
 

@@ -21,3 +21,11 @@ test('phone, tablet and computer share the same entry ability and page profile',
   assert.equal(module.pages, '$profile:main_pages');
   assert.deepEqual(module.abilities.map(ability => ability.name), ['EntryAbility']);
 });
+
+test('backup controls do not depend on accessors omitted from compiled ArkUI structs', async () => {
+  const source = await readFile(new URL('../entry/src/main/ets/pages/BackupComponents.ets', import.meta.url), 'utf8');
+  // The release compiler keeps the reads but omits user-defined getters on @Component structs.
+  // The first transfer then tries to render undefined.stage on both peers.
+  const getters = [...source.matchAll(/^\s*(?:private\s+)?get\s+(\w+)\s*\(/gm)].map(match => match[1]);
+  assert.deepEqual(getters, []);
+});

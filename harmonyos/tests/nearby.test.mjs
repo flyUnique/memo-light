@@ -290,10 +290,78 @@ test('a cancelled LE open closes late sockets without handing off GATT twice', a
 test('GATT read errors release the device and distinguish missing permission from stale offers', async () => {
   const { session, device, counts, setResult } = discoverOffer();
   setResult(bytes(offer.replace('123abc00', '123abd00')));
-  await assert.rejects(session.readOffer(device), /已失效或无法读取/);
+  await assert.rejects(session.readOffer(device), /邀请已更换/);
   assert.deepEqual(counts(), [1, 1, 1]);
   setResult(Object.assign(new Error('native details'), { code: 201 }));
   await assert.rejects(session.readOffer(device), /请在系统设置中允许/);
   session.close();
   assert.deepEqual(counts(), [1, 2, 2]);
+});
+
+test('a GATT read must leave clock reconciliation to the pinned host when the phone runs fast', async () => {
+  const { session, device, setResult, counts } = discoverOffer();
+  const fresh = offer.replace('4102444800', String(Math.floor(Date.now() / 1000) - 180));
+  setResult(bytes(fresh));
+  try {
+    assert.equal(Buffer.from(await session.readOffer(device)).toString(), fresh);
+  } finally {
+    session.close();
+    assert.deepEqual(counts(), [1, 1, 1]);
+  }
+});
+
+test('a transient GATT service cache miss is retried on a fresh client and released once', async () => {
+  const { session, device, counts } = discoverOffer();
+  const create = platform.ble.createGattClientDevice;
+  let clients = 0;
+  platform.ble.createGattClientDevice = id => {
+    const client = create(id);
+    if (++clients === 1) client.getServices = async () => [];
+    return client;
+  };
+  try {
+    assert.equal(Buffer.from(await session.readOffer(device)).toString(), offer);
+    assert.deepEqual(counts(), [1, 1, 1]);
+  } finally { session.close(); }
+  assert.deepEqual(counts(), [1, 2, 2]);
+});
+
+test('a timed out GATT operation releases the first link and late reads cannot replace the second', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { session, device, counts } = discoverOffer();
+  const create = platform.ble.createGattClientDevice;
+  const late = Promise.withResolvers();
+  let clients = 0;
+  let mtuRequests = 0;
+  platform.ble.createGattClientDevice = id => {
+    const client = create(id);
+    if (++clients === 1) client.readCharacteristicValue = () => late.promise;
+    const mtu = client.setBLEMtuSize;
+    client.setBLEMtuSize = () => { mtuRequests++; mtu(); };
+    return client;
+  };
+  const pending = session.readOffer(device);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(6000);
+  assert.equal(Buffer.from(await pending).toString(), offer);
+  late.resolve({characteristicValue: bytes(offer.replace('|129', '|0'))});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(mtuRequests, 1);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  session.close();
+  assert.deepEqual(counts(), [1, 2, 2]);
+});
+
+test('cancel during GATT read suppresses recovery and the channel cannot be claimed', async () => {
+  const { session, device, counts } = discoverOffer();
+  const create = platform.ble.createGattClientDevice;
+  const late = Promise.withResolvers();
+  platform.ble.createGattClientDevice = id => ({...create(id), readCharacteristicValue: () => late.promise});
+  const pending = session.readOffer(device);
+  await new Promise(resolve => setImmediate(resolve));
+  session.close();
+  late.resolve({characteristicValue: bytes(offer)});
+  await assert.rejects(pending, /已取消/);
+  await assert.rejects(session.connectBluetooth(device, 129), /重新查找/);
+  assert.deepEqual(counts(), [1, 1, 1]);
 });

@@ -41,6 +41,7 @@ test('publishes one verified copy under competing commits and preserves a damage
   const files = new Map()
   const locks = new Map()
   const scans = new Map()
+  const diagnostics = []
   const errors = new Map([['ENOENT', 13900002], ['EEXIST', 13900015]])
 
   async function native(action) {
@@ -55,6 +56,7 @@ test('publishes one verified copy under competing commits and preserves a damage
   }
 
   const facade = {
+    log: (...fields) => diagnostics.push(fields),
     OpenMode: {
       READ_ONLY: constants.O_RDONLY, READ_WRITE: constants.O_RDWR, WRITE_ONLY: constants.O_WRONLY,
       DIR: constants.O_DIRECTORY, NOFOLLOW: constants.O_NOFOLLOW, NONBLOCK: constants.O_NONBLOCK,
@@ -115,6 +117,7 @@ test('publishes one verified copy under competing commits and preserves a damage
   }
   globalThis[fixtureKey] = facade
   const nativeModules = new Map([
+    ['@kit.PerformanceAnalysisKit', `export const hilog = { warn: globalThis[Symbol.for('memolight.test.storage')].log };`],
     ['@kit.ArkTS', 'export const util = { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } } };'],
     ['@kit.CoreFileKit', `export const fileIo = globalThis[Symbol.for('memolight.test.storage')];
       export const fileUri = { getUriFromPath: path => path, FileUri: class { constructor(path) {
@@ -167,6 +170,80 @@ test('publishes one verified copy under competing commits and preserves a damage
     await fs.utimes(path.join(recent, 'payload'), new Date(), new Date())
     const source = new URL('../../Prototype/assets/magnolia.jpg', import.meta.url)
     const bytes = await readFile(source)
+    // A cache can be reclaimed between selection and the user's confirmation.
+    const tempDir = path.join(work, 'temporary')
+    await fs.mkdir(tempDir)
+    // Cloud image injection kept extra bytes beyond a complete PNG. Never
+    // trim the source or pass that extra data to a peer.
+    const pngSource = path.join(work, 'selected.png')
+    const png = await readFile(new URL('../../docs/guide-images/iphone-backup-result.png', import.meta.url))
+    const padded = Buffer.concat([png, Buffer.alloc(1306102, 0x5b)])
+    await fs.writeFile(pngSource, padded)
+    await assert.rejects(first.prepare(pngSource), { code: 'unsupportedFormat' })
+    assert.deepEqual(await fs.readFile(pngSource), padded)
+    assert.deepEqual((await fs.readdir(work)).filter(name => name.startsWith('.original-')), [])
+    await fs.writeFile(pngSource, png)
+    const exact = await first.prepare(pngSource)
+    assert.equal(exact.descriptor.digest, createHash('sha256').update(png).digest('hex'))
+    await exact.dispose()
+    const missingCache = path.join(work, 'reclaimed')
+    const recovering = new HarmonyPhotoLibrary(work, missingCache, tempDir)
+    const staged = await recovering.prepare(source.pathname)
+    assert.equal(staged.descriptor.digest, createHash('sha256').update(bytes).digest('hex'))
+    await staged.dispose()
+    assert.deepEqual(await fs.readdir(tempDir), [])
+    const unavailable = new HarmonyPhotoLibrary(work, missingCache)
+    await assert.rejects(unavailable.prepare(source.pathname), { code: 'sourceStorage' })
+    const originalWrite = facade.write
+    try {
+      // On a Mate 90 Pro the 43,295-byte tail of a 239,903-byte PNG was
+      // submitted as a full 64 KiB buffer. Exercise the native write contract.
+      const tailSource = path.join(work, 'partial.png')
+      const payload = Buffer.alloc(239903, 0x4a)
+      payload[payload.length - 1] = 0x7b
+      await fs.writeFile(tailSource, payload)
+      const requests = []
+      facade.write = async (fd, block, options) => {
+        requests.push([block.byteLength, options?.length])
+        // Force a short write and a retry from a nonzero offset on the last block.
+        return originalWrite(fd, block.byteLength === 43295 ? block.slice(0, 7) : block)
+      }
+      const partial = await recovering.prepare(tailSource)
+      try {
+        assert.deepEqual(requests, [65536, 65536, 65536, 43295, 43288].map(n => [n, n]))
+        const reader = await partial.open()
+        try {
+          const chunks = []
+          for (let part = await reader.read(65536); part; part = await reader.read(65536)) chunks.push(part)
+          assert.deepEqual(Buffer.concat(chunks), payload)
+        } finally {
+          await reader.close()
+        }
+      } finally {
+        await partial.dispose()
+      }
+      facade.write = async () => { throw Object.assign(new Error(source.pathname), { code: 13900025 }) }
+      await assert.rejects(recovering.prepare(source.pathname), { code: 'sourceStorage' })
+      assert.deepEqual(diagnostics.at(-1)?.slice(-2), ['write', 13900025])
+      assert.ok(!JSON.stringify(diagnostics).includes(source.pathname))
+      facade.write = async () => 0
+      await assert.rejects(recovering.prepare(source.pathname), { code: 'sourceStorage' })
+      assert.deepEqual(await fs.readdir(tempDir), [])
+      // The native write owns the submitted copy until completion.
+      facade.write = async (fd, block) => {
+        const count = await originalWrite(fd, block)
+        structuredClone(block, { transfer: [block] })
+        return count
+      }
+      const detached = await recovering.prepare(source.pathname)
+      assert.equal(detached.descriptor.digest, createHash('sha256').update(bytes).digest('hex'))
+      await detached.dispose()
+      assert.deepEqual(await fs.readdir(tempDir), [])
+    } finally {
+      facade.write = originalWrite
+      recovering.close()
+      unavailable.close()
+    }
     const prepared = await first.prepare(source.pathname)
     const { descriptor } = prepared
     assert.equal(descriptor.digest, createHash('sha256').update(bytes).digest('hex'))

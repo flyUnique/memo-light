@@ -7,13 +7,13 @@ import { loadHostIdentity, randomBytes } from '../network/HostIdentity';
 import { acceptLink } from '../network/LinkTransport';
 import { registerRelay } from '../network/RelayTransport';
 import { lanServiceId } from '../network/LanEndpoint';
-import { publishLanInvitation, startTlsHost } from '../network/TlsHost';
+import { publishLanInvitation, startTcpListener } from '../network/TlsHost';
 import { NearbyError, NearbyPublication, startBluetoothOffer, startLanOffer } from '../nearby/NearbyBluetooth';
 import { Invitation, tailnetAddress } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
 import { HostInvitation, PairingConnection } from '../protocol/Pairing';
-import { ByteChannel } from '../protocol/Wire';
-import { ChannelSettings } from './ChannelSettings';
+import type { ByteChannel } from '../protocol/Wire';
+import type { ChannelSettings } from './ChannelSettings';
 
 export type HostRoute = 'lan' | 'tailscale' | 'relay' | 'bluetooth';
 
@@ -79,8 +79,9 @@ export class ChannelHost {
     const address = route === 'tailscale' ? await this.resolveTailnet(settings.tailnet) : '0.0.0.0';
     this.check();
     if (route === 'lan' || route === 'tailscale') {
-      const listener = await startTlsHost(identity, address,
-        (channel: ByteChannel) => { this.consider(channel).catch(() => channel.close()); });
+      const listener = await startTcpListener(address, (channel: ByteChannel) => {
+        this.attach(channel, identity, expires, false).catch(() => channel.close());
+      });
       this.keep(() => listener.close());
       port = listener.port;
     }
@@ -187,7 +188,7 @@ export class ChannelHost {
     }
   }
 
-  private async consider(channel: ByteChannel, owner?: ByteChannel): Promise<boolean> {
+  private async consider(channel: ByteChannel, owner: ByteChannel): Promise<boolean> {
     const gate = this.gate;
     if (this.stopped || gate === undefined) {
       channel.close();

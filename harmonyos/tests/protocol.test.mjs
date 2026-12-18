@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -19,7 +20,7 @@ registerHooks({
   },
 });
 
-const { Invitation } = await import('../entry/src/main/ets/protocol/Invitation.ts');
+const { Invitation, localJoinDeadline } = await import('../entry/src/main/ets/protocol/Invitation.ts');
 const { BYTE_LIMIT, Control, ProtocolError, Wire } = await import('../entry/src/main/ets/protocol/Wire.ts');
 const { HostInvitation, PairingConnection, joinInvitation, joinNearby } = await import('../entry/src/main/ets/protocol/Pairing.ts');
 const { NearbyOffer } = await import('../entry/src/main/ets/protocol/NearbyOffer.ts');
@@ -255,7 +256,8 @@ test('closing during a receive decision releases the wire and clears the unanswe
   await send.closeAndWait();
 });
 
-test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeout: 15_000 }, async () => {
+test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeout: 15_000 }, async t => {
+  const onClock = independentClocks(t);
   const directory = await mkdtemp(join(tmpdir(), 'memolight-harmony-tls-'));
   const certPath = join(directory, 'cert.pem');
   const keyPath = join(directory, 'key.pem');
@@ -283,7 +285,16 @@ test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeou
     const code = Invitation.parse(local.encoded());
     assert.equal(code.id, local.id);
     assert.equal(code.token, invitation.token);
-    const [client, host] = await pair([socketChannel(localSocket), socketChannel(remoteSocket)], code, fingerprint);
+    // The joining phone is five minutes ahead. Verify the probe and both
+    // approvals over real TLS, followed by bidirectional application traffic.
+    const gate = new HostInvitation(local);
+    const [client, host] = await Promise.all([
+      onClock(300, () => joinInvitation(Invitation.forJoin(local.encoded()),
+        { channel: socketChannel(localSocket), fingerprint })),
+      gate.accept(socketChannel(remoteSocket)),
+    ]);
+    assert.equal(client.displayId, host.displayId);
+    await Promise.all([client.approve(), host.approve()]);
     const clientLibrary = library();
     const hostLibrary = library();
     const sender = client.start(clientLibrary, async () => true);
@@ -311,50 +322,69 @@ test('real TLS 1.3 loopback pins the leaf and carries a two-way batch', { timeou
 });
 
 const nativeAddon = process.env.MEMOLIGHT_TLS_ADDON;
-test('native link TLS carries two photo batches over a fragmented stream and rejects the wrong pin', {
-  skip: nativeAddon === undefined, timeout: 15_000
-}, async () => {
-  const addon = createRequire(import.meta.url)(nativeAddon);
-  const directory = await mkdtemp(join(tmpdir(), 'memolight-harmony-link-tls-'));
-  const certPath = join(directory, 'cert.pem');
-  const keyPath = join(directory, 'key.pem');
-  let clientLink;
-  let hostLink;
-  try {
-    execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-      '-nodes', '-days', '1', '-subj', '/CN=Memolight link', '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
-    const cert = await readFile(certPath, 'utf8');
-    const key = await readFile(keyPath, 'utf8');
-    const expected = createHash('sha256').update(new X509Certificate(cert).raw).digest('base64');
-    const failed = duplex();
-    clientLink = new LinkTlsChannel(failed[0], addon.createPinnedClient(invitation.token));
-    hostLink = new LinkTlsChannel(failed[1], addon.createServer(cert, key));
-    const [wrongPin, peer] = await Promise.allSettled([clientLink.handshake(4_000), hostLink.handshake(4_000)]);
-    assert.equal(wrongPin.status, 'rejected');
-    assert.equal(peer.status, 'rejected');
+for (const route of ['code', 'nearby']) {
+  test(`native link TLS (${route}) supports bidirectional transfer, replay detection and rejects the wrong pin`, {
+    skip: nativeAddon === undefined, timeout: 15_000
+  }, async t => {
+    const addon = createRequire(import.meta.url)(nativeAddon);
+    const directory = await mkdtemp(join(tmpdir(), 'memolight-harmony-link-tls-'));
+    const certPath = join(directory, 'cert.pem');
+    const keyPath = join(directory, 'key.pem');
+    let clientLink;
+    let hostLink;
+    try {
+      execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+        '-nodes', '-days', '1', '-subj', '/CN=Memolight link', '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
+      const cert = await readFile(certPath, 'utf8');
+      const key = await readFile(keyPath, 'utf8');
+      const expected = createHash('sha256').update(new X509Certificate(cert).raw).digest('base64');
+      const failed = duplex();
+      clientLink = new LinkTlsChannel(failed[0], addon.createPinnedClient(invitation.token));
+      hostLink = new LinkTlsChannel(failed[1], addon.createServer(cert, key));
+      const [wrongPin, peer] = await Promise.allSettled([clientLink.handshake(4_000), hostLink.handshake(4_000)]);
+      assert.equal(wrongPin.status, 'rejected');
+      assert.equal(peer.status, 'rejected');
 
-    const [clientIO, hostIO] = duplex();
-    clientLink = new LinkTlsChannel(clientIO, addon.createPinnedClient(expected));
-    hostLink = new LinkTlsChannel(hostIO, addon.createServer(cert, key));
-    await Promise.all([clientLink.handshake(4_000), hostLink.handshake(4_000)]);
-    const code = Invitation.local(invitation.id, invitation.token, expected, Math.floor(Date.now() / 1000) + 120);
-    const [client, host] = await pair([clientLink, hostLink], code, expected);
-    const local = library();
-    const remote = library();
-    const clientSession = client.start(local, async () => true);
-    const hostSession = host.start(remote, async () => true);
-    assert.equal((await clientSession.send(1, prepare())).progress.stored, 1);
-    assert.equal((await hostSession.send(1, prepare())).progress.stored, 1);
-    assert.equal((await clientSession.send(1, prepare(PHOTO, '重命名.jpg'))).progress.skipped, 1);
-    assert.deepEqual(local.originals.get(DIGEST), Buffer.from(PHOTO));
-    assert.deepEqual(remote.originals.get(DIGEST), Buffer.from(PHOTO));
-    await Promise.all([clientSession.closeAndWait(), hostSession.closeAndWait()]);
-  } finally {
-    clientLink?.close();
-    hostLink?.close();
-    await rm(directory, { force: true, recursive: true });
-  }
-});
+      const [clientIO, hostIO] = duplex();
+      clientLink = new LinkTlsChannel(clientIO, addon.createPinnedClient(expected));
+      hostLink = new LinkTlsChannel(hostIO, addon.createServer(cert, key));
+      await Promise.all([clientLink.handshake(4_000), hostLink.handshake(4_000)]);
+      const code = Invitation.local(invitation.id, invitation.token, expected, Math.floor(Date.now() / 1000) + 120);
+      const [client, host] = route === 'code'
+        ? await pair([clientLink, hostLink], code, expected)
+        : await pairNearbyWithSkew(t, code, clientLink, hostLink);
+      const local = library();
+      const remote = library();
+      const clientSession = client.start(local, async () => true);
+      const hostSession = host.start(remote, async () => true);
+      assert.equal((await clientSession.send(1, prepare())).progress.stored, 1);
+      assert.equal((await hostSession.send(1, prepare())).progress.stored, 1);
+      assert.equal((await clientSession.send(1, prepare(PHOTO, '重命名.jpg'))).progress.skipped, 1);
+      assert.deepEqual(local.originals.get(DIGEST), Buffer.from(PHOTO));
+      assert.deepEqual(remote.originals.get(DIGEST), Buffer.from(PHOTO));
+      await Promise.all([clientSession.closeAndWait(), hostSession.closeAndWait()]);
+    } finally {
+      clientLink?.close();
+      hostLink?.close();
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+}
+
+async function pairNearbyWithSkew(t, code, clientLink, hostLink) {
+  const onClock = independentClocks(t);
+  const gate = new HostInvitation(code);
+  const advertised = NearbyOffer.create(code.id, code.fingerprint, code.expiresAt, 129);
+  gate.allowNearby(advertised, hashNonce, true);
+  const [client, host] = await Promise.all([
+    onClock(3600, () => joinNearby(NearbyOffer.forJoin(advertised.encoded()),
+      { channel: clientLink, fingerprint: code.fingerprint }, nearbyFixture.nonce, hashNonce)),
+    gate.accept(hostLink),
+  ]);
+  assert.equal(client.verificationCode, host.verificationCode);
+  await Promise.all([client.approve(), host.approve()]);
+  return [client, host];
+}
 
 const interopHost = process.env.MEMOLIGHT_HARMONY_INTEROP_HOST ?? 'swift';
 test(interopHost + ' host exchanges, refuses, and deduplicates Harmony protocol batches', {
@@ -699,7 +729,7 @@ test('only the receiver identifies the local review deadline and no originals op
   }
 });
 
-test('source changes stay local, skip the probe and leave other photos transferable over v3', async () => {
+test('source changes and staging failures stay local, skip the probe and leave other photos transferable over v3', async () => {
   const [first, second] = await pair();
   const storage = library();
   const probes = [];
@@ -710,15 +740,16 @@ test('source changes stay local, skip the probe and leave other photos transfera
     if (done) received = progress;
   });
   try {
-    const result = await sender.send(2, async index => {
+    const result = await sender.send(3, async index => {
       if (index === 0) throw new PhotoError('sourceChanged');
+      if (index === 1) throw new PhotoError('sourceStorage');
       return prepare()();
     });
     assert.deepEqual(probes, [DIGEST]);
-    assert.deepEqual(result.progress.failedIndices, [0]);
-    assert.deepEqual(result.progress.failures, ['sourceChanged']);
+    assert.deepEqual(result.progress.failedIndices, [0, 1]);
+    assert.deepEqual(result.progress.failures, ['sourceChanged', 'sourceStorage']);
     assert.deepEqual(received.failures, ['sourceUnavailable']);
-    assert.deepEqual([received.stored, received.failed], [1, 1]);
+    assert.deepEqual([received.stored, received.failed], [1, 2]);
     assert.deepEqual(storage.originals.get(DIGEST), Buffer.from(PHOTO));
   } finally {
     await sender.closeAndWait();
@@ -766,13 +797,13 @@ test('four small bodies fit the production queue while the receiver is still sav
   }
 });
 
-async function smallCommitPeer(commitWindow, sizes) {
+async function commitPeer(commitWindow, sizes, bodyWindow) {
   const [local, remote] = duplex();
   const pairing = new PairingConnection(new Wire(local), invitation.id);
   const peer = new Wire(remote);
   const approval = pairing.approve();
   const ready = await peer.control(500);
-  await peer.send(new Control('ready', { requiresBatch: true, commitWindow }));
+  await peer.send(new Control('ready', { requiresBatch: true, commitWindow, bodyWindow }));
   await approval;
   const opened = [];
   const disposed = [];
@@ -812,7 +843,7 @@ async function smallCommitPeer(commitWindow, sizes) {
     return (await outgoing).progress;
   };
   return {
-    ready, read, finish, progress, outgoing, opened, disposed,
+    peer, ready, read, finish, progress, outgoing, opened, disposed,
     commit: (id, result = 'stored') => peer.send(new Control('committed', { id, result })),
     fail: id => peer.send(new Control('itemError', { id, failure: { code: 'storage' } })),
     close: async () => { peer.close(); await sender.closeAndWait(); },
@@ -820,7 +851,7 @@ async function smallCommitPeer(commitWindow, sizes) {
 }
 
 test('v3 negotiates four ordered commits and accounts for each synchronous receipt exactly once', { timeout: 4000 }, async () => {
-  const session = await smallCommitPeer(4, [1, SMALL, 1, 2]);
+  const session = await commitPeer(4, [1, SMALL, 1, 2]);
   try {
     assert.equal(session.ready.integer('commitWindow'), 4);
     const ids = [];
@@ -839,7 +870,7 @@ test('v3 negotiates four ordered commits and accounts for each synchronous recei
 
 test('unadvertised, malformed and unknown windows and larger photos each preserve strict serial commits', { timeout: 4000 }, async () => {
   for (const window of [undefined, '4', 3, 8, 4]) {
-    const session = await smallCommitPeer(window, [1, window === 4 ? SMALL + 1 : 1, 2]);
+    const session = await commitPeer(window, [1, window === 4 ? SMALL + 1 : 1, 2]);
     try {
       for (let i = 0; i < 3; i++) {
         const id = await session.read(i);
@@ -853,7 +884,7 @@ test('unadvertised, malformed and unknown windows and larger photos each preserv
 });
 
 test('a mismatched pipelined receipt stops the session while the confirmed prefix is preserved', { timeout: 4000 }, async () => {
-  const session = await smallCommitPeer(4, [1, 1, 1, 1]);
+  const session = await commitPeer(4, [1, 1, 1, 1]);
   try {
     const ids = [];
     for (let i = 0; i < 4; i++) ids.push(await session.read(i));
@@ -864,4 +895,196 @@ test('a mismatched pipelined receipt stops the session while the confirmed prefi
     assert.deepEqual([last.stored, last.pending], [1, 3]);
     assert.deepEqual(session.disposed, [0, 1, 2, 3]);
   } finally { await session.close(); }
+});
+
+const hashNonce = async bytes => new Uint8Array(createHash('sha256').update(bytes).digest());
+
+function independentClocks(t) {
+  const offset = new AsyncLocalStorage();
+  const readTime = Date.now;
+  t.mock.method(Date, 'now', () => readTime() + (offset.getStore() ?? 0));
+  return (seconds, operation) => offset.run(seconds * 1000, operation);
+}
+
+for (const source of ['paste', 'scan', 'nearby LAN', 'Bluetooth']) {
+  test(`two devices: ${source} with a fast joining clock requires live host confirmation`, async t => {
+    const onClock = independentClocks(t);
+    const host = Invitation.local(invitation.id, invitation.token, invitation.fingerprint, Math.floor(Date.now() / 1000) + 120);
+    const gate = new HostInvitation(host);
+    const [client, server] = duplex();
+    const peer = { channel: client, fingerprint: host.fingerprint };
+    const publicOffer = NearbyOffer.create(host.id, host.fingerprint, host.expiresAt, source === 'Bluetooth' ? 129 : 0);
+    if (source === 'Bluetooth' || source === 'nearby LAN') gate.allowNearby(publicOffer, hashNonce, true);
+    const connecting = onClock(300, async () => {
+      if (source === 'paste' || source === 'scan') {
+        const scanned = source === 'scan' ? host.encoded() : '  ' + host.encoded() + '\n';
+        const parsed = Invitation.forJoin(scanned);
+        assert.equal(parsed.expiresAt, host.expiresAt);
+        assert.ok(localJoinDeadline(parsed.expiresAt) > Date.now() / 1000);
+        return joinInvitation(parsed, peer);
+      }
+      const parsed = NearbyOffer.forJoin(publicOffer.encoded());
+      assert.ok(localJoinDeadline(parsed.expiresAt) > Date.now() / 1000);
+      return joinNearby(parsed, peer, nearbyFixture.nonce, hashNonce);
+    });
+    try {
+      const [joined, accepted] = await Promise.all([connecting, gate.accept(server)]);
+      assert.equal(joined.displayId, accepted.displayId);
+      assert.equal(joined.verificationCode, accepted.verificationCode);
+      await Promise.all([joined.approve(), accepted.approve()]);
+      await assert.rejects(gate.accept(duplex()[0]), { code: 'closed' });
+      joined.close();
+      accepted.close();
+    } finally {
+      gate.cancel();
+      client.close();
+    }
+  });
+}
+
+test('an old code, a renewed invitation on the same device and a nonlocal route never receive a stale token', async t => {
+  const onClock = independentClocks(t);
+  const until = Math.floor(Date.now() / 1000) + 120;
+  const old = Invitation.local(invitation.id, invitation.token, invitation.fingerprint, until);
+  const current = Invitation.local('00aaaa00-1234-4234-8234-0123456789ab', invitation.token, invitation.fingerprint, until);
+  const gate = new HostInvitation(current);
+  const [client, server] = duplex();
+  const sent = [];
+  const write = client.write;
+  client.write = async data => { sent.push(Buffer.from(data)); await write(data); };
+  const routed = Invitation.routed(old.id, old.token, old.fingerprint, until, 'tailscale', '100.64.1.1', 9443);
+  onClock(500, () => assert.throws(() => Invitation.forJoin(routed.encoded()), { code: 'expiredInvitation' }));
+  assert.throws(() => Invitation.forJoin(old.encoded(), until + 86400), { code: 'expiredInvitation' });
+  const stale = onClock(500, () => joinInvitation(Invitation.forJoin(old.encoded()),
+    { channel: client, fingerprint: old.fingerprint }));
+  await Promise.all([
+    assert.rejects(stale, { code: 'expiredInvitation' }),
+    assert.rejects(gate.accept(server), { code: 'expiredInvitation' }),
+  ]);
+  assert.ok(!Buffer.concat(sent).includes(old.token));
+  const [a, b] = duplex();
+  const [joined, accepted] = await Promise.all([
+    joinInvitation(current, { channel: a, fingerprint: current.fingerprint }), gate.accept(b),
+  ]);
+  joined.close();
+  accepted.close();
+});
+
+test('the host still rejects a truly expired code even if the joining device runs slow', async t => {
+  const onClock = independentClocks(t);
+  const host = Invitation.local(invitation.id, invitation.token, invitation.fingerprint, Math.floor(Date.now() / 1000) + 120);
+  const gate = new HostInvitation(host);
+  const [a, b] = duplex();
+  await Promise.all([
+    assert.rejects(onClock(121, () => gate.accept(b)), { code: 'expiredInvitation' }),
+    assert.rejects(joinInvitation(host, { channel: a, fingerprint: host.fingerprint })),
+  ]);
+});
+
+test('a clock probe requires the pin, an exact expiry and a positive answer before sending a credential', async t => {
+  const onClock = independentClocks(t);
+  const expiry = Math.floor(Date.now() / 1000) + 120;
+  const code = Invitation.local(invitation.id, invitation.token, invitation.fingerprint, expiry);
+  const start = (channel, fingerprint) => onClock(600, () => joinInvitation(Invitation.forJoin(code.encoded()),
+    { channel, fingerprint }));
+  const [a, b] = duplex();
+  await assert.rejects(start(a, invitation.token), { code: 'identity' });
+  assert.equal(await b.read(), null);
+  for (const reply of [new Control('rejectedInvitation'), new Control('accepted', { version: 3 }),
+    new Control('invitationCurrent', { id: code.id, expiresAt: expiry + 1 })]) {
+    const [client, server] = duplex();
+    const wire = new Wire(server);
+    const result = assert.rejects(start(client, code.fingerprint), { code: 'clockMismatch' });
+    const probe = await wire.control();
+    assert.deepEqual(probe.fields, { id: code.id, expiresAt: expiry, version: 3 });
+    await wire.send(reply);
+    await result;
+    assert.equal(await server.read(), null);
+  }
+});
+
+const WINDOW_BYTES = 192 * 1024;
+
+test('a blocked writer cannot overflow the socket during a large transfer in either direction', { timeout: 5000 }, async () => {
+  const left = new BufferedByteChannel(async bytes => right.push(bytes), () => right.end());
+  const right = new BufferedByteChannel(async bytes => left.push(bytes), () => left.end());
+  const [client, host] = await pair([left, right]);
+  const storage = library();
+  const started = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  const begin = storage.begin;
+  storage.begin = async photo => {
+    started.resolve();
+    await blocked.promise;
+    return begin(photo);
+  };
+  const send = client.start(library(), async () => true);
+  const receive = host.start(storage, async () => true);
+  const photo = Buffer.alloc(WINDOW_BYTES * 5 + 17, 85);
+  const outgoing = send.send(1, prepare(photo));
+  outgoing.catch(() => {});
+  try {
+    await started.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(right.isOpen, 'the sender must stop below the 256 KiB limit');
+    assert.equal(storage.originals.size, 0);
+    blocked.resolve();
+    assert.equal((await outgoing).progress.stored, 1);
+    assert.deepEqual([...storage.originals.values()][0], photo);
+    assert.equal((await receive.send(1, prepare(photo))).progress.stored, 1);
+    assert.equal((await send.send(1, prepare(photo))).progress.skipped, 1);
+  } finally {
+    blocked.resolve();
+    await send.closeAndWait();
+    await receive.closeAndWait();
+  }
+});
+
+test('body receipts require exact negotiation and never substitute for final commit', { timeout: 4500 }, async () => {
+  for (const window of [undefined, String(WINDOW_BYTES), WINDOW_BYTES + 1, WINDOW_BYTES]) {
+    const s = await commitPeer(4, [WINDOW_BYTES + 1], window);
+    try {
+      assert.equal(s.ready.integer('bodyWindow'), WINDOW_BYTES);
+      const commit = await s.peer.control(500);
+      for (let i = 0; i < 3; i++) assert.equal((await s.peer.read(500)).bytes.length, BYTE_LIMIT);
+      if (window === WINDOW_BYTES) {
+        await s.peer.send(new Control('bodyReceived', { id: commit.id(), offset: WINDOW_BYTES - 1 }));
+        await assert.rejects(s.outgoing, { code: 'closed' });
+        assert.equal(s.progress.at(-1).stored, 0);
+      } else {
+        assert.equal((await s.peer.read(500)).bytes.length, 1);
+        assert.equal((await s.peer.control(500)).name, 'endBody');
+        await s.commit(commit.id());
+        assert.equal((await s.finish(0)).stored, 1);
+      }
+    } finally { await s.close(); }
+  }
+});
+
+test('short reads respect body windows and a failed write still permits a same-session retry', { timeout: 4000 }, async () => {
+  const [client, host] = await pair();
+  const repository = library();
+  const send = client.start(library(), async () => true);
+  const receive = host.start(repository, async () => true);
+  const photo = Buffer.alloc(WINDOW_BYTES * 2, 42);
+  const source = async () => {
+    const prepared = await prepare(photo)();
+    const reader = await prepared.open();
+    return { ...prepared, open: async () => ({
+      read: limit => reader.read(Math.min(limit, 32_003)),
+      close: () => reader.close(),
+    }) };
+  };
+  try {
+    repository.failNextWrite();
+    const failed = await send.send(1, source);
+    assert.deepEqual(failed.progress.failures, ['storage']);
+    assert.equal(failed.progress.stored, 0);
+    assert.equal(repository.aborted, 1);
+    assert.equal(repository.originals.size, 0);
+    assert.equal((await send.send(1, source)).progress.stored, 1);
+    assert.deepEqual([...repository.originals.values()][0], photo);
+  } finally {
+    await Promise.all([send.closeAndWait(), receive.closeAndWait()]);
+  }
 });

@@ -198,6 +198,10 @@ async function heic(cursor: PhotoCursor, brandSize: number): Promise<boolean> {
   return hasMetadata
 }
 
+export function isPngSignature(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && uint32(bytes, 0) === 0x89504e47 && uint32(bytes, 4) === 0x0d0a1a0a
+}
+
 /** Recognizes supported static image containers and rejects truncated images. */
 export async function identifyPhoto(source: PhotoBytes): Promise<PhotoExtension | undefined> {
   const magic = await source.readAt(0, Math.min(source.size, 12))
@@ -208,7 +212,7 @@ export async function identifyPhoto(source: PhotoBytes): Promise<PhotoExtension 
   if (magic[0] === 0xff && magic[1] === 0xd8) {
     return await jpeg(cursor) ? 'jpg' : undefined
   }
-  if (uint32(magic, 0) === 0x89504e47 && uint32(magic, 4) === 0x0d0a1a0a) {
+  if (isPngSignature(magic)) {
     return await png(cursor) ? 'png' : undefined
   }
   if (uint32(magic, 4) === 0x66747970) {

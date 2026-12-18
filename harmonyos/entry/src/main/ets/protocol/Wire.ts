@@ -5,7 +5,7 @@ export interface ByteChannel {
   close(): void;
 }
 
-export type ProtocolFailure = 'invalidInvitation' | 'expiredInvitation' | 'identity' | 'version' | 'busy' |
+export type ProtocolFailure = 'invalidInvitation' | 'expiredInvitation' | 'clockMismatch' | 'identity' | 'version' | 'busy' |
   'network' | 'protocol' | 'closed';
 
 export class ProtocolError extends Error {

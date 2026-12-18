@@ -8,7 +8,7 @@ import { openRelayJoin } from '../network/RelayTransport';
 import { canHostTls } from '../network/TlsHost';
 import { NearbyDiscovery, NearbyDevice, bluetoothTransportAvailable, NearbyError, discover,
   nearbyBluetoothAvailable } from '../nearby/NearbyBluetooth';
-import { Invitation } from '../protocol/Invitation';
+import { Invitation, localJoinDeadline } from '../protocol/Invitation';
 import { NearbyOffer } from '../protocol/NearbyOffer';
 import { PairingConnection, joinInvitation, joinNearby } from '../protocol/Pairing';
 import type { VerifiedPeer } from '../protocol/Pairing';
@@ -210,7 +210,7 @@ export class BackupWorkspace {
   constructor(context: common.UIAbilityContext, changed: (state: WorkspaceView) => void) {
     this.context = context;
     this.changed = changed;
-    this.library = new HarmonyPhotoLibrary(context.filesDir, context.cacheDir);
+    this.library = new HarmonyPhotoLibrary(context.filesDir, context.cacheDir, context.tempDir);
     this.settings = new SettingsStore(context);
     this.view.canHostLan = canHostTls();
     this.view.canBluetooth = deviceInfo.sdkApiVersion >= 20 && bluetoothTransportAvailable();
@@ -251,7 +251,7 @@ export class BackupWorkspace {
     this.view.retryUntil = 0;
     let invitation: Invitation;
     try {
-      invitation = Invitation.parse(code);
+      invitation = Invitation.forJoin(code);
     } catch (error) {
       this.showNotice(this.pairingMessage(error as Error));
       return;
@@ -275,7 +275,7 @@ export class BackupWorkspace {
       } else if (invitation.channel === 'tailscale') {
         verified = await transport.joinAddress(invitation.host, invitation.port, invitation.fingerprint, invitation.expiresAt);
       } else {
-        verified = await transport.join(invitation.serviceName, invitation.fingerprint, invitation.expiresAt);
+        verified = await transport.join(invitation.serviceName, invitation.fingerprint, localJoinDeadline(invitation.expiresAt));
       }
       if (this.generation !== attempt) {
         verified.channel.close();
@@ -293,8 +293,13 @@ export class BackupWorkspace {
         this.candidate?.close();
         this.candidate = undefined;
         this.closeExternal();
-        this.view.retryUntil = error instanceof JoinError && error.retryable ? invitation.expiresAt * 1000 : 0;
-        this.view.notice = this.pairingMessage(error as Error, routeName(invitation.channel));
+        const now = Date.now();
+        const remaining = invitation.expiresAt * 1000 - now;
+        const retry = error instanceof JoinError && error.retryable;
+        this.view.retryUntil = retry && remaining > 0 ? now + Math.min(remaining, 120_000) : 0;
+        this.view.notice = retry && remaining <= 0 && invitation.channel === 'lan'
+          ? '未能核实邀请，请核对两台设备的系统时间和网络，再让对方生成新码。'
+          : this.pairingMessage(error as Error, routeName(invitation.channel));
       }
     } finally {
       transport.close();
@@ -442,18 +447,19 @@ export class BackupWorkspace {
     try {
       const payload = await discovery.readOffer(device);
       if (this.generation !== attempt) return;
-      const offer = NearbyOffer.parse(util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(payload)));
+      const offer = NearbyOffer.forJoin(util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(payload)));
       channel = offer.psm === 0 ? '局域网' : '蓝牙';
       if (device.hint !== undefined && device.hint !== offer.advertisementName) {
         throw new ProtocolError('identity');
       }
       let verified: VerifiedPeer;
+      const deadline = localJoinDeadline(offer.expiresAt);
       if (offer.psm === 0) {
-        verified = await transport.join(offer.serviceName, offer.fingerprint, offer.expiresAt, false);
+        verified = await transport.join(offer.serviceName, offer.fingerprint, deadline, false);
       } else {
         if (!this.view.canBluetooth) throw new ChannelError('蓝牙传输需要 HarmonyOS 6.0 或更新版本。');
         const link = await discovery.connectBluetooth(device, offer.psm, () => this.generation !== attempt);
-        verified = await this.joinExternal(link, offer.fingerprint, offer.expiresAt, attempt);
+        verified = await this.joinExternal(link, offer.fingerprint, deadline, attempt);
       }
       if (this.generation !== attempt) {
         verified.channel.close();
@@ -604,7 +610,9 @@ export class BackupWorkspace {
     if (error instanceof ProtocolError) {
       switch (error.code) {
         case 'invalidInvitation': return '无法识别配对码，请重新获取配对码。';
-        case 'expiredInvitation': return '配对码已过期，请让对方生成新码。';
+        case 'clockMismatch': return '无法核实邀请，请将两台设备的时间设为自动，再重新配对。';
+        case 'expiredInvitation': return channel === '蓝牙' || channel === '附近设备'
+          ? '附近邀请已过期，请让对方重新开启附近配对。' : '配对码已过期，请让对方生成新码。';
         case 'identity': return '设备身份与配对码不匹配，请核对对方设备。';
         case 'version': return '设备版本不兼容，请更新光影拾记。';
       }

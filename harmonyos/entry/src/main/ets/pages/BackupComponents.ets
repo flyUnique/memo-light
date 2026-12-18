@@ -38,7 +38,7 @@ export struct WorkbenchAction {
 export struct TransferCounts {
   @ObjectLink device: RecipientView;
 
-  private get progress(): BatchProgress {
+  private progress(): BatchProgress {
     return (this.receiving ? this.device.receiveProgress : this.device.progress) ?? new BatchProgress(0);
   }
   @Prop receiving: boolean = false;
@@ -47,8 +47,9 @@ export struct TransferCounts {
   private reason(code: string): string {
     switch (code) {
       case 'sourceChanged': return '原件已变化，请重新选择照片。';
-      case 'sourceUnavailable': return this.receiving ? '请让发送端检查原件和读取权限。' : '请检查读取权限，并下载云端原件。';
-      case 'unsupportedFormat': return '仅支持 JPEG、HEIC 和 PNG 静态照片。';
+      case 'sourceStorage': return '本机无法暂存照片，请检查可用空间后重试。';
+      case 'sourceUnavailable': return this.receiving ? '请让发送端检查原件、读取权限和可用空间。' : '请检查读取权限，并下载云端原件。';
+      case 'unsupportedFormat': return '照片格式不支持或文件异常，请重新选择完整的 JPEG、HEIC 或 PNG 静态照片。';
       case 'corruptBackup': return '已有备份无法校验，请检查接收端备份库。';
       case 'incompatibleLibrary': return '请在接收端更新光影拾记后重试。';
       case 'storage': return '请检查接收端存储空间和写入权限。';
@@ -58,7 +59,7 @@ export struct TransferCounts {
   }
 
   private stage(): string {
-    switch (this.progress.stage) {
+    switch (this.progress().stage) {
       case 'preparing': return '正在准备原件';
       case 'checking': return '正在检查已有备份';
       case 'transferring': return this.receiving ? '正在接收当前照片' : '正在发送当前照片';
@@ -69,32 +70,32 @@ export struct TransferCounts {
 
   build() {
     Column({ space: 6 }) {
-      if (this.progress.stage !== 'idle') {
+      if (this.progress().stage !== 'idle') {
         Text(this.stage()).fontSize(13).fontColor($r('app.color.ink'));
-        if (this.progress.byteCount > 0) {
-          Text(`${Math.ceil(this.progress.bytes / 1024)} / ${Math.ceil(this.progress.byteCount / 1024)} KB`)
+        if (this.progress().byteCount > 0) {
+          Text(`${Math.ceil(this.progress().bytes / 1024)} / ${Math.ceil(this.progress().byteCount / 1024)} KB`)
             .fontSize(12).fontColor($r('app.color.muted'));
-          Progress({ value: this.progress.bytes, total: this.progress.byteCount })
+          Progress({ value: this.progress().bytes, total: this.progress().byteCount })
             .color($r('app.color.secondary_action_text')).width('100%');
         }
       }
-      Progress({ value: this.progress.stored + this.progress.skipped + this.progress.failed, total: this.progress.total })
+      Progress({ value: this.progress().stored + this.progress().skipped + this.progress().failed, total: this.progress().total })
         .color($r('app.color.secondary_action_text')).width('100%');
-      Text(`已处理 ${this.progress.stored + this.progress.skipped + this.progress.failed} / ${this.progress.total}`)
+      Text(`已处理 ${this.progress().stored + this.progress().skipped + this.progress().failed} / ${this.progress().total}`)
         .fontSize(13).fontColor($r('app.color.ink'));
-      Text(`新增 ${this.progress.stored} 张 · 已备份 ${this.progress.skipped} 张 · 失败 ${this.progress.failed} 张`)
+      Text(`新增 ${this.progress().stored} 张 · 已备份 ${this.progress().skipped} 张 · 失败 ${this.progress().failed} 张`)
         .fontSize(12).fontColor($r('app.color.muted'));
-      if (!this.active && this.progress.pending > 0) {
-        Text(`未完成 ${this.progress.pending} 张`).fontSize(13).fontColor($r('app.color.ink'));
+      if (!this.active && this.progress().pending > 0) {
+        Text(`未完成 ${this.progress().pending} 张`).fontSize(13).fontColor($r('app.color.ink'));
       }
-      if (!this.active && this.progress.skipped === this.progress.total && this.progress.total > 0) {
+      if (!this.active && this.progress().skipped === this.progress().total && this.progress().total > 0) {
         Text('接收端已有这批照片的完整副本。').fontSize(13).fontColor($r('app.color.ink'));
       }
-      if (!this.active && this.progress.hasFailedIndices) {
-        Text('失败照片序号：' + this.progress.failedIndices.map((index: number) => String(index + 1)).join('、'))
+      if (!this.active && this.progress().hasFailedIndices) {
+        Text('失败照片序号：' + this.progress().failedIndices.map((index: number) => String(index + 1)).join('、'))
           .fontSize(13).fontColor($r('app.color.ink'));
       }
-      ForEach(this.progress.failures, (code: string) => {
+      ForEach(this.progress().failures, (code: string) => {
         Text(this.reason(code)).fontSize(13).fontColor($r('app.color.ink'));
       }, (code: string) => code);
     }.width('100%').alignItems(HorizontalAlign.Start);
@@ -169,7 +170,7 @@ export struct RecipientCard {
   @Prop requestId: number = 0;
   @State private managedRequestId: number = -1;
 
-  private get manageRequest(): boolean {
+  private isManagingRequest(): boolean {
     return this.device.reviewing && this.managedRequestId === this.requestId;
   }
 
@@ -200,9 +201,9 @@ export struct RecipientCard {
           }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 'calc(100% - 48vp)' });
         }.constraintSize({ maxWidth: '100%' });
         if (this.device.reviewing) {
-          WorkbenchAction({ label: this.manageRequest ? '收起操作' : '管理连接',
+          WorkbenchAction({ label: this.isManagingRequest() ? '收起操作' : '管理连接',
             contextLabel: this.device.label, compact: true,
-            onPress: () => { this.managedRequestId = this.manageRequest ? -1 : this.requestId; } });
+            onPress: () => { this.managedRequestId = this.isManagingRequest() ? -1 : this.requestId; } });
         } else if (this.device.connected) {
           WorkbenchAction({ label: this.disconnectAction(),
             contextLabel: this.device.label, compact: true, onPress: () => { this.disconnect(this.device.id); } });
@@ -213,11 +214,11 @@ export struct RecipientCard {
             available: this.removeAvailable, onPress: () => { this.remove(this.device.id); } });
         }
       }.width('100%');
-      if (this.manageRequest) {
+      if (this.isManagingRequest()) {
         WorkbenchAction({ label: '取消等待并断开', contextLabel: this.device.label,
           onPress: () => { this.disconnect(this.device.id); } });
       }
-      if (this.manageRequest || this.device.outgoing || this.device.receiving) {
+      if (this.isManagingRequest() || this.device.outgoing || this.device.receiving) {
         Text('已保存的照片会保留，继续时需重新配对这台设备。').fontSize(13).fontColor($r('app.color.muted'));
       }
       if (this.device.progress !== undefined) {

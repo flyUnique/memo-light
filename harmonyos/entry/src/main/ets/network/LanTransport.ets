@@ -13,6 +13,8 @@ const SERVICE_NAME = /^Memolight-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 const CERTIFICATE_PIN = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 const JOIN_TIMEOUT_MS = 15_000;
 const LEGACY_TLS_TIMEOUT_SECONDS = 10;
+const REDISCOVERY_MS = 5_000;
+const LAN_UNREACHABLE = '局域网无法连接对方。请换用允许设备互访的 Wi-Fi，或让对方选择「蓝牙」后查找附近设备。';
 const LOOKUP_FAILED = '未找到发出邀请的设备。请让对方保持在配对页，检查 Wi-Fi 是否允许设备互访后重试。';
 
 interface ConnectionDeadline {
@@ -88,6 +90,7 @@ export class LanTransport {
     if (!SERVICE_NAME.test(serviceName)) throw new JoinError('配对码无效，请重新获取配对码。');
     return await this.joinUsing(expectedFingerprint, expiresAt, false, async (attempt: JoinAttempt) => {
       const uuid = serviceName.slice('Memolight-'.length);
+      let retryDirect = false;
       if (fromCode && hasLanEndpoint(uuid)) {
         const local = await localDestination(uuid);
         attempt.check();
@@ -98,11 +101,22 @@ export class LanTransport {
             // A stale address can be rediscovered. A failed identity check is terminal.
             if (error instanceof JoinError) throw error;
             attempt.check();
+            retryDirect = true;
           }
         }
       }
-      const address = await this.discover(serviceName, attempt);
-      attempt.check();
+      let address: socket.NetAddress;
+      try {
+        address = await this.discover(serviceName, attempt, retryDirect);
+      } catch (error) {
+        if (!retryDirect) throw error as Error;
+        attempt.check();
+        // A direct connection can fail during Wi-Fi association. DNS-SD may be
+        // blocked too. Recheck the active interface before one last pinned dial.
+        const current = await localDestination(uuid);
+        if (!current) throw new JoinError(LAN_UNREACHABLE, true);
+        address = current;
+      }
       return await this.connect(address, expectedFingerprint, attempt);
     });
   }
@@ -135,7 +149,7 @@ export class LanTransport {
     } catch (error) {
       if (error instanceof JoinError) throw error;
       throw new JoinError(tailscale ? '无法通过 Tailscale 连接设备，请检查两端网络和访问权限。'
-        : '无法与对方建立安全连接。请检查 Wi-Fi 是否允许设备互访，或改用蓝牙配对。', true);
+        : LAN_UNREACHABLE, true);
     } finally {
       attempt.finish();
       if (this.pending === attempt) this.pending = undefined;
@@ -148,18 +162,20 @@ export class LanTransport {
     this.pending = undefined;
   }
 
-  private async discover(serviceName: string, attempt: JoinAttempt): Promise<socket.NetAddress> {
+  private async discover(serviceName: string, attempt: JoinAttempt, retryDirect: boolean): Promise<socket.NetAddress> {
     // Browsing can miss a service that was already advertised. Resolve the exact
     // name in the code independently, with at most one native lookup in flight.
     const target: mdns.LocalServiceInfo = { serviceName, serviceType: SERVICE_TYPE };
     let discovery: mdns.DiscoveryService | undefined;
     let timer: number | undefined;
+    let fallback: number | undefined;
     let active = true;
     let resolving = false;
     let waitingForAnnouncement = true;
     let requests = 0;
     try {
       const found = new Promise<socket.NetAddress>((resolve, reject) => {
+        if (retryDirect) fallback = setTimeout(() => reject(new JoinError(LOOKUP_FAILED, true)), REDISCOVERY_MS);
         const lookup = (): void => {
           if (!active || resolving) return;
           resolving = true;
@@ -201,6 +217,7 @@ export class LanTransport {
       return await Promise.race([found, attempt.failure]);
     } finally {
       active = false;
+      if (fallback !== undefined) clearTimeout(fallback);
       if (timer !== undefined) clearTimeout(timer);
       try { discovery?.off('discoveryStart'); } catch (_) { /* Not registered. */ }
       try { discovery?.off('serviceFound'); } catch (_) { /* Not registered. */ }

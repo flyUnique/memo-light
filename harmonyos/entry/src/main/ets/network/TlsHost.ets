@@ -2,7 +2,6 @@ import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { mdns, socket } from '@kit.NetworkKit';
 import { BufferedByteChannel } from './BufferedByteChannel';
-import type { HostIdentity } from './HostIdentity';
 import type { ByteChannel } from '../protocol/Wire';
 
 const SERVICE_TYPE = '_memolight._tcp';
@@ -11,11 +10,11 @@ const HOST_API = 20;
 const UNSUPPORTED = '当前系统无法创建配对邀请。可以加入其他设备的邀请。';
 
 // Network Kit exposes this member on API 20 and later. The rest of the app can build against API 12.
-interface ClosableTlsServer {
+interface ClosableTcpServer {
   close?: () => Promise<void>;
 }
 
-export class TlsListener {
+export class TcpListener {
   readonly port: number;
   readonly close: () => void;
 
@@ -36,8 +35,8 @@ export class LanAdvertisement {
 export function canHostTls(): boolean {
   if (deviceInfo.sdkApiVersion < HOST_API) return false;
   try {
-    const server: socket.TLSSocketServer = socket.constructTLSSocketServerInstance();
-    return typeof (server as Object as ClosableTlsServer).close === 'function';
+    const server: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
+    return typeof (server as Object as ClosableTcpServer).close === 'function';
   } catch (_) {
     return false;
   }
@@ -79,7 +78,7 @@ function numericAddress(address: string, port: number): socket.NetAddress {
   return { address, family: address.includes(':') ? 2 : 1, port };
 }
 
-function closeClient(client: socket.TLSSocketConnection): void {
+function closeClient(client: socket.TCPSocketConnection): void {
   try {
     client.off('message');
     client.off('close');
@@ -91,13 +90,13 @@ function closeClient(client: socket.TLSSocketConnection): void {
   }
 }
 
-/** Starts an ephemeral TLS 1.3 listener. Passed candidates belong to the caller. */
-export async function startTlsHost(identity: HostIdentity, bindAddress: string,
-  onCandidate: (channel: ByteChannel) => void): Promise<TlsListener> {
+/** ChannelHost must run each socket through acceptLink before reading any pairing frames. */
+export async function startTcpListener(bindAddress: string,
+  onCandidate: (channel: ByteChannel) => void): Promise<TcpListener> {
   if (deviceInfo.sdkApiVersion < HOST_API) throw new Error(UNSUPPORTED);
   const address = numericAddress(bindAddress, 0);
-  const server: socket.TLSSocketServer = socket.constructTLSSocketServerInstance();
-  const closable = server as Object as ClosableTlsServer;
+  const server: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
+  const closable = server as Object as ClosableTcpServer;
   if (typeof closable.close !== 'function') throw new Error(UNSUPPORTED);
   let listening = false;
   let closed = false;
@@ -116,12 +115,12 @@ export async function startTlsHost(identity: HostIdentity, bindAddress: string,
     stop();
   };
 
-  const onConnect = (client: socket.TLSSocketConnection): void => {
+  const onConnect = (client: socket.TCPSocketConnection): void => {
     if (!listening || closed) {
       closeClient(client);
       return;
     }
-    const channel = new BufferedByteChannel((bytes: ArrayBuffer) => client.send(bytes), () => closeClient(client));
+    const channel = new BufferedByteChannel((bytes: ArrayBuffer) => client.send({ data: bytes }), () => closeClient(client));
     try {
       client.on('message', (message: socket.SocketMessageInfo) => channel.push(message.message));
       client.on('close', () => channel.end());
@@ -133,11 +132,7 @@ export async function startTlsHost(identity: HostIdentity, bindAddress: string,
   };
 
   try {
-    const secureOptions: socket.TLSSecureOptions = {
-      protocols: [socket.Protocol.TLSv13], cert: identity.certificatePem, key: identity.privateKeyPem
-    };
-    const options: socket.TLSConnectOptions = { address: address, secureOptions: secureOptions };
-    await server.listen(options);
+    await server.listen(address);
     // The platform creates the native server state during listen.
     server.on('connect', onConnect);
     const local: socket.NetAddress = await server.getLocalAddress();
@@ -146,7 +141,7 @@ export async function startTlsHost(identity: HostIdentity, bindAddress: string,
       throw new Error('Listener address changed');
     }
     listening = true;
-    return new TlsListener(port, close);
+    return new TcpListener(port, close);
   } catch (_) {
     close();
     throw new Error('无法创建本机配对监听。请检查所选网络地址后重试。');
