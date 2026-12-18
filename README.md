@@ -30,7 +30,7 @@
 
 ## 第一次传照片
 
-- **下载安装包。** [光影拾记 v1.0.3](https://github.com/flyUnique/memo-light/releases/tag/v1.0.3) 提供 Android 正式版、macOS 通用 DMG、Windows x64 和 Ubuntu 24.04 amd64 安装包，以及微信开发者工具包和自建中继。iPhone 与 iPad 共用 iOS 包。iOS 和鸿蒙标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
+- **下载安装包。** [光影拾记 v1.0.4](https://github.com/flyUnique/memo-light/releases/tag/v1.0.4) 提供 Android 正式版、macOS 通用 DMG、Windows x64 和 Ubuntu 24.04 amd64 安装包，以及微信开发者工具包和自建中继。iPhone 与 iPad 共用 iOS 包。iOS 和鸿蒙标有 `unsigned` 的开发者包需要自行签名，无法直接装到真机。
 - **macOS。** DMG 使用本地签名，未经 Apple 公证。从 v1.0.0 升级后请重新选择原接收位置并重新配对，磁盘上的备份会保留。
 - **Windows 11 x64。** 双击 MSI 安装，或完整解压便携 ZIP 后运行 `MemolightApp\Memolight.exe`。两个包均未签名。[Code signing policy](docs/windows-signing.md) 说明了签名范围、审核人和核对方法。
 - **Android 从调试版切换到正式版。** 从 1.0.1 起，正式版可与 1.0.0 调试版同时安装。两个应用的备份库和设置相互独立。请保留旧版，导出并核对其中的照片后再决定是否卸载。[核对正式版签名](docs/android-development.md#正式版签名)
